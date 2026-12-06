@@ -11,6 +11,7 @@ import {
 } from "../api";
 import { t, sprachMerken } from "../sprache";
 import { FensterListe } from "./FensterAuswahl";
+import { TerminalMausEinstellung } from "./MausHinweis";
 import MeldungenEinstellungen from "./MeldungenEinstellungen";
 
 // Das Orchestrator-Modell (`orch_model`) wird bewusst HIER umgeschaltet und
@@ -316,6 +317,8 @@ export default function Settings({ onClose, fenster = [], versteckt, onFensterUm
               </div>
             )}
           </div>
+
+          <TerminalMausEinstellung />
 
           {fenster.length > 1 && (
             <div data-einstellung-fenster>

@@ -50,6 +50,8 @@ export default function KeyBar({
   onTastatur,
   onAnhang,
   anhangLaeuft = false,
+  onMaus,
+  mausModus = "app",
 }) {
   const noFocusSteal = (e) => e.preventDefault();
 
@@ -71,6 +73,25 @@ export default function KeyBar({
           >
             ⎘
           </button>
+          {onMaus && (
+            // Maus für die App oder zum Markieren (Issue #68) — je Terminal
+            <button
+              data-maus-schalter={mausModus}
+              onPointerDown={noFocusSteal}
+              onClick={onMaus}
+              aria-pressed={mausModus === "markieren"}
+              title={
+                mausModus === "markieren"
+                  ? t("✂ Markieren ist aktiv: Ziehen markiert, Strg+C kopiert. Klicks und Mausrad erreichen die App (tmux, Claude Code) nicht — den Verlauf zeigt ⎘. Antippen gibt der App die Maus zurück.")
+                  : t("🖱 Die App darf die Maus steuern (tmux, Claude Code). Antippen hält die Maus zurück — dann markiert Ziehen ganz normal.")
+              }
+              className={`shrink-0 rounded px-2.5 py-1.5 text-xs font-semibold ${
+                mausModus === "markieren" ? "bg-sky-500 text-white" : "bg-slate-700 text-sky-300"
+              }`}
+            >
+              {mausModus === "markieren" ? "✂" : "🖱"}
+            </button>
+          )}
           <span className="mx-1 h-5 w-px shrink-0 bg-slate-700" />
         </>
       )}

@@ -1,5 +1,24 @@
 // Deutsch → Englisch. Teil des Wörterbuchs, zusammengelegt in ../sprache.js.
 export default {
+  // Issue #68 — Maus für die App oder zum Markieren, Hinweis aus/kurz/immer
+  "✂ Markieren — Maus für App: 🖱": "✂ Selecting — give the mouse to the app: 🖱",
+  "Hinweis aus — wieder einschalten: Einstellungen → Terminal": "Hint off — switch it back on: Settings → Terminal",
+  "Hinweis nicht mehr zeigen": "Do not show this hint again",
+  "kurz": "brief",
+  "immer": "always",
+  "Wirkt sofort und nur auf diesem Gerät.": "Takes effect immediately and only on this device.",
+  "Maus-Hinweis im Terminal": "Mouse hint in the terminal",
+  "Maus in neuen Terminals": "Mouse in new terminals",
+  "🖱 für die App": "🖱 for the app",
+  "✂ zum Markieren": "✂ for selecting",
+  "„kurz“ zeigt den Hinweis 4 s, wenn eine App die Maus übernimmt. „✂ zum Markieren“: Ziehen markiert wie gewohnt, Klicks und Mausrad erreichen tmux/Claude Code dann nicht — den Verlauf zeigt der Kopier-Modus (⎘). Je Terminal umschaltbar mit 🖱/✂ in der Tastenleiste.":
+    "“brief” shows the hint for 4 s when an app takes over the mouse. “✂ for selecting”: dragging selects as usual, clicks and the mouse wheel then do not reach tmux/Claude Code — the copy mode (⎘) shows the history. Switchable per terminal with 🖱/✂ in the key bar.",
+  "Mausrad blättert hier nicht, solange ✂ Markieren aktiv ist — Verlauf: ⎘, Maus zurückgeben: 🖱":
+    "The mouse wheel does not scroll here while ✂ selecting is active — history: ⎘, give the mouse back: 🖱",
+  "✂ Markieren ist aktiv: Ziehen markiert, Strg+C kopiert. Klicks und Mausrad erreichen die App (tmux, Claude Code) nicht — den Verlauf zeigt ⎘. Antippen gibt der App die Maus zurück.":
+    "✂ Selecting is active: dragging selects, Ctrl+C copies. Clicks and the mouse wheel do not reach the app (tmux, Claude Code) — ⎘ shows the history. Tap to give the mouse back to the app.",
+  "🖱 Die App darf die Maus steuern (tmux, Claude Code). Antippen hält die Maus zurück — dann markiert Ziehen ganz normal.":
+    "🖱 The app may control the mouse (tmux, Claude Code). Tap to hold the mouse back — dragging then selects as usual.",
   "Datei auf diese Maschine hochladen — der Pfad wird in die Eingabe eingefügt (auch: Datei aufs Terminal ziehen, Bild einfügen)":
     "Upload a file to this machine — its path is inserted into the input (also: drag a file onto the terminal, paste an image)",
   "lädt {0} Datei(en) auf {1} …": "uploading {0} file(s) to {1} …",

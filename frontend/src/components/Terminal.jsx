@@ -16,6 +16,8 @@ import { kopierSauber, zeilenEnden } from "../termKopie";
 import { Herzschlag, Warteschlange, istSichtbar, plausibleGroesse } from "../termVerbindung";
 import { encodeKey, encodeChar } from "../keys";
 import { getSshBuffer, uploadEingang } from "../api";
+import { mausSchalter, mausStandard } from "../termMaus";
+import MausHinweis from "./MausHinweis";
 import { t } from "../sprache";
 
 // Ein SSH-Terminal. Spricht /ws/ssh/<name>?sid=… — die sid identifiziert
@@ -114,6 +116,14 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
   // deaktiviert xterm.js die eigene Auswahl komplett — dann hilft nur
   // Shift+Ziehen oder der Kopier-Modus. Der Zustand steuert den Hinweis-Badge.
   const [mouseCaptured, setMouseCaptured] = useState(false);
+  // Maus für die App oder zum Markieren (Issue #68, termMaus.js) — je Tab;
+  // neue Tabs starten mit der Geräte-Einstellung.
+  const [mausModus, setMausModus] = useState(mausStandard);
+  const mausModusRef = useRef(mausModus);
+  const [appWillMaus, setAppWillMaus] = useState(false);
+  const [radHinweis, setRadHinweis] = useState(false);
+  const mausRef = useRef(null);
+  const kopierModusRef = useRef(null); // openCopyMode, für den Schalter im Effect
   const [copyView, setCopyView] = useState(null); // {text} | null = Kopier-Modus
   // Langer Druck (termLangdruck.js): {x, y, treffer} | null — Kopier-Menü am Finger
   const [langMenue, setLangMenue] = useState(null);
@@ -315,6 +325,24 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
     // Signal. MutationObserver statt Polling.
     const readMouseCapture = () =>
       setMouseCaptured(term.element?.classList.contains("enable-mouse-events") ?? false);
+    // Maus zurückhalten („Markieren", Issue #68): fängt die Maus-Anforderungen
+    // der App am Parser ab — muss hängen, BEVOR die ersten Daten kommen.
+    let radTimer = null;
+    const maus = mausSchalter(term, {
+      modus: mausModusRef.current,
+      onWunsch: setAppWillMaus,
+      onRadGesperrt: ({ finger }) => {
+        // Der Finger will blättern: das kann hier nur der Kopier-Modus. Das
+        // Mausrad bekommt einen kurzen Hinweis statt Pfeiltasten in die App.
+        if (finger) kopierModusRef.current?.();
+        else {
+          setRadHinweis(true);
+          clearTimeout(radTimer);
+          radTimer = setTimeout(() => setRadHinweis(false), 4000);
+        }
+      },
+    });
+    mausRef.current = maus;
     const mouseObs = new MutationObserver(readMouseCapture);
     if (term.element)
       mouseObs.observe(term.element, { attributes: true, attributeFilter: ["class"] });
@@ -641,6 +669,11 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
       spaltenRef.current = null;
       reconnectRef.current = null;
       setMouseCaptured(false);
+      setAppWillMaus(false);
+      setRadHinweis(false);
+      clearTimeout(radTimer);
+      maus.dispose();
+      mausRef.current = null;
       setTakenOver(false);
       mouseObs.disconnect();
       groesse.disconnect();
@@ -725,6 +758,17 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
   const refreshCopyMode = () => {
     if (copyView?.full) loadFullBuffer();
     else openCopyMode();
+  };
+
+  kopierModusRef.current = () => openCopyMode();
+
+  // 🖱 App ⇄ ✂ Markieren (Issue #68): nur dieser Tab, sofort, ohne Reconnect.
+  const mausUmschalten = () => {
+    const neu = mausModusRef.current === "app" ? "markieren" : "app";
+    mausModusRef.current = neu;
+    setMausModus(neu);
+    setRadHinweis(false);
+    mausRef.current?.setze(neu);
   };
 
   const closeCopyMode = () => {
@@ -887,10 +931,17 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
             {hinweis} · {t("Getipptes wird nachgeliefert")}
           </div>
         )}
-        {mouseCaptured && !copyView && (
+        {radHinweis && !copyView ? (
           <div className="pointer-events-none absolute right-2 top-1 z-10 max-w-[90%] rounded border border-slate-600 bg-slate-900/85 px-2 py-0.5 text-[10px] text-slate-300">
-            {t("App steuert die Maus — Markieren: Shift+Ziehen (Mac: ⌥) · Touch: ⎘")}
+            {t("Mausrad blättert hier nicht, solange ✂ Markieren aktiv ist — Verlauf: ⎘, Maus zurückgeben: 🖱")}
           </div>
+        ) : (
+          <MausHinweis
+            captured={mouseCaptured}
+            appWill={appWillMaus}
+            modus={mausModus}
+            verdeckt={!!copyView}
+          />
         )}
         {copyView && (
           <div className="absolute inset-0 z-20 flex flex-col bg-slate-900/95">
@@ -1029,6 +1080,8 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
         // statt des weit entfernten "Schließen" am oberen Overlay-Rand.
         copyActive={!!copyView}
         onCopyMode={() => (copyView ? closeCopyMode() : openCopyMode())}
+        mausModus={mausModus}
+        onMaus={mausUmschalten}
       />
     </div>
   );

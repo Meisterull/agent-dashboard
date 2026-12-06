@@ -3,6 +3,7 @@
 //
 //   ?panel=workspace  (Default)  Fensteranordnung  -> tests/test_workspace_browser.cjs
 //   ?panel=agenten               Agenten-Panel     -> tests/test_agents_browser.cjs
+//   ?panel=maus                  Maus für App/Markieren (#68) -> tests/test_maus_browser.cjs
 //   ?panel=erinnerungen          Erinnerungen an den Menschen (#70) -> tests/test_erinnerungen_browser.cjs
 //   ?panel=keybar                Tastenleiste      -> tests/test_keybar_browser.cjs
 //   ?panel=terminal              xterm + Leiste    -> tests/test_terminal_browser.cjs
@@ -38,7 +39,9 @@ import ContainerPanel from "./components/ContainerPanel";
 import { DialogHost } from "./components/Dialog";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
-import { useEffect as useEffectP, useState as useStateP } from "react";
+import { useEffect as useEffectP, useRef as useRefP, useState as useStateP } from "react";
+import { mausSchalter, mausStandard } from "./termMaus";
+import MausHinweis, { TerminalMausEinstellung } from "./components/MausHinweis";
 import "./index.css";
 
 const platzhalter = (name) => (
@@ -438,6 +441,72 @@ if (welches === "terminal") {
     return null;
   };
   window.__term = term;
+} else if (welches === "maus") {
+  // Issue #68: echtes xterm + Schalter (termMaus.js) + Hinweis + Tastenleiste
+  // + Einstellungs-Abschnitt — verdrahtet wie in Terminal.jsx.
+  function MausStand() {
+    const hostRef = useRefP(null);
+    const mausRef = useRefP(null);
+    const [captured, setCaptured] = useStateP(false);
+    const [appWill, setAppWill] = useStateP(false);
+    const [modus, setModus] = useStateP(mausStandard);
+    useEffectP(() => {
+      const term = new XTerm({ fontSize: 13, theme: { background: "#1e293b" } });
+      const fit = new FitAddon();
+      term.loadAddon(fit);
+      term.open(hostRef.current);
+      fit.fit();
+      const lese = () => setCaptured(term.element.classList.contains("enable-mouse-events"));
+      const obs = new MutationObserver(lese);
+      obs.observe(term.element, { attributes: true, attributeFilter: ["class"] });
+      window.__gesendet = [];
+      window.__radGesperrt = [];
+      term.onData((d) => window.__gesendet.push(d));
+      const maus = mausSchalter(term, {
+        modus,
+        onWunsch: setAppWill,
+        onRadGesperrt: (i) => window.__radGesperrt.push(i),
+      });
+      mausRef.current = maus;
+      // Wischen wie in Terminal.jsx: der Fingerweg wird zum Mausrad
+      const wisch = wischScrollen(term);
+      window.__term = term;
+      window.__maus = maus;
+      for (let i = 1; i <= 12; i++) term.writeln(`Zeile ${i} mit etwas Text zum Markieren`);
+      return () => {
+        obs.disconnect();
+        wisch();
+        maus.dispose();
+        term.dispose();
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const umschalten = () => {
+      const neu = modus === "app" ? "markieren" : "app";
+      setModus(neu);
+      mausRef.current.setze(neu);
+    };
+    return (
+      <div className="flex h-dvh flex-col bg-slate-800">
+        <div className="relative min-h-0 flex-1">
+          <div ref={hostRef} className="h-full w-full" />
+          <MausHinweis captured={captured} appWill={appWill} modus={modus} verdeckt={false} />
+        </div>
+        <KeyBar
+          mods={{}}
+          onToggleMod={() => {}}
+          onKey={() => {}}
+          onCopyMode={() => {}}
+          mausModus={modus}
+          onMaus={umschalten}
+        />
+        <div className="bg-white p-2 text-sm">
+          <TerminalMausEinstellung />
+        </div>
+      </div>
+    );
+  }
+  createRoot(document.getElementById("root")).render(<MausStand />);
 } else if (welches === "keybar") {
   // Die Leiste allein, mit allen Knöpfen wie im Terminal — geprüft wird, ob
   // sie sich am Handy waagerecht wischen lässt (sie ist breiter als jedes
