@@ -119,7 +119,7 @@ Step-by-step setup, remote agents and troubleshooting: **[START.md](START.md)**.
 | [START.md](START.md) | setup walkthrough: `.env`, config, first run, remote agents |
 | [docs/REFERENZ.md](docs/REFERENZ.md) | full architecture and API reference |
 | [PROJECT.md](PROJECT.md) | design decisions and project history |
-| [skills/](skills/) | Claude Code skills for the agent machines (e.g. `dateiaustausch`: how `send_file` and the exchange folders work) — installed by `scripts/setup_agent_pc.sh` |
+| [skills/](skills/) | Claude Code skills for the agent machines (`dateiaustausch`: how `send_file` and the exchange folders work; `inbox-wache`: watching the inbox from an interactive session) — installed by the setup assistant in the connections dialog or by `scripts/setup_agent_pc.sh` |
 
 The in-depth documentation is currently written in German — translations
 welcome. The code and configuration are English-friendly throughout.

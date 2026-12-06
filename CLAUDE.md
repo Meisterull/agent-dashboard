@@ -179,10 +179,16 @@ scripts/agent_watcher.py   Remote-Watcher, nur Standardlib. Transporte: --root
 scripts/setup_agent_pc.sh  auf dem Agenten-PC: Dashboard-MCP in Claude-Code
                            registrieren (http://127.0.0.1:<mcp_port>/mcp) und
                            die Skills aus skills/ nach ~/.claude/skills/ legen
-skills/<name>/SKILL.md     Claude-Code-Skills FÜR DIE AGENTEN (nicht fürs Image):
+scripts/inbox_wache.py     Inbox-Wache für interaktive Sitzungen (#79), nur Standardlib:
+                           fragt das Postfach über den MCP-Kanal ab und endet, sobald
+                           NEUE Post da ist — der Assistent legt sie auf die Maschine
+skills/<name>/SKILL.md     Claude-Code-Skills FÜR DIE AGENTEN (im Image unter
+                           /app/skills, der Assistent verteilt sie):
                            dateiaustausch = send_file + Austausch-Ordner aus
-                           Agenten- und Menschensicht. Ändert sich das Verhalten
-                           in app/austausch.py, den Skill mitziehen.
+                           Agenten- und Menschensicht; inbox-wache = Post
+                           abarbeiten. Ändert sich das Verhalten (app/austausch.py,
+                           MCP-Tool-Signaturen), den Skill mitziehen.
+agents/<name>.md           Subagenten-Bibliothek (#78), im Image unter /app/agents
 Dockerfile · docker-compose.yml · entrypoint.sh · supervisord.conf · nginx/
 ```
 
@@ -205,6 +211,7 @@ cd frontend && node tests/test_absatz.mjs      # Langer Druck: Zeile/Absatz unte
 cd frontend && node tests/test_fenstersichtbar.mjs  # Fenster ein-/ausblenden (#50): Sichtbarkeit, Ersatz-Tab, letztes bleibt
 cd frontend && node tests/test_maus.mjs            # Terminal-Maus (#68): Abfänger gegen ein nachgebautes xterm
 cd frontend && node tests/test_rollentext.mjs      # Rollen-Dialog (#72): effort-Zeile im Frontmatter lesen/setzen
+cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennung Modell · Stufe, soll/ist
 # Im echten Browser (Prüfstand ohne Backend/Login, ?panel=… wählt den Teil) —
 # Aufruf steht im Kopf der Testdatei; Handy-Format + Touch-Emulation:
 #   tests/test_workspace_browser.cjs  Fensteranordnung (#24)
@@ -220,6 +227,10 @@ cd frontend && node tests/test_rollentext.mjs      # Rollen-Dialog (#72): effort
 #   tests/test_container_browser.cjs  Container-Fenster (#49): Karten, Knöpfe je Zustand, Shell-Ereignis, Logs, Dateien (?panel=container)
 #   tests/test_maus_browser.cjs       Maus für App/Markieren (#68) gegen echtes xterm, Hinweis-Stufen, Finger (?panel=maus)
 #   tests/test_erinnerungen_browser.cjs  Erinnerungen an den Menschen (#70): Banner, Liste, Verschieben (?panel=erinnerungen)
+#   tests/test_einstellungen_browser.cjs Agent bearbeiten (#73/#74/#75/#78): Felder, Herkunft, Verlauf (?panel=agenten)
+#   tests/test_gesundheit_browser.cjs    Gesundheits-Übersicht (#77): Ampeln, eine Abfrage, Update-Knopf (?panel=agenten)
+#   tests/test_einrichtung_browser.cjs   Einrichtungs-Assistent (#79): sechs Schritte, Token-Weg, geänderter Host-Key (?panel=einrichtung)
+#   tests/test_chat_browser.cjs          Chat (#80 A): Modell + Reasoning je Unterhaltung, Angabe an jeder Antwort (?panel=chat)
 
 # Backend (braucht: pip install -r backend/requirements.txt + ANTHROPIC_API_KEY)
 cd backend && python -m mcp_server             # Tools, :9000
@@ -238,6 +249,7 @@ cd backend && python -m tests.test_issues_52_65    # Issues #52–#65 (Freigaben
 cd backend && python -m tests.test_issue_67        # Zustellung in die Terminal-Sitzung (echte Bildschirm-Aufnahmen)
 cd backend && python -m tests.test_issue_67_tmux   # dasselbe im Prüfstand: echtes tmux + nachgebautes Claude Code
 cd backend && python -m tests.test_issues_69_76    # Issues #69–#76 (Pflege, Tagesbilanz, Erinnerungen an den Menschen, Effort, Kostendeckel)
+cd backend && python -m tests.test_issues_73_80    # Issues #73–#80 (Einstellungen, Profil, Subagenten, Gesundheit, Verbrauchsmeldung, Assistent, Chat-Wahl)
 
 # Ganzer Stack
 docker compose up --build                      # nginx+api+mcp(+tunnel) via supervisord
@@ -763,6 +775,66 @@ wird in interaktiven Sitzungen mit Inbox-Wache).
 Offen nach dem Deploy (nicht live geprüft): Push-Knöpfe der Erinnerung am Handy, Maus-Schalter
 mit echtem tmux/Claude Code im Projekt-Terminal, Effort/Kostendeckel über einen echten
 Automatik-Lauf (gemessen ist nur der direkte Aufruf auf dem Server).
+
+## Issues #73–#80 (06.12.2026) — Tests `tests/test_issues_73_80.py`
+
+Je Issue ein Commit. Abnahme-Proben liefen im Wegwerf-Container (Prod-Image, neuer Code
+gemountet, `--network=none`): echter MCP-Prozess, für #79 dazu ein asyncssh-Server im
+Probe-Prozess — das Muster, wenn keine echte entfernte Maschine zur Hand ist.
+
+- **#73 Agenten-Einstellungen im Dashboard** (`app/agent_einstellungen.py`, ⚙ im Agenten-Panel):
+  Überlagerungsdatei `agents_einstellungen.json` über agents.yaml (die bleibt byte-gleich),
+  `config.OVERLAY_FELDER`, `SCHEMA` (Gruppe/Art/Optionen je Feld), strenge Prüfung ganz-oder-gar-nicht,
+  Verlauf mit Zurückrollen. Die MCP-Allowlist greift ohne Neustart (`KanalMCP`, s. Kanal-Identität),
+  der Watcher startet bei geänderten Einstellungen sanft neu (`auto_watcher._cfg_signatur`).
+  **Neues Feld = Eintrag in OVERLAY_FELDER + SCHEMA + WIRKT + Beschriftung in AgentEinstellungen.jsx.**
+- **#75 Profil auch interaktiv** (`app/profil.py`): Projekt-Terminals hängen `--model/--effort` an ein
+  schlichtes `claude …`; `profil_auf_maschine` schreibt `model`/`effortLevel` in
+  `~/.claude/settings.json` — **gezielter Texteingriff** (`setze_pfade`: nur die genannten Schlüssel,
+  alles andere byte-gleich, Sicherung `.dashboard-sicherung`; ein JSON-Neuschrieb hätte von Hand
+  einzeilig gehaltene Listen zerlegt). Leere Profil-Werte entfernen dort nie etwas. „Was läuft":
+  MCP-Tool `session_status` (auch Token-Grundmenge) → `<mailbox>/.sitzungen.json`, sonst „unbekannt".
+- **#78 Subagenten** (`app/subagenten.py`, `agents/*.md` = Bibliothek, im Image unter /app/agents):
+  Modus `aus | bibliothek | frei` + `subagenten_modell`. **Gemessen (Claude Code 2.1.337):** das
+  Werkzeug heißt `Task` in der Tool-Liste und `Agent` im Aufruf; `--disallowed-tools Agent` entfernt
+  es, `Agent(<Typ>)` sperrt einen Typ, `--agents <json>` lädt Bibliotheks-Agenten,
+  `CLAUDE_CODE_SUBAGENT_MODEL` setzt das Modell. Automatik = Watcher-Flags, Handbetrieb =
+  `permissions.deny` + `env` über das Profil (#75; nur UNSERE Einträge werden ersetzt).
+- **#77 Gesundheit** (`app/gesundheit.py`, 🩺): eine Zeile je Agent mit Ampeln — wer liest (Automatik /
+  Sitzung / niemand), offene Post mit Alter, hängende Ansprüche; Fern-Befund per EINER Shell-Zeile
+  (`pruef_befehl`, nur lesend; `claude auth status --json` → nur angemeldet/Art/Abo/gilt-bis, **nie
+  Mail oder Organisation**), gemerkt in `gesundheit.json`. Abgefragt wird nur beim Öffnen und auf
+  Knopfdruck. Hinweis „niemand liest" (settings `niemand_liest`, Default aus, einmal je Tag).
+- **#74 Verbrauch der Sitzungen** (`app/telemetrie.py`): OTLP/HTTP-**JSON**-Empfänger als
+  `custom_route` `/mcp/otel/v1/metrics` auf dem gebundenen Kanal (Identität = die Bindung; Token-
+  Maschinen über `/mcp/<agent>/otel/v1/metrics` mit ihrem Bearer-Token). **Gemessen:** Summen mit
+  `aggregationTemporality: 1` (Delta), Metriken `claude_code.cost.usage` / `token.usage`
+  (`type` = input|output|cacheRead|cacheCreation) / `active_time.total`. Die Meldung trägt
+  `user.email` und Konto-IDs → ausgewertet wird NUR `_ERLAUBT`. Je Tag/Modell in
+  `<mailbox>/verbrauch_sitzungen.json`; Tagesgrenze im Handbetrieb nur gemeldet. Einrichtung per
+  Knopf = vier Variablen im `env`-Block der Maschine (`profil.schreibe_werte`).
+- **#79 Einrichtungs-Assistent** (`app/einrichtung.py`, `components/EinrichtungsAssistent.jsx`, 🧭 im
+  Verbindungen-Dialog): sechs einzeln wiederholbare, idempotente Schritte unter
+  `/api/einrichtung/<name>/…`. **Host-Key:** über den Assistenten angelegte Verbindungen tragen
+  `hostkey: bestaetigen` — `connect_ssh` wirft `HostKeyUnbestaetigt`, statt beim ersten Kontakt still
+  zu merken; bestehende bleiben bei TOFU. Token-Maschinen: Token in `keys/<name>_token` (0600), nur
+  einmal angezeigt. **Inbox-Wache** jetzt im Repo: `scripts/inbox_wache.py` (nur Standardlib; endet
+  mit einer Liste, sobald NEUE Post da ist, gemerkt in `inbox_wache.gemeldet.json`) +
+  `skills/inbox-wache/SKILL.md`. Repo-Dateien sucht `_repo_ordner` zuerst neben dem laufenden Code.
+- **#80 Teil A, Chat** (`llm.py`, `chat_store.py`, Knopf 🧠 im Chat-Kopf): Modell + Reasoning-Stufe je
+  Unterhaltung, provider-neutral in `cfg["reasoning"]` → Ollama `think` / Anthropic
+  `output_config.effort`; Wahl in chat.db an der Session, Herkunft (`modell`, `reasoning`) an jeder
+  Assistant-Nachricht. **Gemessen (Ollama 0.40.19):** `think: false` schaltet ab, Stufen-Texte werden
+  angenommen, `/api/show` nennt die Fähigkeit `thinking`. **Falle:** Ausnahmen aus dem Chat-Turn
+  kommen von der MCP-Session als ExceptionGroup verpackt an — immer `llm.fehler_kern(exc)` fragen
+  (sonst geht der Satz des Providers verloren und ein Nutzer-Abbruch zählt als Fehler).
+  **Teil B (Leitstand: Chat als Fenster auf eine echte Claude-Code-Sitzung) ist NICHT gebaut.**
+
+Offen nach dem Deploy (nicht live geprüft): alles, was eine echte entfernte Maschine braucht —
+Schreiben in deren `~/.claude/settings.json` (#75/#78/#74), Gesundheits-Abfrage und Assistent gegen
+einen echten sshd, Verbrauchsmeldung durch den echten Tunnel, Inbox-Wache in einer echten Sitzung;
+der Anthropic-Pfad des Chats (nur gegen ein nachgebautes SDK). Abweichungen von den Issues stehen in
+den Commit-Texten.
 
 ## Bug-Hunt 22.10.2026 (Stand 268e28e)
 
