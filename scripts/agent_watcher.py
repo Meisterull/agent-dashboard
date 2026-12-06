@@ -730,7 +730,8 @@ def baue_claude_cmd(claude_bin: str,
                     fallback_model: str | None = None,
                     freigabe_tool: str | None = None,
                     effort: str | None = None,
-                    max_budget: float | None = None) -> list[str]:
+                    max_budget: float | None = None,
+                    disallowed_tools: str | None = None) -> list[str]:
     """Kommandozeile für einen headless-Lauf — die instruction kommt über STDIN.
 
     Review P1-3 (löst zugleich das alte Issue #20 gründlicher): Auf Windows
@@ -747,6 +748,10 @@ def baue_claude_cmd(claude_bin: str,
         cmd += ["--permission-mode", permission_mode]
     if allowed_tools:
         cmd += ["--allowed-tools", allowed_tools]
+    # Verbotene Werkzeuge (Issue #73) — ein Verbot geht in Claude Code jeder
+    # Erlaubnis vor. Wie allowed_tools als EIN Komma-Argument.
+    if disallowed_tools:
+        cmd += ["--disallowed-tools", disallowed_tools]
     if append_system_prompt:
         cmd += ["--append-system-prompt", append_system_prompt]
     # Sitzung fortsetzen. Die ID stammt aus unserer eigenen Buch-Datei, wird
@@ -902,7 +907,8 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
     cmd = baue_claude_cmd(claude_bin, permission_mode, allowed_tools,
                           append_system_prompt, resume_id, model, fallback_model,
                           LAUF_EINST.get("freigabe_tool"), effort=effort,
-                          max_budget=max_budget)
+                          max_budget=max_budget,
+                          disallowed_tools=LAUF_EINST.get("disallowed_tools"))
     # Während Claude Code auf eine Freigabe wartet, kommt kein Event — der
     # Leerlauf-Wächter darf in der Zeit nicht zuschlagen (Issue #56).
     if LAUF_EINST.get("freigabe_tool") and LAUF_EINST.get("freigabe_timeout"):
@@ -2818,6 +2824,9 @@ def main() -> int:
                     help="Komma-Liste der Modelle, die ein Task per `model` bestellen darf")
     ap.add_argument("--model-nachlauf", default=None,
                     help="günstigeres Modell für Fortsetzungen nach Rückfrage und Weckrufe")
+    ap.add_argument("--disallowed-tools", default=None,
+                    help="verbotene Werkzeuge als Komma-Liste (claude --disallowed-tools, "
+                         "Issue #73); geht jeder Erlaubnis vor")
     ap.add_argument("--effort", default=None,
                     help="Reasoning-Stufe der Läufe (claude --effort): "
                          + " | ".join(EFFORT_STUFEN) + " (Issue #72)")
@@ -2850,6 +2859,8 @@ def main() -> int:
               "max_kontext": args.resume_max_kontext,
               "kalt_minuten": args.resume_kalt_minuten,
               "kompakt_ab": args.resume_kompakt_ab}
+    if args.disallowed_tools and args.disallowed_tools.strip():
+        LAUF_EINST["disallowed_tools"] = args.disallowed_tools.strip()
     if args.freigabe_tool and FREIGABE_TOOL_RE.match(args.freigabe_tool):
         LAUF_EINST.update(freigabe_tool=args.freigabe_tool,
                           freigabe_timeout=args.freigabe_timeout)

@@ -23,8 +23,11 @@
 #    connection:
 #      ...
 #
-# Nach Änderungen an tools/mcp_local_port den mcp-Dienst neu starten
-# (supervisorctl restart mcp) — der Tunnel zieht binnen 60 s nach. Bis der
+# Änderungen an tools/mcp_local_port greifen ohne Neustart: der mcp-Dienst
+# liest sie binnen 20 s neu ein (Issue #73), der Tunnel zieht binnen 60 s
+# nach. Dieselben Felder lassen sich auch im Dashboard setzen (⚙ am Agenten,
+# „Agent bearbeiten") — dort mit Prüfung und Verlauf, diese Datei bleibt
+# dabei unberührt. Bis der
 # gebundene Kanal steht, bleibt der Tunnel für diesen Agenten ausgesetzt
 # (sichtbar im Log); einen Rückfall auf den freien Kanal :9000 gibt es
 # bewusst nicht — dort wären agent/sender frei wählbar.

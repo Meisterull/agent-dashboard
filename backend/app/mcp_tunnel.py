@@ -133,9 +133,9 @@ async def main() -> None:
                 if name not in gewarnt:
                     print(
                         f"[mcp-tunnel] {name}: kein Kanal in der Port-Map — Tunnel "
-                        f"ausgesetzt. Abhilfe: `supervisorctl restart mcp` im "
-                        f"Container (legt den gebundenen Kanal an); der Tunnel "
-                        f"startet danach von selbst.",
+                        f"ausgesetzt. Der mcp-Dienst legt den gebundenen Kanal "
+                        f"binnen 20 s selbst an (Issue #73); der Tunnel startet "
+                        f"danach von selbst.",
                         flush=True,
                     )
                     gewarnt.add(name)

@@ -133,9 +133,89 @@ const antwortBudget = {
           session_id: "11111111-2222-3333-4444-555555555555" },
 };
 
+// Dialog „Agent bearbeiten" (Issue #73): ein kleines Abbild des Servers —
+// Überlagerung über den yaml-Stand, Prüfung des Modellnamens, Verlauf.
+const einstYaml = { model: "opus", workdir: "/srv/arbeit", tools: ["inbox", "send_message"] };
+const einstSchema = {
+  description: { gruppe: "allgemein", art: "text" },
+  workdir: { gruppe: "allgemein", art: "pfad" },
+  model: { gruppe: "modell", art: "modell" },
+  effort: { gruppe: "modell", art: "wahl", optionen: ["low", "medium", "high", "xhigh", "max"] },
+  modelle_erlaubt: { gruppe: "modell", art: "modell_liste" },
+  permission_mode: { gruppe: "rechte", art: "wahl", optionen: ["plan", "default", "acceptEdits", "bypassPermissions"] },
+  allowed_tools: { gruppe: "rechte", art: "tool_liste" },
+  tools: { gruppe: "rechte", art: "mcp_tools" },
+  automatik_timeout: { gruppe: "automatik", art: "ganzzahl", min: 60, standard: 7200 },
+  resume: { gruppe: "automatik", art: "bool", standard: true },
+  max_kosten_lauf: { gruppe: "kosten", art: "betrag" },
+  max_kosten_lauf_modus: { gruppe: "kosten", art: "wahl", optionen: ["warnen", "stoppen"], standard: "warnen" },
+};
+let einstOverlay = {};
+const einstVerlauf = [];
+const einstStand = () => ({
+  agent: "PMNB029",
+  typ: "ssh",
+  felder: Object.fromEntries(
+    Object.keys(einstSchema).map((f) => [
+      f,
+      f in einstOverlay
+        ? { wert: einstOverlay[f], quelle: "dashboard", yaml: einstYaml[f] ?? null, wirkt: "lauf" }
+        : f in einstYaml
+          ? { wert: einstYaml[f], quelle: "yaml", yaml: einstYaml[f], wirkt: "lauf" }
+          : { wert: null, quelle: "standard", yaml: null, wirkt: "lauf" },
+    ]),
+  ),
+  schema: einstSchema,
+  mcp_tools: ["inbox", "send_message", "remind", "send_task"],
+  verlauf: [...einstVerlauf].reverse(),
+  automatik_laeuft: true,
+});
+const einstWirksam = (o, f) => (f in o ? o[f] : (einstYaml[f] ?? null));
+function einstSchreibe(neu, hinweis) {
+  const felder = [...new Set([...Object.keys(einstOverlay), ...Object.keys(neu)])].filter(
+    (f) => (f in einstOverlay) !== (f in neu) || JSON.stringify(einstOverlay[f]) !== JSON.stringify(neu[f]),
+  );
+  if (!felder.length) return;
+  einstVerlauf.push({
+    version: einstVerlauf.length + 1,
+    zeit: new Date().toISOString(),
+    wer: "dashboard",
+    hinweis,
+    vorher: { ...einstOverlay },
+    aenderungen: felder.map((f) => ({
+      feld: f, alt: einstWirksam(einstOverlay, f), neu: einstWirksam(neu, f),
+      zurueckgesetzt: f in einstOverlay && !(f in neu),
+    })),
+  });
+  einstOverlay = neu;
+}
+
 function fetchDoppel(url, opt = {}) {
   const json = (data) =>
     Promise.resolve({ ok: true, status: 200, json: async () => data });
+  const abgelehnt = (detail) =>
+    Promise.resolve({ ok: false, status: 400, json: async () => ({ detail }) });
+  if (url.includes("/einstellungen")) {
+    window.__einst = window.__einst || [];
+    const body = opt.body ? JSON.parse(opt.body) : null;
+    if (opt.method) window.__einst.push({ url, methode: opt.method, body });
+    if (url.endsWith("/pruefe-workdir"))
+      return json(body.pfad === "/srv/arbeit" ? { pfad: body.pfad, vorhanden: true, hinweis: "" }
+        : { pfad: body.pfad, vorhanden: false, hinweis: "Das Verzeichnis gibt es auf der Maschine nicht." });
+    if (url.endsWith("/zurueckrollen")) {
+      const ziel = einstVerlauf.find((v) => v.version === body.version);
+      einstSchreibe({ ...ziel.vorher }, `zurückgerollt auf den Stand vor Version ${body.version}`);
+      return json(einstStand());
+    }
+    if (opt.method === "PUT") {
+      if (/[^A-Za-z0-9._-]/.test(body.setzen?.model || ""))
+        return abgelehnt("model: kein Modellname (Alias wie sonnet/opus/haiku oder die volle Modell-ID)");
+      const neu = { ...einstOverlay, ...(body.setzen || {}) };
+      for (const f of body.zuruecksetzen || []) delete neu[f];
+      einstSchreibe(neu);
+    }
+    return json(einstStand());
+  }
   if (opt.method === "POST") {
     window.__posts.push(url);
     if (url.endsWith("/requeue")) {

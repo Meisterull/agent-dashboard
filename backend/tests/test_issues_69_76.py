@@ -527,12 +527,12 @@ def test_alte_claude_version_ohne_effort(root: Path) -> None:
 
 
 def test_rollen_effort_und_vorlagen(ws: Path) -> None:
-    os.environ["WORKSPACE_DIR"] = str(ws)
-    import importlib
-    from app import config as cfg
-    importlib.reload(cfg)
+    # eigener Workspace samt config/ — _mcp_server_laden setzt die Umgebung
+    # und wirft die schon geladenen app.*-Module weg
+    from tests.test_mcp_tools import _mcp_server_laden
+    _mcp_server_laden(ws)
     from app import rollen
-    importlib.reload(rollen)
+    assert str(rollen.ROLLEN_DIR).startswith(str(ws)), rollen.ROLLEN_DIR
     rollen.speichere_rolle("gruendlich", "---\nbeschreibung: Fehlersuche\nmodel: opus\neffort: max\n---\nSuche gründlich.\n")
     felder = rollen.rolle_fuer_task("gruendlich")
     assert felder["rollen_effort"] == "max" and felder["rollen_model"] == "opus", felder

@@ -313,8 +313,13 @@ docker compose up --build                      # nginx+api+mcp(+tunnel) via supe
   kurzzeitig auf eine FREMDE Identität. Der freie Kanal :9000
   (Orchestrator) verhält sich unverändert. Tool-Registrierung läuft über
   `register_tools(mcp, identity, allowed)` in mcp_server.py — beim Tool-Ergänzen dort
-  registrieren UND den Namen in mcp_scope.KNOWN_TOOLS aufnehmen. Nach Änderungen an
-  tools/mcp_local_port: `supervisorctl restart mcp`.
+  registrieren UND den Namen in mcp_scope.KNOWN_TOOLS aufnehmen. Seit Issue #73
+  braucht es nach Änderungen an tools/mcp_local_port KEINEN Neustart mehr: gebundene
+  Kanäle sind `KanalMCP` (alle Tools registriert, gefiltert wird bei jedem
+  Auflisten/Aufruf gegen `tools_erlaubt` — die aktuelle Allowlist, 10 s gemerkt), und
+  `_serve` gleicht die Kanäle alle `MCP_ABGLEICH_S` (20 s) mit der Konfiguration ab
+  (neuer Agent → Kanal auf, entfernter → zu, anderer Port → umgezogen; Port-Map wird
+  mitgeschrieben). Signale behandelt der Prozess selbst, nicht uvicorn je Kanal.
 - **Automatikmodus (Issue #12, `app/auto_watcher.py` + Toggle im Agenten-Panel):**
   Pro Agent schaltbar; der Manager (API-Prozess, Start via FastAPI-startup) hält per
   SSH einen `agent_watcher.py --mcp-url http://127.0.0.1:<mcp_port>/mcp` auf dem

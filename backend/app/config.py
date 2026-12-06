@@ -174,11 +174,53 @@ def _yaml_agents(path: Path) -> list[dict[str, Any]]:
     return list(data.get("agents", []) or [])
 
 
-def load_agents_full() -> list[dict[str, Any]]:
+# --- Agenten-Einstellungen aus dem Dashboard (Issue #73) --------------------
+# Eine eigene, maschinell gepflegte Datei, die ÜBER agents.yaml gelegt wird —
+# die handgepflegte Datei mit ihren Kommentaren fasst das Dashboard nie an.
+# Prüfung, Verlauf und Zurückrollen wohnen in app/agent_einstellungen.py;
+# hier steht nur das Lesen und Überlagern, damit JEDER Leser von
+# load_agents_full() (Automatik, MCP-Kanäle, Tunnel) dieselbe Sicht hat.
+AGENTS_EINSTELLUNGEN = DATA_CONFIG_DIR / "agents_einstellungen.json"
+# Nur diese Felder darf die Überlagerung setzen. Verbindungsdaten (host, user,
+# key_file, Ports, token …) gehören NICHT dazu — sonst ließe sich über den
+# Dialog umlenken, wohin ein Agent verbunden wird.
+OVERLAY_FELDER = frozenset({
+    "description", "workdir",
+    "model", "fallback_model", "model_nachlauf", "modelle_erlaubt",
+    "effort", "effort_nachlauf", "effort_erlaubt",
+    "permission_mode", "allowed_tools", "disallowed_tools", "tools",
+    "automatik_timeout", "automatik_leerlauf", "project_fallback",
+    "resume", "resume_max_pause", "resume_max_kontext",
+    "resume_kalt_minuten", "resume_kompakt_ab",
+    "max_kosten_tag", "max_kosten_lauf", "max_kosten_lauf_modus",
+})
+
+
+def lade_agenten_overlay() -> dict[str, dict[str, Any]]:
+    """{agent: {feld: wert}} aus der Überlagerungsdatei; kaputt/fehlend = {}."""
+    try:
+        daten = json.loads(AGENTS_EINSTELLUNGEN.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    agenten = daten.get("agents") if isinstance(daten, dict) else None
+    if not isinstance(agenten, dict):
+        return {}
+    return {str(name): {f: w for f, w in felder.items() if f in OVERLAY_FELDER}
+            for name, felder in agenten.items() if isinstance(felder, dict)}
+
+
+def load_agents_full(mit_overlay: bool = True) -> list[dict[str, Any]]:
     """Alle Agenten (agents.yaml + agents_ui.yaml) inkl. Verbindungsdaten.
 
     Nur serverseitig verwenden — enthält key_file-Pfade. agents.yaml gewinnt
     bei Namenskonflikten. Jeder Eintrag bekommt `source`: "yaml" | "ui".
+
+    Darüber liegen die Einstellungen aus dem Dashboard (Issue #73): ein dort
+    gesetztes Feld steht am Agenten selbst und wird aus `connection` entfernt
+    — viele Leser sehen erst am Agenten und dann in der connection nach, ein
+    dort stehender yaml-Wert schlüge sonst wieder durch, sobald das Dashboard
+    das Feld bewusst LEERT (None). `overlay` nennt die überlagerten Felder;
+    `mit_overlay=False` liefert den reinen Dateistand.
     """
     agents = []
     names = set()
@@ -187,6 +229,19 @@ def load_agents_full() -> list[dict[str, Any]]:
             if a.get("name") and a["name"] not in names:
                 names.add(a["name"])
                 agents.append({**a, "source": source})
+    if not mit_overlay:
+        return agents
+    overlay = lade_agenten_overlay()
+    for a in agents:
+        felder = overlay.get(a["name"])
+        if not felder:
+            continue
+        conn = dict(a.get("connection") or {})
+        for feld, wert in felder.items():
+            conn.pop(feld, None)
+            a[feld] = wert
+        a["connection"] = conn
+        a["overlay"] = sorted(felder)
     return agents
 
 

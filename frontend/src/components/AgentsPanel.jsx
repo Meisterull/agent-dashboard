@@ -22,6 +22,7 @@ import Erinnerungen from "./Erinnerungen";
 import VorgaengeDialog from "./VorgaengeDialog";
 import PaketeDialog from "./PaketeDialog";
 import TagesberichtDialog from "./TagesberichtDialog";
+import AgentEinstellungen from "./AgentEinstellungen";
 import RollenDialog from "./RollenDialog";
 import ZeitplaeneDialog from "./ZeitplaeneDialog";
 import { t } from "../sprache";
@@ -249,6 +250,7 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
   const [freigabenOffen, setFreigabenOffen] = useState(false); // Dialog (Issue #56)
   const [vorgaengeOffen, setVorgaengeOffen] = useState(null); // null | {start} (Issue #58)
   const [paketeOffen, setPaketeOffen] = useState(false); // Deploy-Panel (Issue #61)
+  const [einstellungenOffen, setEinstellungenOffen] = useState(false); // Agent bearbeiten (#73)
   // Tagesbericht (Issue #63) — auch per Push-Tipp: /?zeige=bericht beim Start
   // bzw. das Ereignis dashboard:zeige in der schon laufenden App.
   const [berichtOffen, setBerichtOffen] = useState(
@@ -552,8 +554,10 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-1 border-b bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
-        <span className="flex-1">{t("MCP-Monitor · Aufgaben")}</span>
+      {/* flex-wrap: mit ⚙ und 🔔 passt die Knopfreihe am Handy nicht mehr in
+          eine Zeile — sie bricht um, statt die Seite waagerecht zu dehnen */}
+      <div className="flex flex-wrap items-center gap-1 border-b bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
+        <span className="min-w-[8rem] flex-1">{t("MCP-Monitor · Aufgaben")}</span>
         {offline && (
           <span
             title={t("Letzte Aktualisierung fehlgeschlagen — angezeigt wird der letzte bekannte Stand.")}
@@ -616,6 +620,15 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
         >
           {t("Vorgänge")}
         </button>
+        {selected && (
+          <button
+            onClick={() => setEinstellungenOffen(true)}
+            title={t("Agent bearbeiten — Modell, Rechte, Automatik, Kosten")}
+            className="rounded px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800"
+          >
+            ⚙
+          </button>
+        )}
         {selected && (
           <button
             onClick={() => setFreigabenOffen(true)}
@@ -1248,6 +1261,9 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
       )}
       {plaeneOffen && (
         <ZeitplaeneDialog agents={agents} onClose={() => setPlaeneOffen(false)} />
+      )}
+      {einstellungenOffen && selected && (
+        <AgentEinstellungen agent={selected} onClose={() => setEinstellungenOffen(false)} />
       )}
     </div>
   );

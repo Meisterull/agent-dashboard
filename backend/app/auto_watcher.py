@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -143,6 +144,8 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
         # statt unsichtbar in der Settings-Datei des Agenten-PCs
         "permission_mode": agent.get("permission_mode") or conn.get("permission_mode"),
         "allowed_tools": agent.get("allowed_tools") or conn.get("allowed_tools"),
+        # Verbotene Werkzeuge (Issue #73): gehen vor allem Erlaubten
+        "disallowed_tools": agent.get("disallowed_tools") or conn.get("disallowed_tools"),
         # Sitzung fortsetzen (Default AN): `resume: false` lässt jeden Task
         # wieder frisch starten; die Grenzen sind optional (Sekunden / Tokens).
         # Zeitgrenzen des Laufs (Issue #38): Wanduhr-Deckel und Leerlauf in s.
@@ -189,6 +192,14 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
         "max_kosten_lauf_modus": _erstes_gesetztes(agent.get("max_kosten_lauf_modus"),
                                                    conn.get("max_kosten_lauf_modus")),
     }
+
+
+def _cfg_signatur(cfg: dict[str, Any] | None) -> str:
+    """Fingerabdruck der Start-Einstellungen eines Agenten (Issue #73): ändert
+    er sich, während der Watcher läuft, startet der Manager ihn sanft neu."""
+    if not cfg:
+        return ""
+    return hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _erstes_gesetztes(*werte: Any) -> Any:
@@ -349,6 +360,7 @@ class _Watcher:
         self.conn = None                 # asyncssh-Verbindung
         self.proc = None                 # asyncssh-Prozess
         self.env_sig = ""                # Stand der übergebenen Geheimnisse (#64)
+        self.cfg_sig = ""                # Stand der Agenten-Einstellungen beim Start (#73)
 
     def setze(self, status: str, detail: str = "") -> None:
         if status != self.status:
@@ -397,6 +409,11 @@ class AutoWatcherManager:
         if self._task is not None:
             self._task.cancel()
             self._task = None
+
+    def anstossen(self) -> None:
+        """Den Reconcile-Takt sofort auslösen (z. B. nach einer geänderten
+        Einstellung, Issue #73) statt bis zu 15 s zu warten."""
+        self._weck.set()
 
     def laufende(self) -> set[str]:
         """IST-Zustand (Issue #69): Agenten, für die gerade wirklich ein
@@ -608,6 +625,22 @@ class AutoWatcherManager:
                         w.env_sig = sig
                     except Exception:  # noqa: BLE001 — beim nächsten Takt erneut
                         pass
+            # Geänderte Agenten-Einstellungen (Issue #73: Dialog oder agents.yaml)
+            # greifen ab dem NÄCHSTEN Lauf: der Watcher bekommt sie als
+            # Kommandozeile, also wird er sanft beendet — ein laufender Task
+            # darf fertig werden — und unten mit dem neuen Stand neu gestartet.
+            if (an and not notaus and laeuft and w.proc is not None and not w.beenden
+                    and w.cfg_sig and name in agenten):
+                neu = _cfg_signatur(_ssh_cfg(agenten[name]))
+                if neu and neu != w.cfg_sig:
+                    print(f"{_zeit()} [automatik] {name}: Einstellungen geändert — "
+                          f"Watcher startet nach dem laufenden Task neu", flush=True)
+                    ereignisse.schreibe(MAILBOX_ROOT, name, "watcher_start",
+                                        "Einstellungen geändert — Watcher startet neu "
+                                        "(laufender Task wird noch beendet)")
+                    self._im_hintergrund(self._stopp_sanft(
+                        w, "die Automatik wurde mit neuen Einstellungen neu gestartet"))
+                    continue
             if an and not notaus:
                 if w is not None and w.gesperrt:
                     continue  # Fehlerserie: erst wieder nach manuellem Schalten (M12)
@@ -669,6 +702,12 @@ class AutoWatcherManager:
                         if isinstance(tools, (list, tuple)):
                             tools = ",".join(str(t).strip() for t in tools if str(t).strip())
                         cmd += f" --allowed-tools {shlex.quote(str(tools))}"
+                    verboten = cfg.get("disallowed_tools")
+                    if verboten:
+                        if isinstance(verboten, (list, tuple)):
+                            verboten = ",".join(str(t).strip() for t in verboten
+                                                if str(t).strip())
+                        cmd += f" --disallowed-tools {shlex.quote(str(verboten))}"
                     cmd += (_resume_flags(cfg) + _zeit_flags(cfg) + _modell_flags(cfg)
                             + _effort_flags(cfg) + _kosten_flags(cfg))
                     # Freigaben über das Dashboard (Issue #56): eingeschaltet
@@ -703,6 +742,7 @@ class AutoWatcherManager:
                             print(f"{_zeit()} [automatik] {name}: Geheimnisse nicht "
                                   f"übergeben ({exc})", flush=True)
                     w.env_sig = env_sig
+                    w.cfg_sig = _cfg_signatur(cfg)
                     w.setze("an", "")
                     print(f"{_zeit()} [automatik] {name}: Watcher läuft (MCP :{cfg['mcp_port']})", flush=True)
                     ereignisse.schreibe(MAILBOX_ROOT, name, "watcher_start",
@@ -772,12 +812,13 @@ class AutoWatcherManager:
         while not w.beenden:
             await asyncio.sleep(1)
 
-    async def _stopp_sanft(self, w: _Watcher) -> None:
+    async def _stopp_sanft(self, w: _Watcher,
+                           anlass: str = "die Automatik wurde ausgeschaltet") -> None:
         """"stop" auf stdin — laufender Task darf fertig werden (Deckel STOP_GRACE)."""
         w.beenden = True
         if w.proc is None:
             w.setze("aus")
-            await self._ansprueche_zurueck(w.name, "die Automatik wurde ausgeschaltet")
+            await self._ansprueche_zurueck(w.name, anlass)
             return
         w.setze("stoppt", "wartet auf laufenden Task")
         try:
@@ -791,7 +832,8 @@ class AutoWatcherManager:
             await self._stopp_hart(w)
             return
         w.setze("aus")
-        await self._ansprueche_zurueck(w.name, "die Automatik wurde ausgeschaltet")
+        await self._ansprueche_zurueck(w.name, anlass)
+        self._weck.set()   # nach einem Neustart-Wunsch (#73) gleich wieder starten
 
     async def _stopp_hart(self, w: _Watcher, rueckreihen: bool = True) -> None:
         """Not-Aus: erst "kill" auf stdin, dann Verbindung schließen (H3).

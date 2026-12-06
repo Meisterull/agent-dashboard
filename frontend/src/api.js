@@ -136,6 +136,16 @@ export const setPaketPhase = (token, phase, notiz) =>
 // Tagesbericht (Issue #63)
 export const getTagesbericht = (tag) =>
   jget(tag ? `/api/tagesbericht?tag=${encodeURIComponent(tag)}` : "/api/tagesbericht");
+// Agenten-Einstellungen (Issue #73): Überlagerung über agents.yaml
+const einstellungenUrl = (name, rest = "") =>
+  `/api/agents/${encodeURIComponent(name)}/einstellungen${rest}`;
+export const getAgentEinstellungen = (name) => jget(einstellungenUrl(name));
+export const saveAgentEinstellungen = (name, setzen, zuruecksetzen) =>
+  jsend(einstellungenUrl(name), "PUT", { setzen, zuruecksetzen });
+export const rolleAgentEinstellungenZurueck = (name, version) =>
+  jsend(einstellungenUrl(name, "/zurueckrollen"), "POST", { version });
+export const pruefeAgentWorkdir = (name, pfad) =>
+  jsend(einstellungenUrl(name, "/pruefe-workdir"), "POST", { pfad });
 export const getAutomatik = () => jget("/api/automatik");
 // `weckt` (Issue #65): beim Einschalten gleich festlegen, was außer Tasks weckt.
 export const setAutomatik = (name, an, weckt) =>

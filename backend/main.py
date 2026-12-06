@@ -122,6 +122,7 @@ from app.remote_files import RemoteFilesError
 from app import austausch, erinnerungen, freigaben, geheimnisse, liegezeit, zustellung, zwischenspeicher
 from app import pakete, tagesbericht, vorgaenge
 from app import container
+from app import agent_einstellungen
 from app import upload
 from app.austausch import AustauschError
 from app.integrations import list_integrations
@@ -738,6 +739,95 @@ async def erinnerung_loeschen(name: str, eid: str) -> dict:
         return await asyncio.to_thread(erinnerungen.loesche, MAILBOXES, name, eid)
     except erinnerungen.ErinnerungFehler as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+# --- Agenten-Einstellungen (Issue #73) ------------------------------------
+
+class AgentEinstellungenIn(BaseModel):
+    setzen: dict[str, Any] | None = None       # feld → Wert (None = bewusst leeren)
+    zuruecksetzen: list[str] | None = None     # zurück auf den Stand der Datei
+
+
+class ZurueckrollenIn(BaseModel):
+    version: int
+
+
+class WorkdirIn(BaseModel):
+    pfad: str
+
+
+def _einstellungen_antwort(name: str) -> dict:
+    daten = agent_einstellungen.stand(name)
+    if daten is None:
+        raise HTTPException(404, f"Agent '{name}' steht in keiner Konfigurationsdatei.")
+    daten["verlauf"] = agent_einstellungen.verlauf(name, 30)
+    # Für den Hinweis im Dialog: läuft gerade ein Watcher? Dann greift das
+    # meiste erst mit dessen (sanftem) Neustart, also ab dem nächsten Lauf.
+    daten["automatik_laeuft"] = name in auto_watcher.manager.laufende()
+    return daten
+
+
+def _einstellungen_name(name: str) -> str:
+    if not AGENT_NAME_RE.fullmatch(name):
+        raise HTTPException(400, f"ungültiger Agentenname: {name!r}")
+    return name
+
+
+@app.get("/api/agents/{name}/einstellungen")
+async def agent_einstellungen_lesen(name: str) -> dict:
+    """Einstellbare Felder eines Agenten mit Wert und Herkunft (Dashboard /
+    yaml / Standard), dazu der Verlauf der Änderungen."""
+    return await asyncio.to_thread(_einstellungen_antwort, _einstellungen_name(name))
+
+
+@app.put("/api/agents/{name}/einstellungen")
+async def agent_einstellungen_speichern(name: str, body: AgentEinstellungenIn) -> dict:
+    """Schreibt in die Überlagerungsdatei — agents.yaml bleibt unberührt.
+    Ungültiges wird mit Klartext abgelehnt, dann wird nichts gespeichert."""
+    _einstellungen_name(name)
+    try:
+        await asyncio.to_thread(agent_einstellungen.aendere, name,
+                                body.setzen or {}, body.zuruecksetzen or [])
+    except agent_einstellungen.EinstellungFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+    auto_watcher.manager.anstossen()   # geänderte Flags gleich bemerken
+    return await asyncio.to_thread(_einstellungen_antwort, name)
+
+
+@app.post("/api/agents/{name}/einstellungen/zurueckrollen")
+async def agent_einstellungen_zurueck(name: str, body: ZurueckrollenIn) -> dict:
+    _einstellungen_name(name)
+    try:
+        await asyncio.to_thread(agent_einstellungen.rolle_zurueck, name, body.version)
+    except agent_einstellungen.EinstellungFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+    auto_watcher.manager.anstossen()
+    return await asyncio.to_thread(_einstellungen_antwort, name)
+
+
+@app.post("/api/agents/{name}/einstellungen/pruefe-workdir")
+async def agent_workdir_pruefen(name: str, body: WorkdirIn) -> dict:
+    """Gibt es das Arbeitsverzeichnis auf der Maschine? (per SFTP, Knopf
+    „prüfen" im Dialog) — ändert nichts."""
+    _einstellungen_name(name)
+    try:
+        pfad = agent_einstellungen.pruefe("workdir", body.pfad)
+    except agent_einstellungen.EinstellungFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not pfad:
+        raise HTTPException(400, "workdir: kein Pfad angegeben")
+    try:
+        async with remote_files.sftp_client(name) as sftp:
+            ist_ordner = await sftp.isdir(pfad)
+            gibt_es = ist_ordner or await sftp.exists(pfad)
+    except remote_files.RemoteFilesError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 — Verbindung weg, Rechte: Klartext
+        raise HTTPException(502, f"Maschine nicht erreichbar: {exc}") from exc
+    return {"pfad": pfad, "vorhanden": bool(ist_ordner),
+            "hinweis": ("" if ist_ordner else
+                        "Das ist kein Verzeichnis." if gibt_es else
+                        "Das Verzeichnis gibt es auf der Maschine nicht.")}
 
 
 class MenschAktionIn(BaseModel):
@@ -1755,6 +1845,12 @@ async def connection_delete(name: str) -> dict:
         p = KEYS_DIR / f"{name}{suffix}"
         if p.exists():
             p.unlink()
+    # Einstellungen aus dem Dialog (Issue #73) mitnehmen — Rechte und Modell
+    # gehören zu DIESER Maschine, nicht zu einer später gleich benannten.
+    try:
+        await asyncio.to_thread(agent_einstellungen.vergiss, name)
+    except Exception as exc:  # noqa: BLE001 — Aufräumen, kein Grund für einen Fehler
+        print(f"{_log_zeit()} [einstellungen] {name}: {exc}", flush=True)
     # Projekt-Terminals der Verbindung mitnehmen — Pfade gehören zu DIESER
     # Maschine, nicht zu einer später gleich benannten.
     try:

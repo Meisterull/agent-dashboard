@@ -1475,50 +1475,201 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             return ergebnis
 
 
-def build_server(port: int, identity: str | None = None, allowed: set[str] | None = None) -> FastMCP:
-    """Eine FastMCP-Instanz für einen Kanal bauen (freier oder gebundener)."""
+# --- Lebende Tool-Allowlist und Kanäle ohne Neustart (Issue #73) -------------
+#
+# Bis dahin wurde beim Start EINMAL festgelegt, welcher Agent welchen Port und
+# welche Tools bekommt. Eine geänderte `tools:`-Liste griff erst nach
+# `supervisorctl restart mcp` — und der scheiterte im Echtbetrieb (#66).
+#
+# Jetzt registriert ein gebundener Kanal ALLE Tools und filtert bei jedem
+# Auflisten und jedem Aufruf gegen die AKTUELLE Allowlist; die Liste der
+# Kanäle selbst gleicht `_serve` laufend mit der Konfiguration ab (neuer
+# Agent → neuer Kanal, entfernter → Kanal zu). Für den freien Kanal :9000
+# ändert sich nichts.
+STETS_REGISTRIERT = frozenset({"freigabe"})   # auch mit Allowlist, s. register_tools
+SCOPES_TTL = float(os.environ.get("MCP_SCOPES_TTL", "10"))
+ABGLEICH_S = float(os.environ.get("MCP_ABGLEICH_S", "20"))
+_scopes_stand: list = [0.0, {}]
+
+
+def aktuelle_scopes(frisch: bool = False) -> dict:
+    """name → {"port", "tools"} aus der aktuellen Konfiguration (agents.yaml,
+    agents_ui.yaml und die Einstellungen aus dem Dashboard), kurz gemerkt.
+    Lässt sie sich gerade nicht lesen, gilt der letzte bekannte Stand —
+    eine halb geschriebene Datei darf keinem Kanal die Tools wegnehmen."""
+    jetzt = time.monotonic()
+    if frisch or jetzt - _scopes_stand[0] > SCOPES_TTL:
+        try:
+            scopes, _warnungen = mcp_scope.compute_scopes(load_agents_full())
+            _scopes_stand[1] = scopes
+        except Exception as exc:  # noqa: BLE001
+            print(f"[mcp] Scopes nicht ladbar ({exc}) — letzter Stand gilt weiter", flush=True)
+        _scopes_stand[0] = jetzt
+    return _scopes_stand[1]
+
+
+def tools_erlaubt(identity: str) -> set[str] | None:
+    """Aktuelle Allowlist eines gebundenen Kanals: None = alle Tools, leere
+    Menge = es gibt den Agenten nicht (mehr)."""
+    sc = aktuelle_scopes().get(identity)
+    if sc is None:
+        return set()
+    return None if sc.get("tools") is None else set(sc["tools"])
+
+
+class KanalMCP(FastMCP):
+    """FastMCP eines gebundenen Kanals mit LEBENDER Tool-Allowlist. Nur
+    öffentliche Einstiegspunkte: FastMCP bindet list_tools/call_tool beim
+    Aufbau an die Protokoll-Handler — hier sind es die überschriebenen."""
+
+    def __init__(self, name: str, *, identity: str, **kw) -> None:
+        self._identity = identity
+        super().__init__(name, **kw)
+
+    def _darf(self, tool: str) -> bool:
+        frei = tools_erlaubt(self._identity)
+        return frei is None or tool in frei or tool in STETS_REGISTRIERT
+
+    async def list_tools(self):
+        return [t for t in await super().list_tools() if self._darf(t.name)]
+
+    async def call_tool(self, name: str, arguments: dict):
+        if not self._darf(name):
+            # wie ein Tool, das es auf diesem Kanal nie gab
+            from mcp.server.fastmcp.exceptions import ToolError
+            raise ToolError(f"Unknown tool: {name}")
+        return await super().call_tool(name, arguments)
+
+
+def build_server(port: int, identity: str | None = None,
+                 allowed: set[str] | None = None, lebend: bool = False) -> FastMCP:
+    """Eine FastMCP-Instanz für einen Kanal bauen (freier oder gebundener).
+    `lebend` = gebundener Kanal mit laufend neu gelesener Allowlist (so baut
+    ihn der Dienst); mit `allowed` bleibt die Auswahl fest (Tests)."""
     name = "agent-dashboard" if identity is None else f"agent-dashboard[{identity}]"
+    if lebend and identity is not None:
+        mcp = KanalMCP(name, identity=identity, host=MCP_HOST, port=port)
+        register_tools(mcp, identity, None)
+        return mcp
     mcp = FastMCP(name, host=MCP_HOST, port=port)
     register_tools(mcp, identity, allowed)
     return mcp
 
 
-def build_all() -> list[FastMCP]:
-    """Freier Kanal + ein gebundener Kanal je SSH-Agent; schreibt die Port-Map."""
-    instances = [build_server(MCP_PORT)]
-    try:
-        scopes, warnungen = mcp_scope.compute_scopes(load_agents_full())
-    except Exception as exc:  # noqa: BLE001 — kaputte agents.yaml darf :9000 nicht killen
-        print(f"[mcp] Scopes nicht ladbar ({exc}) — nur freier Kanal :{MCP_PORT}", flush=True)
-        return instances
-    for warnung in warnungen:
-        print(f"[mcp] WARNUNG {warnung}", flush=True)
-    for name, sc in scopes.items():
-        tools = sc.get("tools")
-        allowed = None if tools is None else set(tools)
-        instances.append(build_server(sc["port"], identity=name, allowed=allowed))
-        umfang = "alle Tools" if allowed is None else f"{len(allowed)} Tools"
-        print(f"[mcp] gebundener Kanal {name} auf :{sc['port']} ({umfang})", flush=True)
-    mcp_scope.write_port_map(scopes)
-    return instances
+def _port_frei(port: int) -> bool:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((MCP_HOST, port))
+        except OSError:
+            return False
+    return True
 
 
-async def _serve(instances: list[FastMCP]) -> None:
+async def _serve() -> None:
+    """Freier Kanal + je Agent ein gebundener — laufend mit der Konfiguration
+    abgeglichen (Issue #73): neuer Agent → Kanal auf, entfernter → Kanal zu,
+    anderer Port → umgezogen. Die Port-Map für den Tunnel wird mitgeschrieben."""
+    import contextlib
+    import signal
+
     import uvicorn
 
-    servers = []
-    for m in instances:
-        cfg = uvicorn.Config(
-            m.streamable_http_app(),
-            host=m.settings.host,
-            port=m.settings.port,
-            log_level="warning",
-        )
-        servers.append(uvicorn.Server(cfg).serve())
-    await asyncio.gather(*servers)
+    class _Server(uvicorn.Server):
+        # Signale behandelt DIESER Prozess einmal für alle Kanäle: uvicorn
+        # stellt beim Ende eines Servers die Handler von dessen Start wieder
+        # her — bei Kanälen, die kommen und gehen, verlöre der Rest sein SIGTERM.
+        @contextlib.contextmanager
+        def capture_signals(self):
+            yield
+
+        def install_signal_handlers(self) -> None:  # ältere uvicorn-Fassungen
+            pass
+
+    laufend: dict = {}   # name (None = freier Kanal) → {"port", "server", "task"}
+    stopp = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stopp.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+    def starte(name, port: int) -> None:
+        m = build_server(port, identity=name, lebend=True)
+        server = _Server(uvicorn.Config(m.streamable_http_app(), host=MCP_HOST,
+                                        port=port, log_level="warning"))
+        laufend[name] = {"port": port, "server": server,
+                         "task": asyncio.create_task(server.serve())}
+
+    async def beende(name) -> None:
+        eintrag = laufend.pop(name)
+        eintrag["server"].should_exit = True
+        await asyncio.wait([eintrag["task"]], timeout=10)
+
+    starte(None, MCP_PORT)
+    print(f"[mcp] freier Kanal :{MCP_PORT} auf {MCP_HOST}", flush=True)
+    gemeldet: dict = {}      # name → zuletzt gemeldete Allowlist
+    besetzt: set = set()     # Ports, deren Belegung schon gemeldet ist
+    letzte_map: dict | None = None
+    while not stopp.is_set():
+        if laufend[None]["task"].done():
+            break  # der freie Kanal ist weg (Port belegt, Absturz) → Prozess endet
+        try:
+            scopes, warnungen = await asyncio.to_thread(
+                mcp_scope.compute_scopes, load_agents_full())
+            _scopes_stand[0], _scopes_stand[1] = time.monotonic(), scopes
+        except Exception as exc:  # noqa: BLE001 — kaputte agents.yaml darf nichts abreißen
+            print(f"[mcp] Scopes nicht ladbar ({exc}) — Kanäle bleiben, wie sie sind", flush=True)
+            scopes, warnungen = None, []
+        if scopes is not None:
+            for name in [n for n in laufend if n is not None]:
+                sc = scopes.get(name)
+                abgestuerzt = laufend[name]["task"].done()
+                if sc is None or sc["port"] != laufend[name]["port"] or abgestuerzt:
+                    grund = ("entfernt" if sc is None else
+                             "beendet, wird neu gestartet" if abgestuerzt else "Port geändert")
+                    print(f"[mcp] gebundener Kanal {name} auf :{laufend[name]['port']} "
+                          f"geschlossen ({grund})", flush=True)
+                    await beende(name)
+                    gemeldet.pop(name, None)
+            for name, sc in scopes.items():
+                tools = sc.get("tools")
+                umfang = "alle Tools" if tools is None else f"{len(tools)} Tools"
+                if name not in laufend:
+                    if not _port_frei(sc["port"]):
+                        if sc["port"] not in besetzt:
+                            besetzt.add(sc["port"])
+                            print(f"[mcp] WARNUNG {name}: Port :{sc['port']} ist belegt — "
+                                  f"Kanal startet, sobald er frei ist", flush=True)
+                        continue
+                    besetzt.discard(sc["port"])
+                    starte(name, sc["port"])
+                    print(f"[mcp] gebundener Kanal {name} auf :{sc['port']} ({umfang})", flush=True)
+                elif gemeldet.get(name) != tools:
+                    print(f"[mcp] {name}: Tool-Allowlist geändert → {umfang} "
+                          f"(ohne Neustart)", flush=True)
+                gemeldet[name] = tools
+            for warnung in warnungen:
+                if warnung not in besetzt:
+                    besetzt.add(warnung)
+                    print(f"[mcp] WARNUNG {warnung}", flush=True)
+            neue_map = {name: sc["port"] for name, sc in scopes.items()}
+            if neue_map != letzte_map:
+                try:
+                    mcp_scope.write_port_map(scopes)
+                    letzte_map = neue_map
+                except OSError as exc:
+                    print(f"[mcp] Port-Map nicht geschrieben ({exc})", flush=True)
+        try:
+            await asyncio.wait_for(stopp.wait(), timeout=ABGLEICH_S)
+        except asyncio.TimeoutError:
+            pass
+    for eintrag in laufend.values():
+        eintrag["server"].should_exit = True
+    await asyncio.wait([e["task"] for e in laufend.values()], timeout=15)
 
 
 if __name__ == "__main__":
-    alle = build_all()
-    print(f"[mcp] {len(alle)} Kanäle — frei :{MCP_PORT} auf {MCP_HOST}", flush=True)
-    asyncio.run(_serve(alle))
+    asyncio.run(_serve())
