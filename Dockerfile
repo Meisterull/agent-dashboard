@@ -62,6 +62,10 @@ COPY --from=frontend-build /frontend/dist /app/frontend/dist
 COPY backend /app/backend
 COPY nginx /app/nginx
 COPY scripts /app/scripts
+# Für die Agenten-Maschinen, nicht fürs Dashboard selbst: Skills und die
+# Subagenten-Bibliothek verteilt das Dashboard per SSH (Issues #78/#79).
+COPY skills /app/skills
+COPY agents /app/agents
 COPY supervisord.conf /app/supervisord.conf
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh

@@ -71,9 +71,22 @@ export default {
 
   // AgentsPanel.jsx — Dialoge (bestaetigen/melden)
   "Task schließen": "Close task",
+  // Issue #78 — Subagenten je Maschine
+  "Subagenten": "Subagents",
+  "Ohne Auswahl wird nichts erzwungen. Gilt für Automatik-Läufe; für Sitzungen von Hand zusätzlich „auf die Maschine schreiben“ einschalten (Abschnitt Modell & Reasoning).": "Without a choice nothing is enforced. Applies to automation runs; for manual sessions also switch on “write to the machine” (section Model & reasoning).",
+  "Modell für Subagenten": "Model for subagents",
+  "Alle Subagenten dieser Maschine laufen mit diesem Modell — zum Beispiel haiku, damit Suchen das Kontingent schonen.": "All subagents on this machine run with this model — for example haiku, so searches spare the quota.",
+  "nur Bibliothek": "library only",
+  "frei": "free",
+  "Das Subagenten-Werkzeug ist gesperrt.": "The subagent tool is blocked.",
+  "Nur die Subagenten des Dashboards (suche, review) — die eingebauten sind gesperrt.": "Only the dashboard's subagents (suche, review) — the built-in ones are blocked.",
+  "Alle Subagenten sind erlaubt; die Bibliothek steht zusätzlich bereit.": "All subagents are allowed; the library is available in addition.",
+  "Einstellungen auch auf die Maschine schreiben": "Also write settings to the machine",
+  "Setzt Modell, Reasoning-Stufe und die Subagenten-Regeln zusätzlich in ~/.claude/settings.json der Maschine — dann gelten sie auch für Sitzungen, die du selbst startest. Nur diese Einträge, alles andere bleibt; eine Sicherung liegt daneben. Projekt-Terminals bekommen Modell und Stufe ohnehin.": "Additionally sets model, reasoning level and the subagent rules in ~/.claude/settings.json on the machine — they then also apply to sessions you start yourself. Only these entries, everything else stays; a backup is placed next to it. Project terminals get model and level anyway.",
+  "{0} Subagent(en)": "{0} subagent(s)",
+  "Subagenten waren für diesen Lauf gesperrt": "Subagents were blocked for this run",
+  "Subagenten: nur die Bibliothek des Dashboards": "Subagents: only the dashboard's library",
   // Issue #75 — Profil auf der Maschine, „was läuft“
-  "Modell und Reasoning auch auf die Maschine schreiben": "Also write model and reasoning to the machine",
-  "Setzt beide zusätzlich in ~/.claude/settings.json der Maschine — dann gelten sie auch für Sitzungen, die du selbst startest. Nur diese zwei Einträge, alles andere bleibt; eine Sicherung liegt daneben. Projekt-Terminals bekommen Modell und Stufe ohnehin.": "Additionally sets both in ~/.claude/settings.json on the machine — they then also apply to sessions you start yourself. Only these two entries, everything else stays; a backup is placed next to it. Project terminals get model and level anyway.",
   "jetzt schreiben": "write now",
   "steht dort schon so": "already set there",
   "geschrieben: {0}": "written: {0}",

@@ -190,6 +190,7 @@ OVERLAY_FELDER = frozenset({
     "effort", "effort_nachlauf", "effort_erlaubt",
     "profil_auf_maschine",
     "permission_mode", "allowed_tools", "disallowed_tools", "tools",
+    "subagenten", "subagenten_modell",
     "automatik_timeout", "automatik_leerlauf", "project_fallback",
     "resume", "resume_max_pause", "resume_max_kontext",
     "resume_kalt_minuten", "resume_kompakt_ab",

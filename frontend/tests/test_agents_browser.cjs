@@ -242,6 +242,11 @@ const text = (page) => page.$eval("body", (b) => b.innerText);
   // Issue #72: Reasoning-Stufe am Lauf, Rollen-Vorlagen und der Stufen-Schalter
   console.log("Reasoning-Stufe:");
   pruefe("Lauf nennt Stufe und Herkunft", (await text(page)).includes("Reasoning high (aus: rolle)"));
+  // Issue #78: Subagenten des Laufs und was sie gekostet haben
+  const lauf78 = await text(page);
+  pruefe("Lauf nennt seine Subagenten und die Kosten je Modell",
+    lauf78.includes("1 Subagent(en): suche ×1") && lauf78.includes("nur die Bibliothek")
+      && lauf78.includes("claude-haiku-5-5: 0.04 $"), lauf78.slice(lauf78.indexOf("Reasoning high"), lauf78.indexOf("Reasoning high") + 300));
   await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim() === "Rollen").click());
   await page.waitForFunction(() => document.body.innerText.includes("Aus Vorlage anlegen:"), { timeout: 5000 });
   const angebot = await page.$$eval("[data-rollen-vorlagen] button", (bs) => bs.map((b) => b.innerText.replace(/\s+/g, " ").trim()));

@@ -106,6 +106,14 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.select("[data-feld=permission_mode] select", "acceptEdits");
   pruefe("Berechtigungs-Modus wird erklärt",
     (await page.$eval("[data-feld=permission_mode]", (d) => d.innerText)).includes("Dateien ändern ohne Rückfrage"));
+  // Issue #78: Subagenten als Dreifach-Schalter, dazu das feste Modell
+  const stufen = await page.$$eval("[data-feld=subagenten] button[aria-pressed]", (bs) => bs.map((b) => b.textContent.trim()));
+  pruefe("Subagenten: drei Stufen in einer Zeile", stufen.join("|") === "aus|nur Bibliothek|frei"
+    && new Set(await page.$$eval("[data-feld=subagenten] button[aria-pressed]", (bs) => bs.map((b) => Math.round(b.getBoundingClientRect().top)))).size === 1, stufen.join("|"));
+  await page.$$eval("[data-feld=subagenten] button[aria-pressed]", (bs) => bs.find((b) => b.textContent.trim() === "nur Bibliothek").click());
+  pruefe("gewählte Stufe wird erklärt",
+    (await page.$eval("[data-feld=subagenten]", (d) => d.innerText)).includes("die eingebauten sind gesperrt"));
+  await tippe("subagenten_modell", "haiku");
   await page.$eval("[data-feld=allowed_tools] textarea", (t) => { t.value = ""; });
   await page.type("[data-feld=allowed_tools] textarea", "Edit\nBash(git *)");
   await speichern();
@@ -113,6 +121,8 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   put = (await aufrufe()).filter((a) => a.methode === "PUT").pop();
   pruefe("Werkzeuge: ein Muster je Zeile, Tools: null = alle",
     JSON.stringify(put.body.setzen.allowed_tools) === JSON.stringify(["Edit", "Bash(git *)"]) && put.body.setzen.tools === null, JSON.stringify(put.body));
+  pruefe("Subagenten-Stufe und Modell gehen mit",
+    put.body.setzen.subagenten === "bibliothek" && put.body.setzen.subagenten_modell === "haiku", JSON.stringify(put.body));
 
   console.log("Verlauf:");
   await oeffne("verlauf");

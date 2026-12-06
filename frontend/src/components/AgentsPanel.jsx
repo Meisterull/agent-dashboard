@@ -99,7 +99,7 @@ function LaufAbzeichen({ lauf }) {
 
 // Aufgeklappte Einzelheiten eines Laufs: was verweigert wurde, warum
 // abgebrochen wurde, und die Sitzung zum Übernehmen im Terminal.
-function LaufDetails({ lauf, log }) {
+function LaufDetails({ lauf, log, verbrauch }) {
   if (!lauf && !log) return null;
   return (
     <div
@@ -112,6 +112,22 @@ function LaufDetails({ lauf, log }) {
           💰 {lauf.budget ? t("Kostendeckel {0} $ erreicht", Number(lauf.budget).toFixed(2)) : t("Kostendeckel erreicht")}
           {" — "}
           {t("bei Abo-Anmeldung ist der Betrag eine Schätzung von Claude Code")}
+        </div>
+      )}
+      {/* Issue #78: Subagenten dieses Laufs — gestartet, gesperrt, was sie kosteten */}
+      {lauf?.subagenten?.gestartet > 0 && (
+        <div>
+          🤖 {t("{0} Subagent(en)", lauf.subagenten.gestartet)}
+          {Object.keys(lauf.subagenten.typen || {}).length > 0
+            ? `: ${Object.entries(lauf.subagenten.typen).map(([typ, n]) => `${typ} ×${n}`).join(", ")}`
+            : ""}
+        </div>
+      )}
+      {lauf?.subagenten_modus === "aus" && <div>🤖 {t("Subagenten waren für diesen Lauf gesperrt")}</div>}
+      {lauf?.subagenten_modus === "bibliothek" && <div>🤖 {t("Subagenten: nur die Bibliothek des Dashboards")}</div>}
+      {verbrauch?.modelle && (
+        <div className="font-mono">
+          {Object.entries(verbrauch.modelle).map(([m, k]) => `${m}: ${Number(k).toFixed(2)} $`).join(" · ")}
         </div>
       )}
       {lauf?.budget_ignoriert && (
@@ -1201,7 +1217,7 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                       >
                         {zeige.result}
                       </div>
-                      {istOffen && <LaufDetails lauf={zeige.lauf} log={zeige.log} />}
+                      {istOffen && <LaufDetails lauf={zeige.lauf} log={zeige.log} verbrauch={zeige.verbrauch} />}
                     </div>
                   );
                 })

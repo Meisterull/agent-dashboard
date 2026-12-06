@@ -39,11 +39,13 @@ const TEXT = {
   effort: ["Reasoning-Stufe", "Höher = gründlicher, kostet aber mehr Tokens."],
   effort_nachlauf: ["Reasoning für Nachläufe", "Für Fortsetzungen nach einer Rückfrage und für Weckrufe."],
   effort_erlaubt: ["Stufen, die ein Task bestellen darf", "Was ein Auftraggeber per send_task(effort=…) wählen kann."],
-  profil_auf_maschine: ["Modell und Reasoning auch auf die Maschine schreiben", "Setzt beide zusätzlich in ~/.claude/settings.json der Maschine — dann gelten sie auch für Sitzungen, die du selbst startest. Nur diese zwei Einträge, alles andere bleibt; eine Sicherung liegt daneben. Projekt-Terminals bekommen Modell und Stufe ohnehin."],
+  profil_auf_maschine: ["Einstellungen auch auf die Maschine schreiben", "Setzt Modell, Reasoning-Stufe und die Subagenten-Regeln zusätzlich in ~/.claude/settings.json der Maschine — dann gelten sie auch für Sitzungen, die du selbst startest. Nur diese Einträge, alles andere bleibt; eine Sicherung liegt daneben. Projekt-Terminals bekommen Modell und Stufe ohnehin."],
   permission_mode: ["Berechtigungs-Modus", ""],
   allowed_tools: ["Erlaubte Werkzeuge", "Ein Muster je Zeile, z. B. Edit oder Bash(git *). Headless fragt niemand nach — was der Lauf dürfen soll, muss hier stehen."],
   disallowed_tools: ["Verbotene Werkzeuge", "Ein Muster je Zeile. Ein Verbot geht jeder Erlaubnis vor."],
   tools: ["Dashboard-Tools dieses Agenten", "Welche MCP-Tools der Kanal des Agenten anbietet."],
+  subagenten: ["Subagenten", "Ohne Auswahl wird nichts erzwungen. Gilt für Automatik-Läufe; für Sitzungen von Hand zusätzlich „auf die Maschine schreiben“ einschalten (Abschnitt Modell & Reasoning)."],
+  subagenten_modell: ["Modell für Subagenten", "Alle Subagenten dieser Maschine laufen mit diesem Modell — zum Beispiel haiku, damit Suchen das Kontingent schonen."],
   automatik_timeout: ["Zeitgrenze je Lauf (Sekunden)", "Standard 7200. Ein Task kann sie nur senken."],
   automatik_leerlauf: ["Abbruch nach Stille (Sekunden)", "So lange ohne Lebenszeichen, dann gilt der Lauf als hängend. Standard 900, 0 = aus."],
   resume: ["Sitzung fortsetzen", "Aufeinanderfolgende Tasks arbeiten in derselben Claude-Sitzung weiter."],
@@ -62,6 +64,13 @@ const MODUS_TEXT = {
   default: "jede Änderung braucht eine Freigabe — headless heißt das: abgelehnt, außer sie steht unter „Erlaubte Werkzeuge“",
   acceptEdits: "Dateien ändern ohne Rückfrage, Befehle nur wenn erlaubt",
   bypassPermissions: "alles ohne Rückfrage — nur für abgeschottete Maschinen",
+};
+
+// Subagenten (Issue #78): Beschriftung und Erklärung der drei Stufen
+const SUBAGENTEN_TEXT = {
+  aus: ["aus", "Das Subagenten-Werkzeug ist gesperrt."],
+  bibliothek: ["nur Bibliothek", "Nur die Subagenten des Dashboards (suche, review) — die eingebauten sind gesperrt."],
+  frei: ["frei", "Alle Subagenten sind erlaubt; die Bibliothek steht zusätzlich bereit."],
 };
 
 const GRUPPEN = [
@@ -237,6 +246,32 @@ export default function AgentEinstellungen({ agent, onClose }) {
             )}
           </>
         );
+      case "segment":
+        return (
+          <>
+            <span className="inline-flex overflow-hidden rounded border border-slate-300 dark:border-slate-600">
+              {spez.optionen.map((o) => (
+                <button
+                  key={o}
+                  type="button"
+                  aria-pressed={w === o}
+                  // dieselbe Stufe noch einmal nimmt die Wahl zurück
+                  onClick={() => setze(feld, w === o ? null : o)}
+                  className={`px-3 py-1.5 text-sm ${
+                    w === o
+                      ? "bg-sky-600 text-white"
+                      : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  {t((SUBAGENTEN_TEXT[o] || [o])[0])}
+                </button>
+              ))}
+            </span>
+            {w && SUBAGENTEN_TEXT[w] && (
+              <span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">{t(SUBAGENTEN_TEXT[w][1])}</span>
+            )}
+          </>
+        );
       case "bool":
         return (
           <select
@@ -372,7 +407,10 @@ export default function AgentEinstellungen({ agent, onClose }) {
                   ? `✗ ${maschine.fehler}`
                   : maschine.unveraendert
                     ? `✓ ${maschine.hinweis || t("steht dort schon so")}`
-                    : `✓ ${t("geschrieben: {0}", Object.entries(maschine.geschrieben || {}).map(([k, v]) => `${k}=${v}`).join(", "))}`}
+                    : `✓ ${t("geschrieben: {0}", [
+                        ...Object.entries(maschine.geschrieben || {}).map(([k, v]) => `${k}=${Array.isArray(v) ? `[${v.join(", ")}]` : v}`),
+                        ...(maschine.bibliothek || []).map((n) => `agents/${n}.md`),
+                      ].join(", "))}`}
               </span>
             )}
           </span>

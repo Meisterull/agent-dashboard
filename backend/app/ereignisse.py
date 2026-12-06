@@ -348,6 +348,10 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
             teile.append("Effort ignoriert (Claude Code zu alt)")
         if lauf.get("budget_ignoriert"):
             teile.append("Kostendeckel ignoriert (Claude Code zu alt)")
+        # Issue #78: hat der Lauf Subagenten gestartet?
+        sub = lauf.get("subagenten") if isinstance(lauf.get("subagenten"), dict) else {}
+        if sub.get("gestartet"):
+            teile.append(f"{int(sub['gestartet'])} Subagent(en)")
         # Issue #55: auffälliges Verhältnis Kosten zu Dauer (kalter Cache,
         # riesiger Kontext) — gelb statt unauffällig.
         teuer = bool(kosten is not None and kosten >= TEUER_AB_USD and dauer is not None

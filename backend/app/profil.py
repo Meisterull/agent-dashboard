@@ -35,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app import config
+from app import config, subagenten
 from app.mailbox import Mailbox, atomic_write_json
 from app.rollen import MODEL_RE, effort_ok
 
@@ -58,6 +58,11 @@ def _wert(agent: dict[str, Any], feld: str) -> Any:
     return wert if wert is not None else (agent.get("connection") or {}).get(feld)
 
 
+def _modell(wert: Any) -> str | None:
+    name = str(wert or "").strip()
+    return name if name and MODEL_RE.fullmatch(name) else None
+
+
 def profil(name: str) -> dict[str, Any]:
     """{"model", "effort", "auf_maschine"} eines Agenten — nur geprüfte Werte."""
     agent = next((a for a in config.load_agents_full() if a.get("name") == name), None) or {}
@@ -67,6 +72,9 @@ def profil(name: str) -> dict[str, Any]:
         "effort": effort_ok(_wert(agent, "effort")),
         "auf_maschine": _wert(agent, "profil_auf_maschine") is True,
         "ssh": (agent.get("connection") or {}).get("type") == "ssh",
+        # Subagenten (Issue #78) gehören zum selben Schreibvorgang
+        "subagenten": subagenten.modus_ok(_wert(agent, "subagenten")),
+        "subagenten_modell": _modell(_wert(agent, "subagenten_modell")),
     }
 
 
@@ -138,11 +146,12 @@ def _wert_ende(text: str, pos: int) -> int:
     return i
 
 
-def _glieder(text: str) -> tuple[list[tuple[str, int, int, int]], int, int]:
-    """Die Einträge der obersten Ebene eines JSON-Objekts als
-    (Schlüssel, Schlüssel-Anfang, Wert-Anfang, Wert-Ende) — dazu die
-    Positionen der öffnenden und der schließenden Klammer."""
-    auf = text.index("{")
+def _glieder(text: str, auf: int | None = None) -> tuple[list[tuple[str, int, int, int]], int, int]:
+    """Die Einträge EINES JSON-Objekts (das bei `auf` beginnt; ohne Angabe das
+    äußerste) als (Schlüssel, Schlüssel-Anfang, Wert-Anfang, Wert-Ende) — dazu
+    die Positionen der öffnenden und der schließenden Klammer."""
+    if auf is None:
+        auf = text.index("{")
     pos, aus = auf + 1, []
     while True:
         while pos < len(text) and text[pos] in " \t\r\n,":
@@ -168,20 +177,90 @@ def _glieder(text: str) -> tuple[list[tuple[str, int, int, int]], int, int]:
         aus.append((schluessel, k_anfang, w_anfang, pos))
 
 
-def fuege_ein(text: str | None, werte: dict[str, Any]) -> tuple[str, bool]:
-    """Nur die Schlüssel aus `werte` in den JSON-Text setzen. → (neuer Text,
-    geändert?).
+def _dump(wert: Any, einzug: str = "") -> str:
+    """Einen NEUEN Wert schreiben: Skalare und Listen einzeilig, Objekte
+    mehrzeilig, eingerückt wie ihre Umgebung."""
+    if isinstance(wert, dict):
+        return json.dumps(wert, ensure_ascii=False, indent=2).replace("\n", "\n" + einzug)
+    return json.dumps(wert, ensure_ascii=False)
+
+
+def _verschachtelt(pfad: tuple[str, ...], wert: Any) -> Any:
+    for schluessel in reversed(pfad):
+        wert = {schluessel: wert}
+    return wert
+
+
+def _zeilen_einzug(text: str, pos: int) -> str:
+    """Leerraum vor `pos`, wenn davor in der Zeile nichts anderes steht."""
+    anfang = text.rfind("\n", 0, pos) + 1
+    davor = text[anfang:pos]
+    return davor if davor.strip() == "" else ""
+
+
+def _setze(text: str, auf: int, pfad: tuple[str, ...], wert: Any) -> str:
+    """Im Objekt ab `auf` den Wert unter `pfad` setzen — nur dort wird Text
+    ersetzt bzw. angefügt, alles andere bleibt Zeichen für Zeichen stehen."""
+    glieder, auf, zu = _glieder(text, auf)
+    treffer = next((g for g in glieder if g[0] == pfad[0]), None)
+    if treffer is not None:
+        _k, k_anfang, w_anfang, w_ende = treffer
+        if len(pfad) == 1:
+            return text[:w_anfang] + _dump(wert, _zeilen_einzug(text, k_anfang)) + text[w_ende:]
+        if text[w_anfang] == "{":
+            return _setze(text, w_anfang, pfad[1:], wert)
+        return (text[:w_anfang] + _dump(_verschachtelt(pfad[1:], wert), _zeilen_einzug(text, k_anfang))
+                + text[w_ende:])
+    neu = wert if len(pfad) == 1 else _verschachtelt(pfad[1:], wert)
+    name = json.dumps(pfad[0], ensure_ascii=False)
+    if glieder:
+        einzug = _zeilen_einzug(text, glieder[0][1])
+        stelle = glieder[-1][3]
+        if einzug or text.rfind("\n", auf, glieder[0][1]) >= 0:
+            return text[:stelle] + f",\n{einzug}{name}: {_dump(neu, einzug)}" + text[stelle:]
+        # einzeilig geschriebenes Objekt bleibt einzeilig
+        return text[:stelle] + f", {name}: {_dump(neu)}" + text[stelle:]
+    # leeres Objekt: eine Stufe tiefer einrücken als die Zeile, in der es steht
+    zeile = text.rfind("\n", 0, auf) + 1
+    basis = text[zeile:auf][:len(text[zeile:auf]) - len(text[zeile:auf].lstrip(" \t"))]
+    innen = basis + "  "
+    return text[:auf + 1] + f"\n{innen}{name}: {_dump(neu, innen)}\n{basis}" + text[zu:]
+
+
+def _lies_pfad(daten: Any, pfad: tuple[str, ...]) -> Any:
+    for schluessel in pfad:
+        if not isinstance(daten, dict) or schluessel not in daten:
+            return _FEHLT
+        daten = daten[schluessel]
+    return daten
+
+
+def _setze_pfad_daten(daten: dict[str, Any], pfad: tuple[str, ...], wert: Any) -> None:
+    for schluessel in pfad[:-1]:
+        if not isinstance(daten.get(schluessel), dict):
+            daten[schluessel] = {}
+        daten = daten[schluessel]
+    daten[pfad[-1]] = wert
+
+
+_FEHLT = object()
+
+
+def setze_pfade(text: str | None, werte: dict[tuple[str, ...], Any]) -> tuple[str, bool]:
+    """Werte unter (auch verschachtelten) Schlüssel-Pfaden in einen JSON-Text
+    setzen. → (neuer Text, geändert?).
 
     Ein gezielter TEXT-Eingriff, kein Neu-Schreiben: ein vorhandener Schlüssel
     bekommt nur einen neuen Wert, ein fehlender wird hinter dem letzten Eintrag
-    angefügt (dessen Zeile bekommt dafür ein Komma). Alles andere — Reihenfolge,
-    Einrückung, von Hand einzeilig geschriebene Listen — bleibt byte-gleich.
-    Ein Neu-Formatieren über json.dumps hätte genau das zerstört.
-    Kein gültiges JSON-Objekt → ProfilFehler (die Datei wird nicht angefasst)."""
+    seines Objekts angefügt (dessen Zeile bekommt dafür ein Komma). Alles
+    andere — Reihenfolge, Einrückung, von Hand einzeilig geschriebene Listen —
+    bleibt byte-gleich. Ein Neu-Formatieren über json.dumps hätte genau das
+    zerstört. Kein gültiges JSON-Objekt → ProfilFehler (nichts wird angefasst)."""
     if text is None or not text.strip():
-        zeilen = ",\n".join(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}"
-                            for k, v in werte.items())
-        return "{\n" + zeilen + "\n}\n", True
+        daten: dict[str, Any] = {}
+        for pfad, wert in werte.items():
+            _setze_pfad_daten(daten, pfad, wert)
+        return json.dumps(daten, ensure_ascii=False, indent=2) + "\n", True
     try:
         daten = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -190,32 +269,16 @@ def fuege_ein(text: str | None, werte: dict[str, Any]) -> tuple[str, bool]:
             f"nicht angefasst") from None
     if not isinstance(daten, dict):
         raise ProfilFehler(f"~/{SETTINGS_PFAD} enthält kein JSON-Objekt — nicht angefasst")
-    if all(k in daten and daten[k] == v for k, v in werte.items()):
+    offen = {pfad: wert for pfad, wert in werte.items() if _lies_pfad(daten, pfad) != wert}
+    if not offen:
         return text, False
-    erwartet = {**daten, **werte}
+    erwartet = json.loads(text)
+    for pfad, wert in offen.items():
+        _setze_pfad_daten(erwartet, pfad, wert)
     try:
-        glieder, auf, zu = _glieder(text)
-        vorhanden = {k: (wa, we) for k, _ka, wa, we in glieder}
         neu = text
-        # von hinten nach vorn, damit die Positionen davor gültig bleiben
-        fehlend = [(k, v) for k, v in werte.items() if k not in vorhanden]
-        if fehlend:
-            if glieder:
-                erster = glieder[0][1]
-                zeilenanfang = text.rfind("\n", 0, erster) + 1
-                einzug = text[zeilenanfang:erster]
-                einzug = einzug if einzug.strip() == "" and zeilenanfang > 0 else "  "
-                stelle = glieder[-1][3]
-                anhang = "".join(f",\n{einzug}{json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}"
-                                 for k, v in fehlend)
-                neu = neu[:stelle] + anhang + neu[stelle:]
-            else:
-                innen = ",\n".join(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}"
-                                   for k, v in fehlend)
-                neu = neu[:auf + 1] + "\n" + innen + "\n" + neu[zu:]
-        for k, (wa, we) in sorted(vorhanden.items(), key=lambda kv: -kv[1][0]):
-            if k in werte and daten[k] != werte[k]:
-                neu = neu[:wa] + json.dumps(werte[k], ensure_ascii=False) + neu[we:]
+        for pfad, wert in offen.items():
+            neu = _setze(neu, neu.index("{"), pfad, wert)
         if json.loads(neu) != erwartet:
             raise ValueError("Ergebnis weicht ab")
     except (ValueError, IndexError):
@@ -223,6 +286,11 @@ def fuege_ein(text: str | None, werte: dict[str, Any]) -> tuple[str, bool]:
         # etwas Halbes hinterlassen — die Sicherung liegt daneben.
         neu = json.dumps(erwartet, ensure_ascii=False, indent=2) + ("\n" if text.endswith("\n") else "")
     return neu, True
+
+
+def fuege_ein(text: str | None, werte: dict[str, Any]) -> tuple[str, bool]:
+    """Wie `setze_pfade`, für Schlüssel der obersten Ebene."""
+    return setze_pfade(text, {(k,): v for k, v in werte.items()})
 
 
 async def _lies(sftp, pfad: str) -> str | None:
@@ -254,22 +322,51 @@ async def _ersetze(sftp, tmp: str, ziel: str) -> None:
     await sftp.rename(tmp, ziel)
 
 
-async def schreibe_auf_maschine(sftp, p: dict[str, Any]) -> dict[str, Any]:
-    """`model`/`effortLevel` des Profils in ~/.claude/settings.json der
-    Maschine setzen. Ein leerer Profil-Wert lässt den Schlüssel dort in Ruhe —
-    entfernt wird nichts, was der Mensch selbst eingetragen haben könnte."""
-    werte: dict[str, Any] = {}
+def maschinen_werte(p: dict[str, Any], alt_text: str | None) -> dict[tuple[str, ...], Any]:
+    """Was das Profil in ~/.claude/settings.json setzt — als Pfad → Wert.
+
+    Ein leerer Profil-Wert lässt den Schlüssel dort in Ruhe: entfernt wird
+    nichts, was der Mensch selbst eingetragen haben könnte. Nur bei den
+    Subagenten-Regeln (Issue #78) werden UNSERE Einträge in `permissions.deny`
+    passend zum Modus ersetzt — fremde Verbote bleiben in ihrer Reihenfolge."""
+    werte: dict[tuple[str, ...], Any] = {}
     if p.get("model"):
-        werte["model"] = p["model"]
+        werte[("model",)] = p["model"]
     if p.get("effort"):
-        werte["effortLevel"] = p["effort"]
-    if not werte:
-        return {"pfad": f"~/{SETTINGS_PFAD}", "geschrieben": {}, "unveraendert": True,
-                "hinweis": "Weder Modell noch Reasoning-Stufe eingestellt — nichts zu schreiben."}
+        werte[("effortLevel",)] = p["effort"]
+    if p.get("subagenten_modell"):
+        werte[("env", "CLAUDE_CODE_SUBAGENT_MODEL")] = p["subagenten_modell"]
+    if p.get("subagenten"):
+        try:
+            bisher = json.loads(alt_text) if alt_text and alt_text.strip() else {}
+        except json.JSONDecodeError:
+            bisher = {}   # setze_pfade meldet das kaputte JSON gleich selbst
+        deny = _lies_pfad(bisher, ("permissions", "deny"))
+        deny = deny if isinstance(deny, list) else []
+        neu = subagenten.deny_liste(deny, p["subagenten"])
+        if neu != deny:
+            werte[("permissions", "deny")] = neu
+    return werte
+
+
+async def schreibe_auf_maschine(sftp, p: dict[str, Any]) -> dict[str, Any]:
+    """Profil (model/effortLevel) und Subagenten-Regeln in
+    ~/.claude/settings.json der Maschine setzen; im Modus „bibliothek"/„frei"
+    zusätzlich die Subagenten-Bibliothek nach ~/.claude/agents/ legen."""
     alt = await _lies(sftp, SETTINGS_PFAD)
-    neu, geaendert = fuege_ein(alt, werte)
+    werte = maschinen_werte(p, alt)
+    bibliothek = await _bibliothek_auf_maschine(sftp, p)
+    lesbar = {".".join(pfad): wert for pfad, wert in werte.items()}
+    if not werte:
+        return {"pfad": f"~/{SETTINGS_PFAD}", "geschrieben": {}, "unveraendert": not bibliothek,
+                "bibliothek": bibliothek,
+                **({} if bibliothek or p.get("subagenten") else {
+                    "hinweis": "Weder Modell noch Reasoning-Stufe noch Subagenten-Regel "
+                               "eingestellt — nichts zu schreiben."})}
+    neu, geaendert = setze_pfade(alt, werte)
     if not geaendert:
-        return {"pfad": f"~/{SETTINGS_PFAD}", "geschrieben": werte, "unveraendert": True}
+        return {"pfad": f"~/{SETTINGS_PFAD}", "geschrieben": lesbar,
+                "unveraendert": not bibliothek, "bibliothek": bibliothek}
     await sftp.makedirs(".claude", exist_ok=True)
     if alt is not None:
         await _schreib(sftp, SICHERUNG, alt)   # Stand VOR unserem Eingriff
@@ -277,8 +374,26 @@ async def schreibe_auf_maschine(sftp, p: dict[str, Any]) -> dict[str, Any]:
     tmp = SETTINGS_PFAD + ".dashboard-neu"
     await _schreib(sftp, tmp, neu)
     await _ersetze(sftp, tmp, SETTINGS_PFAD)
-    return {"pfad": f"~/{SETTINGS_PFAD}", "geschrieben": werte, "unveraendert": False,
+    return {"pfad": f"~/{SETTINGS_PFAD}", "geschrieben": lesbar, "unveraendert": False,
+            "bibliothek": bibliothek,
             "sicherung": f"~/{SICHERUNG}" if alt is not None else None}
+
+
+async def _bibliothek_auf_maschine(sftp, p: dict[str, Any]) -> list[str]:
+    """Subagenten-Bibliothek nach ~/.claude/agents/<name>.md (Issue #78) —
+    nur wenn die Maschine sie nutzen darf, und nur was dort fehlt oder anders
+    ist. → Namen der geschriebenen Subagenten. Eigene Dateien dort bleiben."""
+    if p.get("subagenten") not in ("bibliothek", "frei"):
+        return []
+    geschrieben = []
+    for name, eintrag in subagenten.bibliothek().items():
+        ziel = f".claude/agents/{name}.md"
+        if await _lies(sftp, ziel) == eintrag["text"]:
+            continue
+        await sftp.makedirs(".claude/agents", exist_ok=True)
+        await _schreib(sftp, ziel, eintrag["text"])
+        geschrieben.append(name)
+    return geschrieben
 
 
 # --- Was läuft? Die Sitzung meldet es selbst --------------------------------

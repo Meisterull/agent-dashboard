@@ -72,6 +72,12 @@ agents:
 #   effort: high                  # Reasoning-Stufe der Automatik-Läufe: low | medium | high | xhigh | max (#72)
 #   effort_nachlauf: medium       # für Fortsetzungen nach Rückfrage und Weckrufe
 #   effort_erlaubt: [low, medium] # was ein Auftraggeber per send_task(effort=…) bestellen darf
+#   disallowed_tools: [WebFetch]  # verbotene Werkzeuge der Automatik-Läufe; geht jeder Erlaubnis vor (#73)
+#   subagenten: bibliothek        # aus | bibliothek | frei — Subagenten sperren, nur die des Dashboards
+#                                 # (agents/ im Repo: suche, review) oder alle erlauben (#78)
+#   subagenten_modell: haiku      # festes Modell für alle Subagenten dieser Maschine
+#   profil_auf_maschine: true     # Modell, Effort und Subagenten-Regeln auch in ~/.claude/settings.json
+#                                 # der Maschine schreiben — gilt dann für Sitzungen von Hand (#75)
 #   project_fallback: basis       # fehlendes project-Verzeichnis: im workdir laufen statt Rückfrage (#54)
 #   ablage_erlaubt: [/srv/daten]  # absolute Zielordner für deliver_upload (#53)
 #   freigabe_tool: mcp__dashboard__freigabe   # nur nötig, wenn der MCP-Server dort anders heißt (#56)

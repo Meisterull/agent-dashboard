@@ -217,6 +217,49 @@ def wirksamer_deckel(agent_deckel=None, task_deckel=None) -> "float | None":
     return agent or task
 
 
+# --- Subagenten (Issue #78) --------------------------------------------------
+# Je Agent: aus | bibliothek | frei, dazu ein festes Modell für alle
+# Subagenten. Mit Claude Code 2.1.337 nachgemessen (Einzelheiten in
+# backend/app/subagenten.py): `--disallowed-tools Agent` nimmt das Werkzeug
+# ganz weg (im init-Event heißt es `Task`, im Aufruf `Agent` → beide Namen),
+# `Agent(<Typ>)` sperrt einen Typ, `--agents <datei>` stellt die Bibliothek
+# bereit, CLAUDE_CODE_SUBAGENT_MODEL legt das Modell fest.
+EINGEBAUTE_SUBAGENTEN = {"claude", "Explore", "general-purpose", "Plan",
+                         "statusline-setup", "web-fetch"}
+# Was eine neuere Claude-Code-Version zusätzlich mitbringt, lernt der Watcher
+# aus dem init-Event des ersten Laufs — ab dem zweiten ist auch das gesperrt.
+_GELERNTE_SUBAGENTEN: set = set()
+SUBAGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def subagenten_regeln(modus, bibliothek=()) -> list:
+    """Einträge für `--disallowed-tools` zum Subagenten-Modus des Agenten."""
+    if modus == "aus":
+        return ["Agent", "Task"]
+    if modus == "bibliothek":
+        fremd = (EINGEBAUTE_SUBAGENTEN | _GELERNTE_SUBAGENTEN) - set(bibliothek or ())
+        return [f"Agent({typ})" for typ in sorted(fremd) if SUBAGENT_NAME_RE.match(typ)]
+    return []
+
+
+def lade_subagenten_namen(datei) -> list:
+    """Namen der Bibliothek aus der --agents-Datei; fehlt/kaputt = keine."""
+    try:
+        daten = json.loads(Path(datei).expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    return [n for n in daten if SUBAGENT_NAME_RE.match(str(n))] if isinstance(daten, dict) else []
+
+
+def verbotene_werkzeuge() -> "str | None":
+    """Alles, was als EIN Komma-Argument an --disallowed-tools geht: die
+    Liste aus den Agenten-Einstellungen (#73) plus die Subagenten-Regeln."""
+    sub = LAUF_EINST.get("subagenten") or {}
+    liste = _tools_liste(LAUF_EINST.get("disallowed_tools") or "")
+    liste += subagenten_regeln(sub.get("modus"), sub.get("namen"))
+    return ",".join(dict.fromkeys(liste)) or None
+
+
 # Schalter, die es erst in neueren Claude-Code-Versionen gibt. Eine alte
 # Version bräche mit „unknown option" ab — der Lauf scheiterte, nur weil auf
 # einer Maschine noch kein Update lief. Darum einmal je Binary in der Hilfe
@@ -731,7 +774,8 @@ def baue_claude_cmd(claude_bin: str,
                     freigabe_tool: str | None = None,
                     effort: str | None = None,
                     max_budget: float | None = None,
-                    disallowed_tools: str | None = None) -> list[str]:
+                    disallowed_tools: str | None = None,
+                    agents_datei: str | None = None) -> list[str]:
     """Kommandozeile für einen headless-Lauf — die instruction kommt über STDIN.
 
     Review P1-3 (löst zugleich das alte Issue #20 gründlicher): Auf Windows
@@ -776,6 +820,10 @@ def baue_claude_cmd(claude_bin: str,
     # kann darüber hinausschießen). Nur eine geprüfte Zahl.
     if budget_ok(max_budget):
         cmd += ["--max-budget-usd", f"{budget_ok(max_budget):g}"]
+    # Subagenten-Bibliothek des Dashboards (Issue #78): eine Datei, die der
+    # Manager neben den Watcher gelegt hat.
+    if agents_datei and not any(ord(z) < 32 for z in agents_datei):
+        cmd += ["--agents", agents_datei]
     return cmd
 
 
@@ -904,11 +952,19 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
         max_budget = None
         if lauf_out is not None:
             lauf_out["budget_ignoriert"] = True
+    sub = LAUF_EINST.get("subagenten") or {}
     cmd = baue_claude_cmd(claude_bin, permission_mode, allowed_tools,
                           append_system_prompt, resume_id, model, fallback_model,
                           LAUF_EINST.get("freigabe_tool"), effort=effort,
                           max_budget=max_budget,
-                          disallowed_tools=LAUF_EINST.get("disallowed_tools"))
+                          disallowed_tools=verbotene_werkzeuge(),
+                          agents_datei=sub.get("datei") if sub.get("namen") else None)
+    kind_env = dict(GEHEIMNISSE)
+    if modell_ok(sub.get("modell")):
+        # festes (günstiges) Modell für alle Subagenten dieses Laufs
+        kind_env["CLAUDE_CODE_SUBAGENT_MODEL"] = modell_ok(sub.get("modell"))
+    if lauf_out is not None and sub.get("modus"):
+        lauf_out["subagenten_modus"] = sub["modus"]
     # Während Claude Code auf eine Freigabe wartet, kommt kein Event — der
     # Leerlauf-Wächter darf in der Zeit nicht zuschlagen (Issue #56).
     if LAUF_EINST.get("freigabe_tool") and LAUF_EINST.get("freigabe_timeout"):
@@ -929,7 +985,7 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
             text=True,
             # Geheimnisse als Umgebungsvariablen (Issue #64) — nie als
             # Argument, sonst stünden sie in `ps`.
-            env=({**os.environ, **GEHEIMNISSE} if GEHEIMNISSE else None),
+            env=({**os.environ, **kind_env} if kind_env else None),
             # UTF-8 erzwingen (Review P2): text=True nähme die Locale-Kodierung
             # — auf Windows (cp1252) wurde claudes UTF-8 zu Mojibake, und
             # undefinierte Bytes warfen UnicodeDecodeError mitten im Lauf.
@@ -1092,6 +1148,20 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
                             verbrauch_out[feld] = int(usage[feld])
                     if isinstance(ev.get("total_cost_usd"), (int, float)):
                         verbrauch_out["total_cost_usd"] = float(ev["total_cost_usd"])
+                    # Issue #78: Kosten je Modell — so sieht man, was die
+                    # Subagenten (anderes Modell) gekostet haben.
+                    je_modell = {str(m)[:64]: round(float(v.get("costUSD") or 0), 4)
+                                 for m, v in (ev.get("modelUsage") or {}).items()
+                                 if isinstance(v, dict)}
+                    if len(je_modell) > 1:
+                        verbrauch_out["modelle"] = je_modell
+                stat = ev.get("subagent_stats")
+                if lauf_out is not None and isinstance(stat, dict) and stat.get("spawned"):
+                    lauf_out["subagenten"] = {
+                        "gestartet": int(stat.get("spawned") or 0),
+                        "typen": {str(t)[:64]: int(n) for t, n in
+                                  (stat.get("by_type") or {}).items()
+                                  if isinstance(n, (int, float))}}
                 for d in ev.get("permission_denials") or []:
                     if not isinstance(d, dict):
                         continue
@@ -1171,7 +1241,14 @@ def verweigerungs_log(verweigert: list, allowed_tools: "str | None") -> str:
         name, eingabe = str(v.get("tool") or "?"), str(v.get("eingabe") or "")
         zeilen.append(f"[watcher] Berechtigung verweigert: {name}"
                       + (f": {eingabe}" if eingabe else ""))
-        if name in frei:
+        sub_modus = (LAUF_EINST.get("subagenten") or {}).get("modus")
+        if name in ("Agent", "Task") and sub_modus in ("aus", "bibliothek"):
+            # Issue #78: das ist keine fehlende Freigabe, sondern die Regel
+            # dieses Agenten — und so gewollt.
+            h = ("Subagenten sind für diesen Agenten eingeschränkt (Einstellung "
+                 + ("„aus“" if sub_modus == "aus" else "„nur Bibliothek“ — die eingebauten "
+                    "Typen sind gesperrt, die Subagenten des Dashboards erlaubt") + ")")
+        elif name in frei:
             h = (f"{name} ist pauschal freigegeben und wurde trotzdem abgelehnt — "
                  f"claude lehnt einzelne Aufrufe auch dann ab (z.B. Zugriff "
                  f"außerhalb des Arbeitsverzeichnisses); Befehl siehe oben")
@@ -1220,6 +1297,12 @@ def lauf_mitschreiben(lauf: dict, ev: dict) -> None:
             lauf["session_id"] = str(ev["session_id"])
             if ev.get("model"):
                 lauf["modell"] = str(ev["model"])
+            # Issue #78: Subagenten-Typen dieser Claude-Code-Version merken —
+            # „nur Bibliothek" sperrt ab dem nächsten Lauf auch neue eingebaute.
+            bib = set((LAUF_EINST.get("subagenten") or {}).get("namen") or ())
+            for typ in ev.get("agents") or []:
+                if isinstance(typ, str) and typ not in bib and typ not in EINGEBAUTE_SUBAGENTEN:
+                    _GELERNTE_SUBAGENTEN.add(typ)
     elif typ == "assistant":
         if ev.get("parent_tool_use_id"):
             return
@@ -1589,7 +1672,8 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
             lauf_meta["fortsetzbar"] = True
     for feld in ("session_id", "kontext", "timeout", "verweigert", "modell",
                  "effort", "effort_ignoriert",
-                 "budget_erreicht", "budget", "budget_ignoriert"):
+                 "budget_erreicht", "budget", "budget_ignoriert",
+                 "subagenten", "subagenten_modus"):
         if lauf.get(feld):
             lauf_meta[feld] = lauf[feld]
     if effort_quelle and (lauf.get("effort") or lauf.get("effort_ignoriert")):
@@ -2827,6 +2911,13 @@ def main() -> int:
     ap.add_argument("--disallowed-tools", default=None,
                     help="verbotene Werkzeuge als Komma-Liste (claude --disallowed-tools, "
                          "Issue #73); geht jeder Erlaubnis vor")
+    ap.add_argument("--subagenten", choices=["aus", "bibliothek", "frei"], default=None,
+                    help="Subagenten dieses Agenten (Issue #78): aus = gesperrt, "
+                         "bibliothek = nur die aus --subagenten-datei, frei = alle")
+    ap.add_argument("--subagenten-datei", default=None,
+                    help="Bibliothek im Format von `claude --agents` (JSON-Datei)")
+    ap.add_argument("--subagenten-modell", default=None,
+                    help="festes Modell für alle Subagenten (CLAUDE_CODE_SUBAGENT_MODEL)")
     ap.add_argument("--effort", default=None,
                     help="Reasoning-Stufe der Läufe (claude --effort): "
                          + " | ".join(EFFORT_STUFEN) + " (Issue #72)")
@@ -2861,6 +2952,16 @@ def main() -> int:
               "kompakt_ab": args.resume_kompakt_ab}
     if args.disallowed_tools and args.disallowed_tools.strip():
         LAUF_EINST["disallowed_tools"] = args.disallowed_tools.strip()
+    if args.subagenten or args.subagenten_modell:
+        namen = lade_subagenten_namen(args.subagenten_datei) if args.subagenten_datei else []
+        LAUF_EINST["subagenten"] = {
+            "modus": args.subagenten,
+            "datei": str(Path(args.subagenten_datei).expanduser()) if args.subagenten_datei else None,
+            "namen": namen if args.subagenten != "aus" else [],
+            "modell": modell_ok(args.subagenten_modell)}
+        if args.subagenten == "bibliothek" and not namen:
+            sicher_print(f"[{now()}] {args.agent}: Subagenten „nur Bibliothek“, aber die "
+                         f"Bibliothek ist leer oder fehlt — es bleiben keine Subagenten")
     if args.freigabe_tool and FREIGABE_TOOL_RE.match(args.freigabe_tool):
         LAUF_EINST.update(freigabe_tool=args.freigabe_tool,
                           freigabe_timeout=args.freigabe_timeout)

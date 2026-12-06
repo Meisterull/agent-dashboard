@@ -784,7 +784,7 @@ async def agent_einstellungen_lesen(name: str) -> dict:
     return await asyncio.to_thread(_einstellungen_antwort, _einstellungen_name(name))
 
 
-_PROFIL_FELDER = {"model", "effort", "profil_auf_maschine"}
+_PROFIL_FELDER = {"model", "effort", "profil_auf_maschine", "subagenten", "subagenten_modell"}
 
 
 async def _profil_auf_maschine(name: str) -> dict:

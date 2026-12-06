@@ -110,7 +110,11 @@ const antwortMitLauf = {
     // Reasoning-Stufe des Laufs (Issue #72)
     effort: "high",
     effort_quelle: "rolle",
+    // Subagenten dieses Laufs (Issue #78)
+    subagenten: { gestartet: 1, typen: { suche: 1 } },
+    subagenten_modus: "bibliothek",
   },
+  verbrauch: { total_cost_usd: 0.12, modelle: { "claude-opus-5-5": 0.08, "claude-haiku-5-5": 0.04 } },
 };
 
 // Inbox von PMNB029: ein wartender Task und einer, den ein Watcher vor elf
@@ -146,6 +150,8 @@ const einstSchema = {
   permission_mode: { gruppe: "rechte", art: "wahl", optionen: ["plan", "default", "acceptEdits", "bypassPermissions"] },
   allowed_tools: { gruppe: "rechte", art: "tool_liste" },
   tools: { gruppe: "rechte", art: "mcp_tools" },
+  subagenten: { gruppe: "rechte", art: "segment", optionen: ["aus", "bibliothek", "frei"] },
+  subagenten_modell: { gruppe: "rechte", art: "modell" },
   automatik_timeout: { gruppe: "automatik", art: "ganzzahl", min: 60, standard: 7200 },
   resume: { gruppe: "automatik", art: "bool", standard: true },
   max_kosten_lauf: { gruppe: "kosten", art: "betrag" },

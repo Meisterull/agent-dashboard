@@ -57,6 +57,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "allowed_tools": {"gruppe": "rechte", "art": "tool_liste"},
     "disallowed_tools": {"gruppe": "rechte", "art": "tool_liste"},
     "tools": {"gruppe": "rechte", "art": "mcp_tools"},
+    # Issue #78: Subagenten sperren / nur die Bibliothek / frei — und ein
+    # festes (günstiges) Modell für alle Subagenten dieser Maschine
+    "subagenten": {"gruppe": "rechte", "art": "segment",
+                   "optionen": ["aus", "bibliothek", "frei"]},
+    "subagenten_modell": {"gruppe": "rechte", "art": "modell"},
     "automatik_timeout": {"gruppe": "automatik", "art": "ganzzahl", "min": 60, "standard": 7200},
     "automatik_leerlauf": {"gruppe": "automatik", "art": "ganzzahl", "min": 0, "standard": 900},
     "resume": {"gruppe": "automatik", "art": "bool", "standard": True},
@@ -193,7 +198,7 @@ def pruefe(feld: str, wert: Any) -> Any:
                 raise EinstellungFehler(
                     "kein Modellname (Alias wie sonnet/opus/haiku oder die volle Modell-ID)")
             return name
-        if art == "wahl":
+        if art in ("wahl", "segment"):
             wahl = str(wert).strip()
             if wahl not in spez["optionen"]:
                 raise EinstellungFehler(f"möglich: {', '.join(spez['optionen'])}")

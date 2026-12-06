@@ -10,6 +10,10 @@
        `claude --model … --effort …`; auf Wunsch stehen `model`/`effortLevel`
        in ~/.claude/settings.json der Maschine — nur diese Schlüssel; was
        läuft, meldet die Sitzung selbst (`session_status`), sonst „unbekannt".
+  #78  Subagenten je Maschine: aus (Werkzeug gesperrt) | bibliothek (nur die
+       aus agents/) | frei, dazu ein festes Modell für alle Subagenten — in
+       der Automatik als Watcher-Flags, im Handbetrieb in den Einstellungen
+       der Maschine (permissions.deny, env), der Rest byte-gleich.
 """
 from __future__ import annotations
 
@@ -267,8 +271,9 @@ def test_projekt_terminal_startet_mit_profil(ws: Path) -> None:
     assert f("claude", None) == "claude"
     # Ende zu Ende: Profil aus dem Dialog → Startzeile des Projekt-Terminals
     ae.aendere("werkstatt", {"model": "sonnet", "effort": "medium"})
-    assert profil.profil("werkstatt") == {"model": "sonnet", "effort": "medium",
-                                          "auf_maschine": False, "ssh": True}
+    p_ist = profil.profil("werkstatt")
+    assert (p_ist["model"], p_ist["effort"], p_ist["auf_maschine"], p_ist["ssh"]) == \
+        ("sonnet", "medium", False, True), p_ist
 
     class Verbindung:
         async def run(self, *_a, **_kw):
@@ -339,6 +344,7 @@ def test_profil_auf_die_maschine(ws: Path) -> None:
     assert (daten["model"], daten["effortLevel"]) == ("sonnet", "high"), daten
     leer = asyncio.run(profil.schreibe_auf_maschine(sftp, {"model": None, "effort": None}))
     assert leer["geschrieben"] == {} and "nichts zu schreiben" in leer["hinweis"], leer
+    assert leer["unveraendert"] is True
     # kaputtes JSON wird nicht angefasst
     datei.write_text('{"model": "opus",', encoding="utf-8")
     try:
@@ -358,7 +364,7 @@ def test_profil_auf_die_maschine(ws: Path) -> None:
     assert json.loads(profil.fuege_ein("{}", {"model": "x"})[0]) == {"model": "x"}
     eng, _ = profil.fuege_ein('{"a":"}{\\"","model":"alt","z":[1,{"q":"]"}]}',
                               {"model": "neu", "effortLevel": "low"})
-    assert eng == '{"a":"}{\\"","model":"neu","z":[1,{"q":"]"}],\n  "effortLevel": "low"}', eng
+    assert eng == '{"a":"}{\\"","model":"neu","z":[1,{"q":"]"}], "effortLevel": "low"}', eng
 
 
 def test_was_laeuft_meldet_die_sitzung(ws: Path) -> None:
@@ -398,6 +404,203 @@ def test_was_laeuft_meldet_die_sitzung(ws: Path) -> None:
     assert "session_status" in ms.mcp_scope.TOKEN_GRUNDTOOLS, "auch Token-Maschinen melden sich"
 
 
+# --- #78 --------------------------------------------------------------------
+
+# Gefaktes claude für die Subagenten-Fälle: hält Argumente und die
+# Umgebungsvariable fest und spielt einen Lauf nach, in dem ein Subagent
+# gestartet (bzw. sein Start verweigert) wird — Form wie mit 2.1.337 gemessen.
+FAKE_SUB = r"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+hier = Path(__file__).resolve().parent
+if "--help" in sys.argv:
+    print("--effort <x>\n--max-budget-usd <x>"); sys.exit(0)
+auftrag = sys.stdin.read()
+(hier / "argv.json").write_text(json.dumps(sys.argv[1:]))
+(hier / "env.json").write_text(json.dumps({"modell": os.environ.get("CLAUDE_CODE_SUBAGENT_MODEL")}))
+ev = lambda o: print(json.dumps(o), flush=True)
+ev({"type": "system", "subtype": "init", "session_id": "11111111-2222-3333-4444-555555555555",
+    "model": "claude-haiku-5-5", "tools": ["Task", "Bash"],
+    "agents": ["claude", "Explore", "general-purpose", "suche", "brandneu"]})
+if "verweigert" in auftrag:
+    ev({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Agent",
+        "input": {"subagent_type": "Explore", "prompt": "such"}}]}})
+    ev({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+        "content": "Agent type 'Explore' has been denied by permission rule 'Agent(Explore)' from cliArg."}]}})
+    ev({"type": "result", "result": "ohne Subagent erledigt", "is_error": False, "total_cost_usd": 0.01,
+        "usage": {"input_tokens": 4, "output_tokens": 9}, "session_id": "11111111-2222-3333-4444-555555555555",
+        "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.01}}, "subagent_stats": {"spawned": 0, "by_type": {}}})
+else:
+    ev({"type": "result", "result": "FERTIG", "is_error": False, "total_cost_usd": 0.0432,
+        "usage": {"input_tokens": 4, "output_tokens": 163}, "session_id": "11111111-2222-3333-4444-555555555555",
+        "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0025}, "claude-sonnet-5-5": {"costUSD": 0.0407}},
+        "subagent_stats": {"spawned": 1, "completed": 1, "by_type": {"suche": 1}}})
+"""
+
+
+def _fake_sub(ordner: Path):
+    import agent_watcher as aw
+    pfad = ordner / "claude-fake"
+    pfad.write_text(FAKE_SUB, encoding="utf-8")
+    pfad.chmod(0o755)
+    aw._KANN.pop(str(pfad), None)
+    aw._GELERNTE_SUBAGENTEN.clear()
+    aw.LAUF_EINST.pop("subagenten", None)
+    aw.LAUF_EINST.pop("disallowed_tools", None)
+    return aw, str(pfad)
+
+
+def test_subagenten_regeln_im_watcher(ws: Path) -> None:
+    aw, claude = _fake_sub(ws)
+    assert aw.subagenten_regeln("aus") == ["Agent", "Task"], "beide Namen des Werkzeugs"
+    assert aw.subagenten_regeln("frei") == [] and aw.subagenten_regeln(None) == []
+    nur = aw.subagenten_regeln("bibliothek", ["suche", "review"])
+    assert nur == [f"Agent({t})" for t in sorted(aw.EINGEBAUTE_SUBAGENTEN)], nur
+    assert "Agent(suche)" not in nur
+    # zusammen mit den verbotenen Werkzeugen des Agenten (#73) EIN Argument
+    aw.LAUF_EINST["disallowed_tools"] = "WebFetch,Bash(rm *)"
+    aw.LAUF_EINST["subagenten"] = {"modus": "aus"}
+    assert aw.verbotene_werkzeuge() == "WebFetch,Bash(rm *),Agent,Task"
+    cmd = aw.baue_claude_cmd("claude", disallowed_tools=aw.verbotene_werkzeuge(), agents_datei="/x/agents.json")
+    assert cmd[cmd.index("--disallowed-tools") + 1] == "WebFetch,Bash(rm *),Agent,Task"
+    assert cmd[-2:] == ["--agents", "/x/agents.json"], cmd
+    aw.LAUF_EINST.clear()
+
+
+def test_subagenten_aus_bibliothek_und_festes_modell(ws: Path) -> None:
+    """Akzeptanz: „aus" sperrt das Werkzeug; „frei, haiku" lässt Subagenten
+    mit dem festen Modell laufen — sichtbar im Verbrauch; eine verweigerte
+    Subagenten-Art steht unter `verweigert` im Lauf."""
+    aw, claude = _fake_sub(ws)
+    lies = lambda n: json.loads((ws / n).read_text(encoding="utf-8"))
+    # aus
+    aw.LAUF_EINST["subagenten"] = {"modus": "aus", "namen": [], "datei": None, "modell": None}
+    lauf: dict = {}
+    aw.run_claude_sitzung(None, "worker", "t1", claude, "bau das", ws, False, lauf_meta=lauf)
+    argv = lies("argv.json")
+    assert argv[argv.index("--disallowed-tools") + 1] == "Agent,Task" and "--agents" not in argv, argv
+    assert lauf.get("subagenten_modus") == "aus", lauf
+    assert lies("env.json") == {"modell": None}
+    # nur Bibliothek + festes Modell
+    bib = ws / "agents.json"
+    bib.write_text(json.dumps({"suche": {"description": "x", "prompt": "y"}}), encoding="utf-8")
+    assert aw.lade_subagenten_namen(bib) == ["suche"] and aw.lade_subagenten_namen(ws / "fehlt.json") == []
+    aw.LAUF_EINST["subagenten"] = {"modus": "bibliothek", "namen": ["suche"], "datei": str(bib), "modell": "haiku"}
+    lauf, verbrauch = {}, {}
+    result, _log, rc = aw.run_claude_sitzung(None, "worker", "t2", claude, "verweigert: nimm Explore", ws, False,
+                                             verbrauch=verbrauch, lauf_meta=lauf)
+    argv = lies("argv.json")
+    verbote = argv[argv.index("--disallowed-tools") + 1].split(",")
+    assert "Agent(Explore)" in verbote and "Agent(general-purpose)" in verbote and "Agent(suche)" not in verbote, verbote
+    assert argv[argv.index("--agents") + 1] == str(bib), argv
+    assert lies("env.json") == {"modell": "haiku"}, "festes Modell als CLAUDE_CODE_SUBAGENT_MODEL"
+    assert rc == 0 and lauf["verweigert"] == [{"tool": "Agent", "eingabe": lauf["verweigert"][0]["eingabe"]}], lauf
+    assert "subagenten" not in lauf, "keiner gestartet"
+    assert "nur Bibliothek" in _log and "nicht freigegeben" not in _log, \
+        f"der Hinweis nennt die Regel, nicht eine fehlende Freigabe: {_log}"
+    # der neue eingebaute Typ aus dem init-Event ist ab dem nächsten Lauf gesperrt
+    assert "brandneu" in aw._GELERNTE_SUBAGENTEN
+    aw.run_claude_sitzung(None, "worker", "t3", claude, "bau das", ws, False, lauf_meta={})
+    argv = lies("argv.json")
+    assert "Agent(brandneu)" in argv[argv.index("--disallowed-tools") + 1].split(","), argv
+    # frei mit festem Modell: Subagent läuft, Kosten je Modell stehen im Verbrauch
+    aw.LAUF_EINST["subagenten"] = {"modus": "frei", "namen": ["suche"], "datei": str(bib), "modell": "sonnet"}
+    lauf, verbrauch = {}, {}
+    aw.run_claude_sitzung(None, "worker", "t4", claude, "bau das", ws, False, verbrauch=verbrauch, lauf_meta=lauf)
+    argv = lies("argv.json")
+    assert "--disallowed-tools" not in argv and "--agents" in argv, argv
+    assert lies("env.json") == {"modell": "sonnet"}
+    assert lauf["subagenten"] == {"gestartet": 1, "typen": {"suche": 1}}, lauf
+    assert verbrauch["modelle"] == {"claude-haiku-5-5": 0.0025, "claude-sonnet-5-5": 0.0407}, verbrauch
+    # ohne Einstellung ändert sich nichts
+    aw.LAUF_EINST.clear()
+    aw.run_claude_sitzung(None, "worker", "t5", claude, "bau das", ws, False, lauf_meta={})
+    argv = lies("argv.json")
+    assert "--disallowed-tools" not in argv and "--agents" not in argv and lies("env.json") == {"modell": None}
+
+
+def test_subagenten_einstellung_und_flags(ws: Path) -> None:
+    _ms, config, ae = _frisch(ws)
+    from app import auto_watcher, subagenten
+    assert sorted(subagenten.bibliothek()) == ["review", "suche"], "Bibliothek aus agents/ im Repo"
+    bib = json.loads(subagenten.als_json())
+    assert bib["suche"]["model"] == "haiku" and bib["suche"]["tools"] == ["Read", "Grep", "Glob"], bib["suche"]
+    assert bib["review"]["model"] == "sonnet" and bib["review"]["prompt"], bib["review"]
+    f = auto_watcher._subagenten_flags
+    assert f({}) == ""
+    assert f({"subagenten": "aus"}) == " --subagenten aus"
+    assert f({"subagenten": "bibliothek", "subagenten_modell": "haiku"}) == \
+        " --subagenten bibliothek --subagenten-datei .agent-dashboard/agents.json --subagenten-modell haiku"
+    assert f({"subagenten": "alles; rm -rf ~", "subagenten_modell": "$(id)"}) == ""
+    ae.aendere("werkstatt", {"subagenten": "aus", "subagenten_modell": "haiku"})
+    cfg = auto_watcher._ssh_cfg(_agent(config, "werkstatt"))
+    assert f(cfg) == " --subagenten aus --subagenten-modell haiku", cfg
+    try:
+        ae.pruefe("subagenten", "manchmal")
+        raise AssertionError("nur aus | bibliothek | frei")
+    except ae.EinstellungFehler:
+        pass
+    # die Liste der Verbote: fremde Einträge bleiben, unsere werden ersetzt
+    alt = ["Bash(rm *)", "Agent", "Agent(Explore)", "Agent(eigener-typ)", "Task"]
+    assert subagenten.deny_liste(alt, "frei") == ["Bash(rm *)", "Agent(eigener-typ)"]
+    assert subagenten.deny_liste(alt, "aus") == ["Bash(rm *)", "Agent(eigener-typ)", "Agent", "Task"]
+    nur = subagenten.deny_liste(["Bash(rm *)"], "bibliothek")
+    assert nur[0] == "Bash(rm *)" and "Agent(Explore)" in nur and "Agent" not in nur, nur
+
+
+def test_subagenten_regeln_auf_die_maschine(ws: Path) -> None:
+    """Akzeptanz Handbetrieb: die Datei enthält nur die geänderten Schlüssel
+    zusätzlich, der Rest ist byte-gleich."""
+    _ms, _config, _ae = _frisch(ws)
+    from app import profil
+    from tests.sftp_doppel import SftpDoppel
+    sftp = SftpDoppel(ws / "maschine")
+    heim = ws / "maschine" / "home"
+    (heim / ".claude").mkdir(parents=True)
+    datei = heim / ".claude" / "settings.json"
+    datei.write_text(SETTINGS, encoding="utf-8")
+    aus = {"model": None, "effort": None, "subagenten": "aus", "subagenten_modell": "haiku"}
+    ergebnis = asyncio.run(profil.schreibe_auf_maschine(sftp, aus))
+    assert ergebnis["geschrieben"] == {"env.CLAUDE_CODE_SUBAGENT_MODEL": "haiku",
+                                       "permissions.deny": ["Agent", "Task"]}, ergebnis
+    neu = datei.read_text(encoding="utf-8")
+    anders = [z for z in neu.splitlines() if z not in SETTINGS.splitlines()]
+    assert anders == ['    "deny": ["Agent", "Task"]',
+                      '  "env": {"ÄÖÜ_HINWEIS": "bleibt — auch Umlaute", "CLAUDE_CODE_SUBAGENT_MODEL": "haiku"},'], anders
+    assert len(neu.splitlines()) == len(SETTINGS.splitlines()), "keine Zeile kam dazu, keine fiel weg"
+    daten = json.loads(neu)
+    assert daten["permissions"]["allow"] == ["Bash(git *)", "Read"] and daten["model"] == "opus", daten
+    assert ergebnis["bibliothek"] == [], "im Modus aus keine Bibliothek"
+    # Modus-Wechsel: nur Bibliothek → eingebaute Typen einzeln gesperrt, Dateien liegen bereit
+    nur = {**aus, "subagenten": "bibliothek"}
+    ergebnis = asyncio.run(profil.schreibe_auf_maschine(sftp, nur))
+    deny = json.loads(datei.read_text(encoding="utf-8"))["permissions"]["deny"]
+    assert "Agent" not in deny and "Agent(Explore)" in deny and "Agent(general-purpose)" in deny, deny
+    assert sorted(ergebnis["bibliothek"]) == ["review", "suche"], ergebnis
+    suche = (heim / ".claude" / "agents" / "suche.md").read_text(encoding="utf-8")
+    assert suche.startswith("---\nname: suche") and "model: haiku" in suche
+    # ein eigenes Verbot des Menschen und ein eigener Subagent bleiben
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    daten["permissions"]["deny"].insert(0, "Bash(rm *)")
+    datei.write_text(json.dumps(daten, indent=2), encoding="utf-8")
+    (heim / ".claude" / "agents" / "eigener.md").write_text("---\nname: eigener\n---\nx", encoding="utf-8")
+    frei = {**aus, "subagenten": "frei"}
+    ergebnis = asyncio.run(profil.schreibe_auf_maschine(sftp, frei))
+    assert json.loads(datei.read_text(encoding="utf-8"))["permissions"]["deny"] == ["Bash(rm *)"]
+    assert ergebnis["bibliothek"] == [] and (heim / ".claude" / "agents" / "eigener.md").exists()
+    # nichts eingestellt: die Regeln auf der Maschine bleiben, wie sie sind
+    stempel = datei.read_text(encoding="utf-8")
+    asyncio.run(profil.schreibe_auf_maschine(sftp, {"model": None, "effort": None,
+                                                    "subagenten": None, "subagenten_modell": None}))
+    assert datei.read_text(encoding="utf-8") == stempel
+    # Datei ohne permissions/env: beide Objekte entstehen, sonst ändert sich nichts
+    datei.write_text('{\n  "model": "opus"\n}\n', encoding="utf-8")
+    asyncio.run(profil.schreibe_auf_maschine(sftp, aus))
+    assert datei.read_text(encoding="utf-8") == (
+        '{\n  "model": "opus",\n  "env": {\n    "CLAUDE_CODE_SUBAGENT_MODEL": "haiku"\n  },\n'
+        '  "permissions": {\n    "deny": [\n      "Agent",\n      "Task"\n    ]\n  }\n}\n'), datei.read_text()
+
+
 TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_herkunft_leeren_und_zuruecksetzen,
          test_pruefung_ist_streng_und_ganz_oder_gar_nicht,
@@ -406,7 +609,11 @@ TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_watcher_startet_bei_neuen_einstellungen_sanft_neu,
          test_projekt_terminal_startet_mit_profil,
          test_profil_auf_die_maschine,
-         test_was_laeuft_meldet_die_sitzung]
+         test_was_laeuft_meldet_die_sitzung,
+         test_subagenten_regeln_im_watcher,
+         test_subagenten_aus_bibliothek_und_festes_modell,
+         test_subagenten_einstellung_und_flags,
+         test_subagenten_regeln_auf_die_maschine]
 
 
 def main() -> None:

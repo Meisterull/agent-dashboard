@@ -48,6 +48,21 @@ if [[ -d "$SKILLS_SRC" ]]; then
   done
 fi
 
+# Subagenten-Bibliothek des Dashboards (Issue #78): wenige, nur lesende
+# Subagenten mit festem Modell. Liegt der agents/-Ordner des Repos neben
+# diesem Script, landen sie in ~/.claude/agents/ — eigene Subagenten dort
+# bleiben unangetastet. Ob die Maschine Subagenten überhaupt nutzen darf,
+# regelt das Dashboard (⚙ am Agenten → Rechte → Subagenten).
+AGENTS_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/agents"
+if [[ -d "$AGENTS_SRC" ]]; then
+  mkdir -p "$HOME/.claude/agents"
+  for datei in "$AGENTS_SRC"/*.md; do
+    [[ -f "$datei" && "$(basename "$datei")" != "README.md" ]] || continue
+    cp "$datei" "$HOME/.claude/agents/$(basename "$datei")"
+    echo "Subagent installiert: $(basename "$datei" .md)"
+  done
+fi
+
 echo
 echo "Registriert. Verbindungstest:"
 claude mcp list

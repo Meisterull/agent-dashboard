@@ -42,6 +42,7 @@ from typing import Any
 from app import ereignisse, freigaben, geheimnisse, kosten, liegezeit, weckruf, zustellung
 from app.config import load_agents_full, load_settings, save_settings
 from app.mailbox import Mailbox
+from app import subagenten
 
 RECONCILE_INTERVAL = 15   # Sekunden, bis settings-/agents-Änderungen greifen
 RECONNECT_DELAY = 30      # Sekunden zwischen Startversuchen nach Fehler
@@ -146,6 +147,10 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
         "allowed_tools": agent.get("allowed_tools") or conn.get("allowed_tools"),
         # Verbotene Werkzeuge (Issue #73): gehen vor allem Erlaubten
         "disallowed_tools": agent.get("disallowed_tools") or conn.get("disallowed_tools"),
+        # Subagenten (Issue #78): aus | bibliothek | frei, festes Modell
+        "subagenten": _erstes_gesetztes(agent.get("subagenten"), conn.get("subagenten")),
+        "subagenten_modell": _erstes_gesetztes(agent.get("subagenten_modell"),
+                                               conn.get("subagenten_modell")),
         # Sitzung fortsetzen (Default AN): `resume: false` lässt jeden Task
         # wieder frisch starten; die Grenzen sind optional (Sekunden / Tokens).
         # Zeitgrenzen des Laufs (Issue #38): Wanduhr-Deckel und Leerlauf in s.
@@ -250,6 +255,41 @@ def _modell_flags(cfg: dict[str, Any]) -> str:
     if namen:
         teile += f" --modelle-erlaubt {','.join(namen)}"
     return teile
+
+
+REMOTE_SUBAGENTEN = ".agent-dashboard/agents.json"
+
+
+def _subagenten_flags(cfg: dict[str, Any]) -> str:
+    """--subagenten & Co. aus den Agenten-Einstellungen (Issue #78). Modus
+    aus der festen Liste, Modell nach dem engen Muster — nichts Freies."""
+    teile = ""
+    modus = subagenten.modus_ok(cfg.get("subagenten"))
+    if modus:
+        teile += f" --subagenten {modus}"
+        if modus != "aus":
+            teile += f" --subagenten-datei {REMOTE_SUBAGENTEN}"
+    modell = str(cfg.get("subagenten_modell") or "").strip()
+    if modell and _MODEL_RE.fullmatch(modell):
+        teile += f" --subagenten-modell {modell}"
+    return teile
+
+
+async def _subagenten_hochladen(sftp, cfg: dict[str, Any]) -> None:
+    """Die Bibliothek neben den Watcher legen, wenn der Agent sie nutzen darf
+    (nur bei Abweichung schreiben)."""
+    if subagenten.modus_ok(cfg.get("subagenten")) not in ("bibliothek", "frei"):
+        return
+    text = subagenten.als_json()
+    try:
+        if await sftp.exists(REMOTE_SUBAGENTEN):
+            async with sftp.open(REMOTE_SUBAGENTEN, "r") as f:
+                if (await f.read()) == text:
+                    return
+        async with sftp.open(REMOTE_SUBAGENTEN, "w") as f:
+            await f.write(text)
+    except Exception as exc:  # noqa: BLE001 — ohne Datei bleibt die Bibliothek leer
+        print(f"{_zeit()} [automatik] Subagenten-Bibliothek nicht übertragen ({exc})", flush=True)
 
 
 def _kosten_flags(cfg: dict[str, Any]) -> str:
@@ -677,6 +717,7 @@ class AutoWatcherManager:
                         if not await sftp.isdir(".agent-dashboard"):
                             await sftp.mkdir(".agent-dashboard")
                         await _env_datei_pflegen(sftp, name)
+                        await _subagenten_hochladen(sftp, cfg)
                         if await _script_hochladen(sftp, _watcher_script()):
                             print(f"{_zeit()} [automatik] {name}: agent_watcher.py aktualisiert",
                                   flush=True)
@@ -709,7 +750,8 @@ class AutoWatcherManager:
                                                 if str(t).strip())
                         cmd += f" --disallowed-tools {shlex.quote(str(verboten))}"
                     cmd += (_resume_flags(cfg) + _zeit_flags(cfg) + _modell_flags(cfg)
-                            + _effort_flags(cfg) + _kosten_flags(cfg))
+                            + _effort_flags(cfg) + _kosten_flags(cfg)
+                            + _subagenten_flags(cfg))
                     # Freigaben über das Dashboard (Issue #56): eingeschaltet
                     # im Panel; der MCP-Servername auf dem Agenten-PC ist
                     # „dashboard" (setup_agent_pc.sh), abweichend per
