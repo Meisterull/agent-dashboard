@@ -42,11 +42,12 @@ export const getTasks = (name) =>
 // angeschnitten, der volle Eintrag kommt beim Aufklappen.
 // Ereignis-Log je Agent (Beobachtbarkeit): neueste zuerst, `vor` = „mehr
 // laden" (Einträge älter als diese Zeit), `probleme` = nur warnung/fehler.
-export const getEreignisse = (name, { limit = 50, vor, probleme } = {}) =>
+export const getEreignisse = (name, { limit = 50, vor, probleme, ohneRoutine } = {}) =>
   jget(
     `/api/agents/${encodeURIComponent(name)}/ereignisse?limit=${limit}` +
       (vor ? `&vor=${encodeURIComponent(vor)}` : "") +
-      (probleme ? "&probleme=1" : ""),
+      (probleme ? "&probleme=1" : "") +
+      (ohneRoutine ? "&ohne_routine=1" : ""),
   );
 // Monatsarchiv einer Mailbox + belegter Platz (Issue #60)
 export const getAgentArchiv = (name, limit = 50) =>

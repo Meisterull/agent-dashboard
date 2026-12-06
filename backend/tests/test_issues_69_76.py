@@ -7,6 +7,9 @@
        Läuft gar kein Watcher mehr (Automatik aus), geht ein MCP-Watcher-
        Anspruch nach kurzer Frist ohne Zähler zurück; beim Ausschalten
        sofort; von Hand über das Panel.
+  #71  Ereignis-Log: archivierte Einträge werden je TAG gezählt und erst am
+       Folgetag als EIN Eintrag gemeldet; `lies(ohne_routine=True)` blendet
+       die Pflege-Zeilen aus.
 """
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ import os
 import shutil
 import tempfile
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from app import ereignisse
@@ -190,6 +193,68 @@ def test_sitzungs_zustellung_verliert_die_watcher_marke(root: Path) -> None:
     assert mb.requeue_stale(3 * H, max_alter_sitzung=24 * H, watcher_weg=1800)["requeued"] == []
 
 
+# --- #71 --------------------------------------------------------------------
+
+def _alte_antwort(mb: Mailbox, name: str, tage: float = 40) -> None:
+    p = mb.outbox / f"{name}-response.json"
+    p.write_text(json.dumps({"task_id": name, "status": "done", "result": "x"}), encoding="utf-8")
+    alt = time.time() - tage * 86400
+    os.utime(p, (alt, alt))
+
+
+def test_pflege_meldet_einmal_je_tag(root: Path) -> None:
+    """Zehn Pflegeläufe an einem Tag mit je einem archivierten Eintrag →
+    am Folgetag EIN Ereignis mit anzahl 10 (vorher: zehn Zeilen)."""
+    mb = Mailbox(root, "worker")
+    gestern, heute = date(2026, 12, 5), date(2026, 12, 6)
+    for _ in range(10):
+        assert mb.pflege_tagesbilanz(1, heute=gestern) is None
+    assert mb.pflege_tagesbilanz(0, heute=gestern) is None
+    fertig = mb.pflege_tagesbilanz(2, heute=heute)
+    assert fertig == {"tag": "2026-12-05", "anzahl": 10, "wann": "gestern"}, fertig
+    # der neue Tag zählt schon weiter, gemeldet wird er erst morgen
+    assert _lies(mb.base / ".pflege_heute.json") == {"tag": "2026-12-06", "anzahl": 2}
+    assert mb.pflege_tagesbilanz(0, heute=heute) is None
+    # mehrere Tage Pause: Datum statt „gestern"; ein Tag ohne Archiv meldet nichts
+    spaeter = mb.pflege_tagesbilanz(0, heute=date(2026, 12, 9))
+    assert spaeter == {"tag": "2026-12-06", "anzahl": 2, "wann": "am 06.12."}, spaeter
+    assert mb.pflege_tagesbilanz(0, heute=date(2026, 12, 10)) is None
+
+
+def test_pflege_schreibt_das_tagesereignis(root: Path) -> None:
+    mb = Mailbox(root, "worker")
+    _alte_antwort(mb, "task-a")
+    assert pflege(root, 3 * H, 30)["geloescht"] == 1
+    assert ereignisse.lies(root, "worker")["eintraege"] == [], "am selben Tag noch nichts"
+    # Tageswechsel nachstellen: der Zähler gehört zu gestern
+    stand = _lies(mb.base / ".pflege_heute.json")
+    assert stand["anzahl"] == 1, stand
+    stand["tag"] = (date.today() - timedelta(days=1)).isoformat()
+    (mb.base / ".pflege_heute.json").write_text(json.dumps(stand), encoding="utf-8")
+    pflege(root, 3 * H, 30)       # archiviert selbst nichts, meldet aber gestern
+    eintraege = ereignisse.lies(root, "worker")["eintraege"]
+    assert len(eintraege) == 1, eintraege
+    e = eintraege[0]
+    assert e["art"] == "pflege" and e["text"] == "gestern 1 alter Eintrag archiviert", e
+    assert e["details"] == {"anzahl": 1, "tag": stand["tag"]}, e
+    pflege(root, 3 * H, 30)
+    assert len(ereignisse.lies(root, "worker")["eintraege"]) == 1, "kein zweiter Eintrag"
+
+
+def test_routine_ausblenden(root: Path) -> None:
+    for i in range(3):
+        ereignisse.schreibe(root, "worker", "pflege", f"gestern {i + 1} alte Einträge archiviert")
+    ereignisse.schreibe(root, "worker", "rueckreihung", "1 Task zurückgereiht", schwere="warnung")
+    alles = ereignisse.lies(root, "worker")
+    assert (len(alles["eintraege"]), alles["gesamt"], alles["routine"]) == (4, 4, 3), alles
+    ohne = ereignisse.lies(root, "worker", ohne_routine=True)
+    assert [e["art"] for e in ohne["eintraege"]] == ["rueckreihung"], ohne
+    assert (ohne["gesamt"], ohne["routine"]) == (1, 3), ohne
+    # „mehr laden" rechnet auf der gefilterten Liste
+    assert ereignisse.lies(root, "worker", limit=1, ohne_routine=True)["mehr"] is False
+    assert ereignisse.lies(root, "worker", limit=1)["mehr"] is True
+
+
 TESTS = [test_watcher_anspruch_trotz_frischer_mailbox_marke,
          test_watcher_herzschlag_schuetzt_weiter,
          test_automatik_aus_kurze_frist_ohne_zaehler,
@@ -197,7 +262,10 @@ TESTS = [test_watcher_anspruch_trotz_frischer_mailbox_marke,
          test_beim_ausschalten_sofort_zurueck,
          test_pflege_kennt_den_ist_zustand,
          test_von_hand_zurueck,
-         test_sitzungs_zustellung_verliert_die_watcher_marke]
+         test_sitzungs_zustellung_verliert_die_watcher_marke,
+         test_pflege_meldet_einmal_je_tag,
+         test_pflege_schreibt_das_tagesereignis,
+         test_routine_ausblenden]
 
 
 def main() -> None:

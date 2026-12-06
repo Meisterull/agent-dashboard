@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getEreignisse } from "../api";
+import { lsGet, lsSet } from "../speicher";
 import { t } from "../sprache";
 
 // Ereignis-Zeitleiste je Agent (Beobachtbarkeit der Automatik, 26.09.2026).
@@ -8,6 +9,17 @@ import { t } from "../sprache";
 // Task-Antworten, im 20-Zeilen-Speicher-Log und im Container-Log. Hier steht
 // es als Zeitleiste: letzte 50, neueste oben, Probleme farbig, „nur Probleme"
 // und „mehr laden". Ein Eintrag mit Task klappt den Task in der Liste auf.
+// Routine (Pflege-Zeilen, Issue #71) bleibt ausgeblendet, bis man sie über
+// den Filter einblendet; der Filterzustand wird je Gerät gemerkt.
+const LS_FILTER = "ereignisse.filter";
+const filterLesen = () => {
+  try {
+    const f = JSON.parse(lsGet(LS_FILTER) || "{}");
+    return { probleme: f.probleme === true, routine: f.routine === true };
+  } catch {
+    return { probleme: false, routine: false };
+  }
+};
 const ICON = {
   lauf: "▶",
   sitzung: "↻",
@@ -54,7 +66,15 @@ const HINTERGRUND = {
 
 export default function Ereignisse({ agent, onTask }) {
   const [offen, setOffen] = useState(false);
-  const [nurProbleme, setNurProbleme] = useState(false);
+  const [filter, setFilter] = useState(filterLesen);
+  const nurProbleme = filter.probleme;
+  const mitRoutine = filter.routine;
+  const schalte = (feld) =>
+    setFilter((alt) => {
+      const neu = { ...alt, [feld]: !alt[feld] };
+      lsSet(LS_FILTER, JSON.stringify(neu));
+      return neu;
+    });
   const [daten, setDaten] = useState(null); // {eintraege, mehr, gesamt}
   const [fehler, setFehler] = useState(null);
   const [laedt, setLaedt] = useState(false);
@@ -67,7 +87,7 @@ export default function Ereignisse({ agent, onTask }) {
     const wer = agent;
     setLaedt(true);
     try {
-      const d = await getEreignisse(wer, { vor, probleme: nurProbleme });
+      const d = await getEreignisse(wer, { vor, probleme: nurProbleme, ohneRoutine: !mitRoutine });
       if (agentRef.current !== wer) return;
       setFehler(null);
       setDaten((alt) =>
@@ -100,7 +120,7 @@ export default function Ereignisse({ agent, onTask }) {
       window.removeEventListener("live:mailbox", onLive);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent, nurProbleme]);
+  }, [agent, nurProbleme, mitRoutine]);
 
   const eintraege = daten?.eintraege || [];
   const probleme = eintraege.filter((e) => e.schwere !== "info").length;
@@ -130,9 +150,12 @@ export default function Ereignisse({ agent, onTask }) {
             </span>
           )}
         </button>
-        {offen && (
+      </div>
+      {offen && (
+        // Filter in EINER wischbaren Zeile, ohne Umbruch (Handy)
+        <div className="mt-1 flex gap-1 overflow-x-auto whitespace-nowrap">
           <button
-            onClick={() => setNurProbleme((v) => !v)}
+            onClick={() => schalte("probleme")}
             aria-pressed={nurProbleme}
             title={t("nur Warnungen und Fehler zeigen")}
             className={`shrink-0 rounded border px-1.5 py-0.5 text-[11px] ${
@@ -143,8 +166,21 @@ export default function Ereignisse({ agent, onTask }) {
           >
             {t("nur Probleme")}
           </button>
-        )}
-      </div>
+          <button
+            onClick={() => schalte("routine")}
+            aria-pressed={mitRoutine}
+            title={t("Pflege-Einträge (alte Einträge archiviert) einblenden")}
+            className={`shrink-0 rounded border px-1.5 py-0.5 text-[11px] ${
+              mitRoutine
+                ? "border-sky-500 bg-sky-500 text-white"
+                : "border-slate-300 text-slate-500 dark:border-slate-600 dark:text-slate-400"
+            }`}
+          >
+            {t("Routine zeigen")}
+            {daten?.routine > 0 ? ` (${daten.routine})` : ""}
+          </button>
+        </div>
+      )}
       {offen && (
         <div className="mt-1 max-h-72 overflow-y-auto">
           {fehler && <p className="px-1 py-0.5 text-red-600 dark:text-red-400">{fehler}</p>}

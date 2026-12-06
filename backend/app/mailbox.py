@@ -35,7 +35,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, asdict, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
@@ -1365,6 +1365,43 @@ class Mailbox:
             schwere="info", tasks={task_id: "von hand"}, anzahl=1)
         return True
 
+    def pflege_tagesbilanz(self, archiviert: int,
+                           heute: date | None = None) -> dict[str, Any] | None:
+        """Archivierte Einträge je TAG sammeln (Issue #71).
+
+        Die Zahl steht in `<mailbox>/.pflege_heute.json`; gemeldet wird erst,
+        wenn der Tag vorbei ist — beim ersten Pflegelauf des Folgetags, als
+        {"tag", "anzahl", "wann"} („gestern" bzw. „am 03.12."). Sonst None.
+        Das Ereignis-Log bleibt damit reines Anhängen."""
+        heute = heute or date.today()
+        datei = self.base / ".pflege_heute.json"
+        with self._lock():
+            try:
+                stand = json.loads(datei.read_text(encoding="utf-8"))
+                tag, anzahl = str(stand["tag"]), int(stand["anzahl"])
+            except (OSError, ValueError, KeyError, TypeError):
+                tag, anzahl = heute.isoformat(), 0
+            fertig = None
+            if tag != heute.isoformat():
+                if anzahl > 0:
+                    try:
+                        war = date.fromisoformat(tag)
+                        wann = ("gestern" if (heute - war).days == 1
+                                else f"am {war.strftime('%d.%m.')}")
+                    except ValueError:
+                        wann = "zuletzt"
+                    fertig = {"tag": tag, "anzahl": anzahl, "wann": wann}
+                tag, anzahl = heute.isoformat(), 0
+            elif archiviert <= 0:
+                return None   # nichts Neues, kein Tageswechsel: Datei bleibt
+            anzahl += max(0, int(archiviert))
+            try:
+                if anzahl > 0 or fertig or datei.exists():
+                    atomic_write_json(datei, {"tag": tag, "anzahl": anzahl})
+            except OSError:
+                pass
+            return fertig
+
     def _pflege_notiz(self, text: str) -> None:
         """Notiz der Pflege in die eigene Inbox — `weckt: False`, sie darf
         keinen Automatik-Lauf auslösen (Issue #36)."""
@@ -1552,11 +1589,16 @@ def pflege(
             bericht["aufgegeben"] += [f"{box.agent}/{t}" for t in ergebnis["aufgegeben"]]
             archiviert = box.aufraeumen(archiv_tage, inbox_tage, failed_tage)
             bericht["geloescht"] += archiviert
-            if archiviert:
-                # Issue #60: je Pflegelauf EIN Eintrag im Ereignis-Log
+            # Issue #71: EIN Eintrag je Tag statt einem je Pflegelauf — fast
+            # jeder Lauf archiviert ein, zwei Einträge, und die Zeilen
+            # verdrängten alles Wichtige aus dem Ereignis-Log.
+            fertig = box.pflege_tagesbilanz(archiviert)
+            if fertig:
+                n = fertig["anzahl"]
+                menge = "1 alter Eintrag" if n == 1 else f"{n} alte Einträge"
                 ereignisse.schreibe(root, box.agent, "pflege",
-                                    f"{archiviert} alte Einträge archiviert",
-                                    anzahl=archiviert)
+                                    f"{fertig['wann']} {menge} archiviert",
+                                    anzahl=n, tag=fertig["tag"])
         except OSError:
             continue
     return bericht

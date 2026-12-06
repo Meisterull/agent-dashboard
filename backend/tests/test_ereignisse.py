@@ -67,7 +67,8 @@ class TestSchreibenLesen(unittest.TestCase):
         self.assertEqual(er.lies(self.root, "erp", seit=zukunft)["eintraege"], [])
 
     def test_kaputte_zeilen_und_leere_datei(self):
-        self.assertEqual(er.lies(self.root, "nix"), {"eintraege": [], "mehr": False, "gesamt": 0})
+        self.assertEqual(er.lies(self.root, "nix"),
+                         {"eintraege": [], "mehr": False, "gesamt": 0, "routine": 0})
         p = er.pfad(self.root, "erp")
         p.parent.mkdir(parents=True)
         p.write_text('{"zeit":"2026-09-26T10:00:00+02:00","art":"lauf","schwere":"info","text":"ok"}\n'

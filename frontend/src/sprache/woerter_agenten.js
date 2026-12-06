@@ -71,6 +71,9 @@ export default {
 
   // AgentsPanel.jsx — Dialoge (bestaetigen/melden)
   "Task schließen": "Close task",
+  // Issue #71 — Ereignis-Log: Routine ausblenden
+  "Routine zeigen": "Show routine",
+  "Pflege-Einträge (alte Einträge archiviert) einblenden": "Show maintenance entries (old entries archived)",
   // Issue #69 — beanspruchte Tasks: Alter, Bearbeiter, zurück in die Inbox
   "Zurück in die Inbox": "Back to the inbox",
   "Task {0} zurück in die Inbox reihen?\nArbeitet doch noch jemand daran, läuft er womöglich doppelt.":

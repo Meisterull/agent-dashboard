@@ -151,7 +151,9 @@ function fetchDoppel(url, opt = {}) {
     });
   // Ereignis-Log (Beobachtbarkeit): drei Einträge, einer mit Task
   if (url.startsWith("/api/agents/PMNB029/ereignisse")) {
-    const probleme = new URL(url, location.origin).searchParams.get("probleme") === "1";
+    const frage = new URL(url, location.origin).searchParams;
+    const probleme = frage.get("probleme") === "1";
+    const ohneRoutine = frage.get("ohne_routine") === "1";
     const alle = [
       { zeit: new Date().toISOString(), art: "verweigert", schwere: "warnung", task_id: "task-9",
         text: "1 verweigerte Aufrufe: Bash", details: { anzahl: 1, werkzeuge: ["Bash"] } },
@@ -161,9 +163,13 @@ function fetchDoppel(url, opt = {}) {
         text: "Lauf error · 6 min · 5k Tok · 0.12 $ · Kontext 164k", details: { dauer: 379 } },
       { zeit: new Date(Date.now() - 3600000).toISOString(), art: "watcher_start", schwere: "info", task_id: null,
         text: "Watcher gestartet (MCP :9100)", details: {} },
+      // Routine (Issue #71): ohne „Routine zeigen" unsichtbar
+      { zeit: new Date(Date.now() - 7200000).toISOString(), art: "pflege", schwere: "info", task_id: null,
+        text: "gestern 23 alte Einträge archiviert", details: { anzahl: 23 } },
     ];
-    const eintraege = probleme ? alle.filter((e) => e.schwere !== "info") : alle;
-    return json({ eintraege, mehr: false, gesamt: alle.length });
+    const sichtbar = ohneRoutine ? alle.filter((e) => e.art !== "pflege") : alle;
+    const eintraege = probleme ? sichtbar.filter((e) => e.schwere !== "info") : sichtbar;
+    return json({ eintraege, mehr: false, gesamt: sichtbar.length, routine: 1 });
   }
   if (url.startsWith("/api/agents/erp/ereignisse"))
     return json({ eintraege: [], mehr: false, gesamt: 0 });

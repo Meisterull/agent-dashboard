@@ -96,6 +96,22 @@ const text = (page) => page.$eval("body", (b) => b.innerText);
   pruefe("„nur Probleme“ blendet info aus", !(await text(page)).includes("Lauf error"));
   await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim() === "nur Probleme").click());
   await page.waitForFunction(() => document.body.innerText.includes("Watcher gestartet"), { timeout: 5000 });
+  // Issue #71: Pflege-Zeilen sind Routine — erst der Filter blendet sie ein,
+  // und das Gerät merkt sich die Wahl.
+  pruefe("Routine ist standardmäßig ausgeblendet", !(await text(page)).includes("alte Einträge archiviert"));
+  const chips = await page.$$eval("button", (bs) =>
+    bs
+      .filter((b) => ["nur Probleme", "Routine zeigen (1)"].includes(b.textContent.trim()))
+      .map((b) => Math.round(b.getBoundingClientRect().top)),
+  );
+  pruefe("Filter stehen in einer Zeile", chips.length === 2 && chips[0] === chips[1], chips.join("/"));
+  await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim().startsWith("Routine zeigen")).click());
+  await page.waitForFunction(() => document.body.innerText.includes("gestern 23 alte Einträge archiviert"), { timeout: 5000 });
+  pruefe("„Routine zeigen“ blendet die Pflege-Zeile ein", /Ereignisse \(5\)/.test(await text(page)));
+  pruefe("Filter wird je Gerät gemerkt",
+    JSON.parse(await page.evaluate(() => localStorage.getItem("ereignisse.filter"))).routine === true);
+  await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim().startsWith("Routine zeigen")).click());
+  await page.waitForFunction(() => !document.body.innerText.includes("alte Einträge archiviert"), { timeout: 5000 });
   // Task-9 ist oben aufgeklappt → erst zuklappen (die LETZTE „task-9"-Marke
   // ist die Task-Zeile; die Zeitleiste trägt die ID ebenfalls), dann über
   // das Ereignis öffnen

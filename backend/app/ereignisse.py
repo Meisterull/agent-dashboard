@@ -64,6 +64,9 @@ ARTEN = frozenset({
     # erinnert/abgeschlossen/offen/rueckfall/zurueck/hooks
     "zustellung",
 })
+# Routine (Issue #71): Einträge, die nichts über die Arbeit sagen. Das Panel
+# blendet sie aus, solange „Routine zeigen" nicht gewählt ist.
+ROUTINE = frozenset({"pflege"})
 # Immer pushen, auch innerhalb der Bündel-Sperre: dann steht die Automatik —
 # oder die Arbeit eines Tages ist als gescheitert gemeldet worden (aufgegeben).
 STETS_PUSHEN = frozenset({"fehlserie", "watcher_abriss", "aufgegeben", "fehlstart"})
@@ -134,12 +137,18 @@ def _alle(root: str | os.PathLike, agent: str) -> list[dict[str, Any]]:
 def lies(root: str | os.PathLike, agent: str, limit: int = STANDARD_LIMIT,
          vor: str | None = None, seit: str | None = None,
          art: str | Iterable[str] | None = None,
-         nur_probleme: bool = False) -> dict[str, Any]:
+         nur_probleme: bool = False, ohne_routine: bool = False) -> dict[str, Any]:
     """Neueste zuerst. `vor` = nur Einträge mit zeit < vor („mehr laden"),
     `seit` = nur zeit >= seit, `art` = eine Art oder Liste, `nur_probleme` =
-    Schwere warnung/fehler. → {"eintraege", "mehr" (ältere vorhanden), "gesamt"}."""
+    Schwere warnung/fehler, `ohne_routine` = ohne die Arten aus ROUTINE
+    (Issue #71; `gesamt` zählt dann ebenfalls ohne sie).
+    → {"eintraege", "mehr" (ältere vorhanden), "gesamt", "routine" (Zahl der
+    Routine-Einträge im Log)}."""
     arten = {art} if isinstance(art, str) else (set(art) if art else None)
     alle = _alle(root, agent)
+    routine = sum(1 for e in alle if e["art"] in ROUTINE)
+    if ohne_routine:
+        alle = [e for e in alle if e["art"] not in ROUTINE]
     gefiltert = [
         e for e in alle
         if (not vor or e["zeit"] < vor)
@@ -150,7 +159,7 @@ def lies(root: str | os.PathLike, agent: str, limit: int = STANDARD_LIMIT,
     gefiltert.reverse()
     limit = max(1, int(limit or STANDARD_LIMIT))
     return {"eintraege": gefiltert[:limit], "mehr": len(gefiltert) > limit,
-            "gesamt": len(alle)}
+            "gesamt": len(alle), "routine": routine}
 
 
 def lies_ab(root: str | os.PathLike, agent: str, offset: int) -> tuple[list[dict[str, Any]], int]:

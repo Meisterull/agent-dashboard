@@ -141,7 +141,9 @@ def test_60_monatsarchiv_statt_loeschen(ws: Path) -> None:
     mit = t["read_responses"](worker="dev", archiv=True)
     alt = [r for r in mit if r["task_id"] == ids[0]]
     assert alt and alt[0]["archiviert"] is True, mit
-    assert any(e["art"] == "pflege" for e in ereignisse.lies(ws / "mailboxes", "dev")["eintraege"])
+    # Issue #71: gezählt wird je Tag — das Ereignis kommt erst am Folgetag
+    assert json.loads((box.base / ".pflege_heute.json").read_text())["anzahl"] == 1
+    assert not any(e["art"] == "pflege" for e in ereignisse.lies(ws / "mailboxes", "dev")["eintraege"])
     # zweiter Pflegelauf hängt ans selbe Monatsarchiv an (gzip-Mitglieder)
     os.utime(box.outbox / f"{ids[1]}-response.json", (frueher, frueher))
     pflege(ws / "mailboxes", stale_alter=10**9, archiv_tage=30)

@@ -574,13 +574,16 @@ async def agent_tasks(name: str, request: Request) -> Response:
 @app.get("/api/agents/{name}/ereignisse")
 async def agent_ereignisse(name: str, request: Request, limit: int = 50,
                            vor: str | None = None, seit: str | None = None,
-                           art: str | None = None, probleme: bool = False) -> Response:
+                           art: str | None = None, probleme: bool = False,
+                           ohne_routine: bool = False) -> Response:
     """Ereignis-Log eines Agenten (Beobachtbarkeit): neueste zuerst; `vor` =
-    „mehr laden", `art` = kommagetrennte Arten, `probleme` = nur warnung/fehler."""
+    „mehr laden", `art` = kommagetrennte Arten, `probleme` = nur warnung/fehler,
+    `ohne_routine` = ohne Pflege-Zeilen (Issue #71)."""
     _agent_base(name)
     arten = [a.strip() for a in (art or "").split(",") if a.strip()] or None
     daten = await asyncio.to_thread(
-        ereignisse.lies, MAILBOXES, name, max(1, min(int(limit), 500)), vor, seit, arten, probleme)
+        ereignisse.lies, MAILBOXES, name, max(1, min(int(limit), 500)), vor, seit, arten,
+        probleme, ohne_routine)
     return _etag_antwort(request, daten)
 
 
