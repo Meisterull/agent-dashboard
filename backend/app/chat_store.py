@@ -4,6 +4,10 @@ Speichert die komplette neutrale LLM-History (user/assistant+tool_calls/tool)
 pro Session — damit überleben Gespräche Container-Neustarts und der
 Orchestrator behält seinen Kontext. Nach jedem Turn wird die Session komplett
 neu geschrieben (Sessions sind klein, das ist robuster als Delta-Tracking).
+
+Je Session stehen außerdem Modell und Reasoning-Stufe (Issue #80): leer =
+Standard aus den Einstellungen. Womit eine einzelne Antwort entstand, steht an
+der Assistant-Nachricht selbst (`modell`, `reasoning`).
 """
 from __future__ import annotations
 
@@ -45,8 +49,39 @@ def _conn() -> sqlite3.Connection:
             );
             """
         )
+        # Issue #80: Modell + Reasoning je Unterhaltung — bestehende
+        # Datenbanken bekommen die Spalten nachgezogen.
+        spalten = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
+        for spalte in ("model", "reasoning"):
+            if spalte not in spalten:
+                con.execute(f"ALTER TABLE sessions ADD COLUMN {spalte} TEXT NOT NULL DEFAULT ''")
+        con.commit()
         _init_done = True
     return con
+
+
+def einstellung(session_id: str | None) -> dict[str, str]:
+    """Gewähltes Modell + Stufe der Unterhaltung ("" = Standard)."""
+    if not session_id:
+        return {"model": "", "reasoning": ""}
+    with _lock, closing(_conn()) as con, con:
+        zeile = con.execute("SELECT model, reasoning FROM sessions WHERE id=?",
+                            (session_id,)).fetchone()
+    return {"model": zeile[0], "reasoning": zeile[1]} if zeile else {"model": "", "reasoning": ""}
+
+
+def setze_einstellung(session_id: str, model: str | None = None,
+                      reasoning: str | None = None) -> bool:
+    """Modell/Stufe an einer BESTEHENDEN Unterhaltung merken (None = lassen).
+    Legt keine an — sonst stünde eine leere Unterhaltung in der Liste, nur
+    weil jemand am Schalter gedreht hat. Rückgabe: gab es sie?"""
+    with _lock, closing(_conn()) as con, con:
+        gibt = con.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is not None
+        if gibt and model is not None:
+            con.execute("UPDATE sessions SET model=? WHERE id=?", (model, session_id))
+        if gibt and reasoning is not None:
+            con.execute("UPDATE sessions SET reasoning=? WHERE id=?", (reasoning, session_id))
+    return gibt
 
 
 def load(session_id: str) -> list[dict[str, Any]]:
@@ -85,12 +120,14 @@ def list_sessions(limit: int = 50) -> list[dict[str, Any]]:
     with _lock, closing(_conn()) as con, con:
         rows = con.execute(
             "SELECT s.id, s.title, s.updated, "
-            "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) "
+            "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id), "
+            "s.model, s.reasoning "
             "FROM sessions s ORDER BY s.updated DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [
-        {"id": r[0], "title": r[1], "updated": r[2], "messages": r[3]} for r in rows
+        {"id": r[0], "title": r[1], "updated": r[2], "messages": r[3],
+         "model": r[4], "reasoning": r[5]} for r in rows
     ]
 
 
@@ -118,5 +155,11 @@ def display_messages(session_id: str) -> list[dict[str, Any]]:
                 entry["toolCalls"] = [
                     {"name": tc.get("name", "?")} for tc in m["tool_calls"]
                 ]
+            # womit die Antwort entstand (Issue #80; ältere Nachrichten: nichts)
+            if m.get("modell"):
+                entry["modell"] = m["modell"]
+                entry["stufe"] = m.get("reasoning") or ""
+                if m.get("reasoning_ignoriert"):
+                    entry["stufe_ignoriert"] = True
             out.append(entry)
     return out

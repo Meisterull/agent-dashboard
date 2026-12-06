@@ -9,6 +9,8 @@ import {
   getChatSessions,
   getChatHistory,
   deleteChatSession,
+  getChatEinstellung,
+  setChatEinstellung,
 } from "../api";
 import { bestaetigen } from "./Dialog";
 import { t } from "../sprache";
@@ -50,10 +52,23 @@ const Message = memo(function Message({ msg }) {
             ))}
           </div>
         )}
+        {/* womit die Antwort entstand (Issue #80) — ältere Antworten tragen nichts */}
+        {!isUser && msg.modell && (
+          <div className="mt-1.5 text-[10px] text-slate-400 dark:text-slate-500" data-herkunft>
+            {msg.modell} · {stufenText(msg.stufe)}
+            {msg.stufe_ignoriert ? ` (${t("vom Modell nicht unterstützt")})` : ""}
+          </div>
+        )}
       </div>
     </div>
   );
 });
+
+// Reasoning-Stufen heißen wie beim Provider (low … max); nur die beiden
+// Sonderfälle sind Wörter.
+const stufenText = (stufe) => (!stufe ? t("Standard") : stufe === "aus" ? t("aus") : stufe);
+// Modellname für den Knopf im Kopf: ohne Registry-Pfad, sonst unverändert.
+const kurzModell = (name) => (name || "").split("/").pop();
 
 // Grobzeiger = Finger statt Maus. Trifft Handys und Tablets, nicht den
 // Desktop — dort bleibt Enter zum Senden.
@@ -77,6 +92,11 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
   // Streaming-Fortschritt (F3): stream_id fürs Abbrechen + bisherige Tool-Calls
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
+  // Modell + Reasoning-Stufe dieser Unterhaltung (Issue #80): "" = Standard.
+  // `optionen` = was der Provider anbietet (Modelle, Stufen des wirksamen Modells).
+  const [wahl, setWahl] = useState({ model: "", reasoning: "" });
+  const [optionen, setOptionen] = useState(null);
+  const [wahlOffen, setWahlOffen] = useState(false);
   const scrollRef = useRef(null);
   // Zähler des angezeigten Verlaufs: jeder Session-Wechsel (auch "Neu")
   // erhöht ihn. Eine noch laufende Antwort wird beim Eintreffen dagegen
@@ -115,11 +135,21 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
       .then((d) => setSessions(d.sessions))
       .catch(() => setSessions([]));
 
+  // Was der Provider anbietet — für das gewählte (oder das Standard-)Modell.
+  const ladeOptionen = (modell) =>
+    getChatEinstellung(null, modell || "")
+      .then((d) => {
+        setOptionen(d);
+        return d;
+      })
+      .catch(() => null);
+
   // Beim Start: Session-Liste laden + letzte Session wiederherstellen
   useEffect(() => {
     refreshSessions();
     const last = lsGet("chat-session");
     if (last) openSession(last);
+    else ladeOptionen("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -132,6 +162,9 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
         setError(null);
         setSessionId(id);
         lsSet("chat-session", id);
+        const e = d.einstellung || { model: "", reasoning: "" };
+        setWahl(e);
+        ladeOptionen(e.model);
       })
       .catch(() => {
         lsDel("chat-session");
@@ -144,6 +177,23 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
     setMessages([]);
     setError(null);
     lsDel("chat-session");
+    // neue Unterhaltung: wieder der Standard
+    setWahl({ model: "", reasoning: "" });
+    ladeOptionen("");
+  }
+
+  // Wahl ändern (Issue #80): gilt ab der nächsten Nachricht. An einer
+  // bestehenden Unterhaltung wird sie sofort gemerkt; eine noch nicht
+  // begonnene bekommt sie mit der ersten Nachricht.
+  async function waehle(aenderung) {
+    let neu = { ...wahl, ...aenderung };
+    if ("model" in aenderung) {
+      const d = await ladeOptionen(neu.model);
+      // die Stufe mitnehmen, wenn das neue Modell sie kennt — sonst Standard
+      if (d && neu.reasoning && !d.stufen.includes(neu.reasoning)) neu = { ...neu, reasoning: "" };
+    }
+    setWahl(neu);
+    if (sessionId) setChatEinstellung(sessionId, neu).catch((e) => setError(String(e.message || e)));
   }
 
   // Verlauf löschen (Endpunkt gibt es seit jeher, nur den Knopf nicht).
@@ -267,6 +317,8 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
       // (Typ, Größe) — der Orchestrator kann sie mit deliver_upload zustellen.
       const data = await streamChat(text, sessionId, {
         files: pfade,
+        model: wahl.model,
+        reasoning: wahl.reasoning,
         onStart: (d) => {
           if (viewRef.current === view)
             setProgress({ streamId: d.stream_id, tools: [] });
@@ -291,7 +343,14 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
       }
       setMessages((m) => [
         ...m,
-        { role: "assistant", text: data.reply, toolCalls: data.toolCalls },
+        {
+          role: "assistant",
+          text: data.reply,
+          toolCalls: data.toolCalls,
+          modell: data.modell,
+          stufe: data.stufe,
+          stufe_ignoriert: data.stufeIgnoriert,
+        },
       ]);
       onDone?.(); // Antwort fertig → Chat-Reiter blinkt, bis reingeklickt wird
     } catch (e) {
@@ -338,10 +397,95 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-2 border-b bg-slate-50 px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900">
-        <span className="shrink-0 font-semibold text-slate-500 dark:text-slate-400">
+      <div className="relative flex items-center gap-2 border-b bg-slate-50 px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+        {/* am Handy weicht der Titel dem Modell-Knopf — der Platz reicht nicht für beide */}
+        <span className="hidden shrink-0 font-semibold text-slate-500 sm:inline dark:text-slate-400">
           {t("Chat mit Orchestrator")}
         </span>
+        {/* Modell + Reasoning dieser Unterhaltung (Issue #80): EIN kompakter Knopf */}
+        <button
+          onClick={() => setWahlOffen((v) => !v)}
+          data-chat-wahl
+          title={t("Modell und Reasoning-Stufe dieser Unterhaltung")}
+          className={`flex max-w-[45%] shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 ${
+            wahl.model || wahl.reasoning
+              ? "border-blue-400 text-blue-700 dark:text-blue-300"
+              : "border-slate-300 text-slate-600 dark:border-slate-600 dark:text-slate-300"
+          }`}
+        >
+          <span>🧠</span>
+          <span className="truncate font-mono">
+            {kurzModell(wahl.model || optionen?.standard_modell) || "…"}
+            {wahl.reasoning ? ` · ${stufenText(wahl.reasoning)}` : ""}
+          </span>
+          <span className="text-slate-400">▾</span>
+        </button>
+        {wahlOffen && (
+          <div
+            data-chat-wahl-dialog
+            className="absolute left-2 right-2 top-full z-20 mt-1 max-w-md space-y-2 rounded-lg border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+          >
+            <div>
+              <div className="mb-1 font-semibold text-slate-500 dark:text-slate-400">{t("Modell")}</div>
+              <select
+                value={wahl.model}
+                onChange={(e) => waehle({ model: e.target.value })}
+                data-wahl-modell
+                className="w-full rounded border border-slate-300 bg-white px-1 py-1 text-xs dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <option value="">
+                  {t("Standard")}
+                  {optionen?.standard_modell ? ` (${optionen.standard_modell})` : ""}
+                </option>
+                {[...new Set([...(optionen?.modelle || []), ...(wahl.model ? [wahl.model] : [])])].map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <div className="mb-1 font-semibold text-slate-500 dark:text-slate-400">{t("Reasoning")}</div>
+              {optionen && optionen.stufen.length === 0 ? (
+                <p className="text-slate-400" data-keine-stufen>
+                  {t("Dieses Modell kennt keine Denk-Stufen.")}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1" data-wahl-stufen>
+                  {["", ...(optionen?.stufen || [])].map((s) => (
+                    <button
+                      key={s || "standard"}
+                      onClick={() => waehle({ reasoning: s })}
+                      data-stufe={s || "standard"}
+                      className={`rounded border px-2 py-1 ${
+                        wahl.reasoning === s
+                          ? "border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                          : "border-slate-300 dark:border-slate-600"
+                      }`}
+                    >
+                      {stufenText(s)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400">
+              {t("Gilt für diese Unterhaltung, ab der nächsten Nachricht.")}{" "}
+              {optionen?.provider === "ollama"
+                ? t("„aus“ schaltet das Denken ab; ob ein Modell die Stufen unterscheidet, entscheidet es selbst.")
+                : ""}
+              {optionen && !optionen.stufen_bekannt ? ` ${t("Welche Stufen das Modell annimmt, hat der Anbieter nicht verraten.")}` : ""}
+            </p>
+            <div className="text-right">
+              <button
+                onClick={() => setWahlOffen(false)}
+                className="rounded border border-slate-300 px-2 py-0.5 dark:border-slate-600"
+              >
+                {t("Schließen")}
+              </button>
+            </div>
+          </div>
+        )}
         <select
           value={sessionId || ""}
           onChange={(e) => e.target.value && openSession(e.target.value)}

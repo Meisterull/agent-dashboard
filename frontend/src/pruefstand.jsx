@@ -37,6 +37,7 @@ import { panelId } from "./terminalFenster";
 import FensterMenue from "./components/FensterAuswahl";
 import ContainerPanel from "./components/ContainerPanel";
 import ConnectionsModal from "./components/ConnectionsModal";
+import Chat from "./components/Chat";
 import { DialogHost } from "./components/Dialog";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
@@ -876,6 +877,98 @@ if (welches === "terminal") {
       <DialogHost />
     </div>,
   );
+} else if (welches === "chat") {
+  // Chat mit Modell + Reasoning je Unterhaltung (Issue #80): ein fetch-Doppel
+  // mit zwei Unterhaltungen und einem SSE-Strom, der wie /api/chat/stream
+  // start → tool → done liefert und die gewählten Werte an die Antwort hängt.
+  const STANDARD = "kimi-k2.6:cloud";
+  const st = {
+    sessions: {
+      alt: {
+        title: "von früher",
+        einstellung: { model: "", reasoning: "" },
+        messages: [
+          { role: "user", text: "von früher" },
+          { role: "assistant", text: "Antwort von vor dem Umbau" },
+          { role: "user", text: "und mit Stufe?" },
+          { role: "assistant", text: "Antwort mit Angabe", modell: "stumm:latest", stufe: "high", stufe_ignoriert: true },
+        ],
+      },
+    },
+  };
+  const stufenVon = (m) => (m.startsWith("stumm") ? [] : ["aus", "low", "medium", "high"]);
+  // Der „Server" überlebt ein Neuladen der Seite (wie der echte): sein Stand
+  // liegt im sessionStorage.
+  try {
+    const gemerkt = JSON.parse(sessionStorage.getItem("pruefstand-chat") || "null");
+    if (gemerkt) st.sessions = gemerkt;
+  } catch {
+    /* frischer Stand */
+  }
+  const merke = () => sessionStorage.setItem("pruefstand-chat", JSON.stringify(st.sessions));
+  window.__aufrufe = [];
+  window.fetch = (url, opt = {}) => {
+    const json = (data, status = 200) => {
+      merke();
+      return Promise.resolve({ ok: status < 400, status, json: async () => data });
+    };
+    const methode = opt.method || "GET";
+    const body = opt.body && typeof opt.body === "string" ? JSON.parse(opt.body) : null;
+    const [pfad, query] = String(url).split("?");
+    const q = new URLSearchParams(query || "");
+    window.__aufrufe.push({ url: String(url), pfad, methode, body });
+    if (pfad === "/api/chat/sessions")
+      return json({ sessions: Object.entries(st.sessions).map(([id, x]) => ({ id, title: x.title, updated: 1, messages: x.messages.length, ...x.einstellung })) });
+    if (pfad === "/api/chat/einstellung") {
+      const gemerkt = st.sessions[q.get("session_id")]?.einstellung || { model: "", reasoning: "" };
+      const wirksam = q.get("model") || gemerkt.model || STANDARD;
+      return json({ provider: "ollama", standard_modell: STANDARD, modelle: ["glm-5.2:cloud", STANDARD, "kimi-k3:cloud", "stumm:latest"],
+        ...gemerkt, wirksam, stufen: stufenVon(wirksam), stufen_bekannt: true });
+    }
+    if (pfad === "/api/chat/stream") {
+      const id = body.session_id || "neu1";
+      const modell = body.model || STANDARD;
+      const antwort = { role: "assistant", text: `Antwort von ${modell}`, toolCalls: [{ name: "inbox" }], modell, stufe: body.reasoning || "" };
+      st.sessions[id] = st.sessions[id] || { title: body.message.slice(0, 40), messages: [], einstellung: { model: "", reasoning: "" } };
+      st.sessions[id].messages.push({ role: "user", text: body.message }, antwort);
+      st.sessions[id].einstellung = { model: body.model || "", reasoning: body.reasoning || "" };
+      merke();
+      const ereignisse = [
+        { type: "start", stream_id: "strom1", session_id: id },
+        { type: "tool", name: "inbox" },
+        { type: "done", session_id: id, reply: antwort.text, tool_calls: [{ name: "inbox", input: {} }], modell, stufe: antwort.stufe, stufe_ignoriert: false },
+      ];
+      const kodierer = new TextEncoder();
+      const strom = new ReadableStream({
+        start(c) {
+          for (const e of ereignisse) c.enqueue(kodierer.encode(`data: ${JSON.stringify(e)}\n\n`));
+          c.close();
+        },
+      });
+      return Promise.resolve({ ok: true, status: 200, body: strom, json: async () => ({}) });
+    }
+    const m = pfad.match(/^\/api\/chat\/([^/]+)(\/einstellung)?$/);
+    if (m && m[2] && methode === "PUT") {
+      const x = st.sessions[m[1]];
+      if (x) x.einstellung = { ...x.einstellung, ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== null && v !== undefined)) };
+      return json({ gespeichert: !!x, ...(x?.einstellung || { model: "", reasoning: "" }) });
+    }
+    if (m && !m[2] && methode === "GET") {
+      const x = st.sessions[m[1]];
+      return x ? json({ session_id: m[1], messages: x.messages, einstellung: x.einstellung }) : json({ detail: "gibt es nicht" }, 404);
+    }
+    return json({});
+  };
+  const Huelle = () => {
+    const [sid, setSid] = useStateP(null);
+    return (
+      <div className="flex h-dvh flex-col" data-session={sid || ""}>
+        <Chat sessionId={sid} setSessionId={setSid} onActivity={() => {}} onDone={() => {}} />
+        <DialogHost />
+      </div>
+    );
+  };
+  createRoot(document.getElementById("root")).render(<Huelle />);
 } else if (welches === "einrichtung") {
   // Einrichtungs-Assistent (Issue #79): der Verbindungen-Dialog gegen ein
   // fetch-Doppel, das eine Maschine Schritt für Schritt „einrichtet" — erster

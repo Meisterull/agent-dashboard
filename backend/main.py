@@ -441,6 +441,10 @@ class ChatIn(BaseModel):
     # Anhänge als Daten statt als Textzeile (Issue #53): Workspace-Pfade der
     # Uploads (uploads/chat/…). Der Server hängt sie strukturiert an.
     files: list[str] | None = None
+    # Modell + Reasoning-Stufe dieser Unterhaltung (Issue #80): None = was an
+    # der Unterhaltung gemerkt ist, "" = Standard aus den Einstellungen.
+    model: str | None = None
+    reasoning: str | None = None
 
 
 def _chat_text(body: "ChatIn") -> str:
@@ -467,6 +471,34 @@ class ChatOut(BaseModel):
     session_id: str
     reply: str
     tool_calls: list[dict]
+    # womit die Antwort entstand (Issue #80)
+    modell: str = ""
+    stufe: str = ""
+    stufe_ignoriert: bool = False
+
+
+def _pruefe_chat_wahl(model: str | None, reasoning: str | None) -> None:
+    if model and not llm.modell_ok(model):
+        raise HTTPException(400, "Modell: nur Buchstaben, Ziffern und . _ : / @ - (höchstens 200 Zeichen).")
+    if reasoning and not llm.reasoning_ok(reasoning):
+        raise HTTPException(400, f"Reasoning-Stufe: {', '.join(llm.REASONING_STUFEN)} — oder leer für den Standard.")
+
+
+async def _chat_cfg(session_id: str | None, model: str | None,
+                    reasoning: str | None) -> tuple[dict, str, str]:
+    """Wirksame Provider-Konfiguration einer Unterhaltung: Env → Einstellungen
+    (`orch_model`) → an der Unterhaltung gemerkt → mit der Nachricht gewählt.
+    Rückgabe: (cfg, gewähltes Modell, gewählte Stufe) — "" = Standard."""
+    _pruefe_chat_wahl(model, reasoning)
+    cfg = llm.apply_settings(llm.provider_from_env(), load_settings())
+    gemerkt = await asyncio.to_thread(chat_store.einstellung, session_id)
+    wahl_modell = gemerkt["model"] if model is None else model
+    wahl_stufe = gemerkt["reasoning"] if reasoning is None else reasoning
+    if wahl_modell:
+        cfg = {**cfg, "model": wahl_modell}
+    if wahl_stufe:
+        cfg = {**cfg, "reasoning": wahl_stufe}
+    return cfg, wahl_modell, wahl_stufe
 
 
 class ExternalWindowIn(BaseModel):
@@ -1238,8 +1270,9 @@ async def requeue_task(agent: str, task_id: str) -> dict:
 
 @app.post("/api/chat", response_model=ChatOut)
 async def chat(body: ChatIn) -> ChatOut:
-    # Env-Default + Live-Override aus den Settings (Modellwahl im Dashboard).
-    cfg = llm.apply_settings(llm.provider_from_env(), load_settings())
+    # Env-Default + Live-Override aus den Settings (Modellwahl im Dashboard),
+    # darüber die Wahl dieser Unterhaltung (Issue #80).
+    cfg, wahl_modell, wahl_stufe = await _chat_cfg(body.session_id, body.model, body.reasoning)
     if llm.needs_api_key(cfg) and not os.environ.get("ANTHROPIC_API_KEY"):
         raise HTTPException(
             503, "ANTHROPIC_API_KEY fehlt — oder ORCH_PROVIDER=ollama setzen."
@@ -1260,9 +1293,14 @@ async def chat(body: ChatIn) -> ChatOut:
             await asyncio.to_thread(
                 chat_store.save, session_id, llm.repariere_history(messages)
             )
-            raise HTTPException(502, f"Orchestrator-Fehler: {exc}") from exc
+            await asyncio.to_thread(chat_store.setze_einstellung, session_id, wahl_modell, wahl_stufe)
+            # fehler_kern: die MCP-Session verpackt den eigentlichen Fehler
+            raise HTTPException(502, f"Orchestrator-Fehler: {llm.fehler_kern(exc)}") from exc
         await asyncio.to_thread(chat_store.save, session_id, messages)
-    return ChatOut(session_id=session_id, reply=result["text"], tool_calls=result["tool_calls"])
+        await asyncio.to_thread(chat_store.setze_einstellung, session_id, wahl_modell, wahl_stufe)
+    return ChatOut(session_id=session_id, reply=result["text"], tool_calls=result["tool_calls"],
+                   modell=result.get("modell") or "", stufe=result.get("reasoning") or "",
+                   stufe_ignoriert=bool(result.get("reasoning_ignoriert")))
 
 
 @app.get("/api/chat/sessions")
@@ -1270,11 +1308,55 @@ async def chat_sessions() -> dict:
     return {"sessions": await asyncio.to_thread(chat_store.list_sessions)}
 
 
+@app.get("/api/chat/einstellung")
+async def chat_einstellung(session_id: str | None = None, model: str | None = None) -> dict:
+    """Alles für den Knopf im Chat-Kopf (Issue #80): Modelle des Providers,
+    der Standard, was an der Unterhaltung gemerkt ist — und welche Stufen das
+    wirksame Modell annimmt. `model` fragt die Stufen eines anderen Modells
+    ab (beim Umschalten im Dialog), ohne etwas zu speichern.
+    Steht VOR /api/chat/{session_id}, sonst hielte FastAPI „einstellung" für
+    eine Unterhaltung."""
+    _pruefe_chat_wahl(model, None)
+    cfg = llm.apply_settings(llm.provider_from_env(), load_settings())
+    gemerkt = await asyncio.to_thread(chat_store.einstellung, session_id)
+    wirksam = model or gemerkt["model"] or cfg.get("model", "")
+    modelle, faehig = await asyncio.gather(
+        asyncio.to_thread(llm.list_models, cfg),
+        asyncio.to_thread(llm.modell_faehigkeiten, cfg, wirksam))
+    return {
+        "provider": cfg["provider"],
+        "standard_modell": cfg.get("model", ""),
+        "modelle": modelle,
+        "model": gemerkt["model"],
+        "reasoning": gemerkt["reasoning"],
+        "wirksam": wirksam,
+        "stufen": llm.reasoning_optionen(cfg, faehig),
+        # None = der Provider hat nichts verraten (Stufen ohne Gewähr)
+        "stufen_bekannt": faehig is not None,
+    }
+
+
+class ChatEinstellungIn(BaseModel):
+    model: str | None = None
+    reasoning: str | None = None
+
+
+@app.put("/api/chat/{session_id}/einstellung")
+async def chat_einstellung_setzen(session_id: str, body: ChatEinstellungIn) -> dict:
+    """Wahl an einer bestehenden Unterhaltung merken (None = lassen, "" =
+    Standard). Eine noch nicht begonnene Unterhaltung wird NICHT angelegt —
+    ihre Wahl schickt der Chat mit der ersten Nachricht."""
+    _pruefe_chat_wahl(body.model, body.reasoning)
+    gibt = await asyncio.to_thread(chat_store.setze_einstellung, session_id, body.model, body.reasoning)
+    return {"gespeichert": gibt, **(await asyncio.to_thread(chat_store.einstellung, session_id))}
+
+
 @app.get("/api/chat/{session_id}")
 async def chat_history(session_id: str) -> dict:
     return {
         "session_id": session_id,
         "messages": await asyncio.to_thread(chat_store.display_messages, session_id),
+        "einstellung": await asyncio.to_thread(chat_store.einstellung, session_id),
     }
 
 
@@ -1309,13 +1391,16 @@ async def chat_stream(body: ChatIn) -> StreamingResponse:
     Turn serverseitig weiter und speichert — die Antwort steht dann wie beim
     alten Endpunkt im gespeicherten Verlauf.
     """
-    cfg = llm.apply_settings(llm.provider_from_env(), load_settings())
+    cfg, wahl_modell, wahl_stufe = await _chat_cfg(body.session_id, body.model, body.reasoning)
     if llm.needs_api_key(cfg) and not os.environ.get("ANTHROPIC_API_KEY"):
         raise HTTPException(
             503, "ANTHROPIC_API_KEY fehlt — oder ORCH_PROVIDER=ollama setzen."
         )
     session_id = body.session_id or uuid.uuid4().hex
     stream_id = uuid.uuid4().hex
+
+    async def merke_wahl() -> None:
+        await asyncio.to_thread(chat_store.setze_einstellung, session_id, wahl_modell, wahl_stufe)
     _stream_abbruch[stream_id] = False
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -1331,29 +1416,36 @@ async def chat_stream(body: ChatIn) -> StreamingResponse:
                             on_tool=lambda name: queue.put({"type": "tool", "name": name}),
                             ist_abgebrochen=lambda: _stream_abbruch.get(stream_id, False),
                         )
-                except llm.TurnAbbruch:
+                except Exception as exc:  # noqa: BLE001 — wie /api/chat: Stand sichern
                     # Bis hierher ausgeführte Tools sind echte Seiteneffekte —
                     # History reparieren und sichern statt wegwerfen.
                     await asyncio.to_thread(
                         chat_store.save, session_id, llm.repariere_history(messages)
                     )
-                    await queue.put({"type": "aborted", "session_id": session_id})
-                    return
-                except Exception as exc:  # noqa: BLE001 — wie /api/chat: Stand sichern
-                    await asyncio.to_thread(
-                        chat_store.save, session_id, llm.repariere_history(messages)
-                    )
-                    await queue.put(
-                        {"type": "error", "detail": f"Orchestrator-Fehler: {exc}"}
-                    )
+                    await merke_wahl()
+                    # Die MCP-Session verpackt, was in ihr geworfen wird, in
+                    # eine ExceptionGroup — erst der Kern sagt, ob der Mensch
+                    # abgebrochen hat oder der Provider gescheitert ist.
+                    kern = llm.fehler_kern(exc)
+                    if isinstance(kern, llm.TurnAbbruch):
+                        await queue.put({"type": "aborted", "session_id": session_id})
+                    else:
+                        await queue.put(
+                            {"type": "error", "detail": f"Orchestrator-Fehler: {kern}",
+                             "session_id": session_id}
+                        )
                     return
                 await asyncio.to_thread(chat_store.save, session_id, messages)
+                await merke_wahl()
                 await queue.put(
                     {
                         "type": "done",
                         "session_id": session_id,
                         "reply": result["text"],
                         "tool_calls": result["tool_calls"],
+                        "modell": result.get("modell") or "",
+                        "stufe": result.get("reasoning") or "",
+                        "stufe_ignoriert": bool(result.get("reasoning_ignoriert")),
                     }
                 )
         finally:

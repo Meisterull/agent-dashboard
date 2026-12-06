@@ -27,7 +27,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import time
 import uuid
+import urllib.error
 import urllib.request
 from typing import Any, Awaitable, Callable
 
@@ -54,6 +57,31 @@ class TurnAbbruch(Exception):
     Loop unten reicht sie bewusst durch statt sie wie einen Tool-Fehler zu
     schlucken — der Aufrufer fängt sie, repariert die History
     (repariere_history) und speichert den Stand."""
+
+
+def fehler_kern(exc: BaseException) -> BaseException:
+    """Die eigentliche Ausnahme aus einer ExceptionGroup holen.
+
+    Der Chat-Turn läuft innerhalb der MCP-Session, und die steckt in einer
+    anyio-TaskGroup: alles, was darin geworfen wird, kommt außen als
+    „unhandled errors in a TaskGroup (1 sub-exception)" an. Damit ging der
+    Satz des Providers verloren, und ein Nutzer-Abbruch (TurnAbbruch) wurde
+    nicht mehr als Abbruch erkannt, sondern als Fehler gemeldet (gemessen mit
+    mcp 1.30.0, 06.12.2026). Ein TurnAbbruch irgendwo in der Gruppe gewinnt."""
+    blaetter: list[BaseException] = []
+
+    def sammle(e: BaseException) -> None:
+        if isinstance(e, BaseExceptionGroup):
+            for kind in e.exceptions:
+                sammle(kind)
+        else:
+            blaetter.append(e)
+
+    sammle(exc)
+    for blatt in blaetter:
+        if isinstance(blatt, TurnAbbruch):
+            return blatt
+    return blaetter[0] if blaetter else exc
 
 
 def kappe_tool_ergebnis(text: str, grenze: int = MAX_TOOL_RESULT_CHARS) -> str:
@@ -127,13 +155,108 @@ def apply_settings(cfg: dict[str, Any], settings: dict[str, Any] | None) -> dict
     return cfg
 
 
+# --- Reasoning-Stufe je Unterhaltung (Issue #80) ----------------------------
+# Provider-neutral: cfg["reasoning"] ist "" (Standard des Providers) oder eine
+# dieser Stufen. Erst beim Aufruf wird daraus `think` (Ollama) bzw. `effort`
+# (Anthropic) — nichts Provider-Spezifisches in orchestrator_core/main.
+REASONING_STUFEN = ("aus", "low", "medium", "high", "xhigh", "max")
+_MODELL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$")
+
+
+def modell_ok(wert: Any) -> bool:
+    return isinstance(wert, str) and bool(_MODELL_RE.match(wert))
+
+
+def reasoning_ok(wert: Any) -> bool:
+    return wert in REASONING_STUFEN
+
+
+def _ollama_think(reasoning: str | None) -> Any:
+    """Neutral → Ollamas `think`. None = Feld weglassen (Standard des Modells).
+
+    Gemessen mit Ollama 0.40.19 (06.12.2026): `false` schaltet das Denken
+    wirklich ab; `true` und Stufen-Texte werden angenommen — ob ein Modell
+    die Stufen unterscheidet, entscheidet es selbst (gpt-oss tut es)."""
+    if not reasoning:
+        return None
+    if reasoning == "aus":
+        return False
+    return {"xhigh": "high", "max": "high"}.get(reasoning, reasoning)
+
+
+def _anthropic_effort(reasoning: str | None) -> str:
+    """Neutral → `output_config.effort`. Standard bleibt `high` wie bisher;
+    „aus" gibt es dort nicht (Denken lässt sich auf den aktuellen Modellen
+    nicht abschalten) → die kleinste Stufe."""
+    return {"": "high", "aus": "low"}.get(reasoning or "", reasoning or "high")
+
+
+_faehigkeiten: dict[tuple[str, str], tuple[float, Any]] = {}
+FAEHIGKEITEN_MERKEN_S = 600.0
+
+
+def modell_faehigkeiten(cfg: dict[str, Any], modell: str) -> list[str] | None:
+    """Was das Modell kann, soweit der Provider es verrät (best-effort, gemerkt).
+
+    Ollama: `capabilities` aus /api/show (z. B. thinking, tools, vision).
+    Anthropic: die unterstützten effort-Stufen aus der Models API, als
+    `effort:<stufe>`. None = unbekannt (Fehler, kein Schlüssel) — dann bietet
+    die Oberfläche alles an, was der Provider grundsätzlich kennt."""
+    schluessel = (cfg["provider"] + "|" + str(cfg.get("base_url") or ""), modell)
+    gemerkt = _faehigkeiten.get(schluessel)
+    if gemerkt and time.monotonic() - gemerkt[0] < FAEHIGKEITEN_MERKEN_S:
+        return gemerkt[1]
+    wert: list[str] | None = None
+    try:
+        if cfg["provider"] == "ollama":
+            req = urllib.request.Request(
+                cfg["base_url"].rstrip("/") + "/api/show",
+                data=json.dumps({"model": modell}).encode("utf-8"),
+                headers={"content-type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                daten = json.loads(resp.read().decode("utf-8"))
+            caps = daten.get("capabilities")
+            wert = [str(c) for c in caps] if isinstance(caps, list) else None
+        else:
+            from anthropic import Anthropic
+
+            effort = (Anthropic().models.retrieve(modell).capabilities or {}).get("effort") or {}
+            if effort.get("supported"):
+                wert = [f"effort:{s}" for s in ("low", "medium", "high", "xhigh", "max")
+                        if (effort.get(s) or {}).get("supported")]
+            else:
+                wert = []
+    except Exception:  # noqa: BLE001 — Auskunft ist optional, nie chat-blockierend
+        wert = None
+    _faehigkeiten[schluessel] = (time.monotonic(), wert)
+    return wert
+
+
+def reasoning_optionen(cfg: dict[str, Any], faehigkeiten: list[str] | None = None) -> list[str]:
+    """Welche Stufen die Oberfläche für Provider + Modell anbietet."""
+    if cfg["provider"] == "ollama":
+        if faehigkeiten is not None and "thinking" not in faehigkeiten:
+            return []
+        return ["aus", "low", "medium", "high"]
+    alle = ["low", "medium", "high", "xhigh", "max"]
+    if faehigkeiten is None:
+        return alle
+    return [s for s in alle if f"effort:{s}" in faehigkeiten]
+
+
 def list_models(cfg: dict[str, Any]) -> list[str]:
     """Verfügbare Modelle des aktiven Providers (best-effort, [] bei Fehler).
 
-    Ollama: /api/tags (listet auch :cloud-Modelle). Anthropic: keine Auflistung.
+    Ollama: /api/tags (listet auch :cloud-Modelle). Anthropic: Models API
+    (braucht den Schlüssel; ohne ihn [] wie bisher).
     """
     if cfg["provider"] != "ollama":
-        return []
+        try:
+            from anthropic import Anthropic
+
+            return sorted(m.id for m in Anthropic().models.list())
+        except Exception:  # noqa: BLE001 — Listing ist optional
+            return []
     try:
         req = urllib.request.Request(cfg["base_url"].rstrip("/") + "/api/tags")
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -177,6 +300,31 @@ def _ollama_tools(tools: list[dict]) -> list[dict]:
     ]
 
 
+class ProviderFehler(RuntimeError):
+    """Der Provider hat abgelehnt — mit SEINER Begründung statt nur „HTTP 400"."""
+
+
+def _ollama_post(cfg: dict, payload: dict) -> dict:
+    req = urllib.request.Request(
+        cfg["base_url"].rstrip("/") + "/api/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # Ollama erklärt sich im Rumpf ({"error": "… was retired on …"}) — seit
+        # das Modell je Unterhaltung wählbar ist, braucht der Mensch den Satz.
+        roh = exc.read().decode("utf-8", errors="replace")[:500]
+        try:
+            text = str(json.loads(roh).get("error") or roh)
+        except (json.JSONDecodeError, AttributeError):
+            text = roh
+        raise ProviderFehler(f"Ollama {exc.code}: {text.strip() or exc.reason}") from exc
+
+
 def _ollama_call_sync(cfg: dict, system: str, messages: list[dict], tools: list[dict]) -> dict:
     payload = {
         "model": cfg["model"],
@@ -184,14 +332,20 @@ def _ollama_call_sync(cfg: dict, system: str, messages: list[dict], tools: list[
         "tools": _ollama_tools(tools),
         "stream": False,
     }
-    req = urllib.request.Request(
-        cfg["base_url"].rstrip("/") + "/api/chat",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"content-type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    think = _ollama_think(cfg.get("reasoning"))
+    ignoriert = False
+    if think is not None:
+        payload["think"] = think
+    try:
+        data = _ollama_post(cfg, payload)
+    except ProviderFehler as exc:
+        # Modell ohne Denk-Fähigkeit: nicht scheitern, sondern ohne den
+        # Schalter laufen und es an der Antwort vermerken.
+        if think is None or "does not support thinking" not in str(exc):
+            raise
+        payload.pop("think")
+        ignoriert = True
+        data = _ollama_post(cfg, payload)
     msg = data.get("message", {})
     tool_calls = []
     for tc in msg.get("tool_calls", []) or []:
@@ -207,7 +361,10 @@ def _ollama_call_sync(cfg: dict, system: str, messages: list[dict], tools: list[
         # dann fälschlich für beantwortet (Provider-Wechsel-Falle).
         tool_calls.append({"id": f"call_{uuid.uuid4().hex[:12]}",
                            "name": fn.get("name"), "input": args})
-    return {"text": msg.get("content") or "", "tool_calls": tool_calls}
+    ergebnis = {"text": msg.get("content") or "", "tool_calls": tool_calls}
+    if ignoriert:
+        ergebnis["reasoning_ignoriert"] = True
+    return ergebnis
 
 
 # --- Anthropic (SDK, lazy) -------------------------------------------------
@@ -280,7 +437,7 @@ async def _anthropic_call(cfg: dict, system: str, messages: list[dict], tools: l
         model=cfg["model"],
         max_tokens=DEFAULT_MAX_TOKENS,
         thinking={"type": "adaptive"},
-        output_config={"effort": "high"},
+        output_config={"effort": _anthropic_effort(cfg.get("reasoning"))},
         # Cache-Punkt hinter System-Prompt + Tool-Liste: beides ist über eine
         # Session byte-stabil und fährt in jeder der bis zu 25 Runden erneut mit.
         system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
@@ -336,20 +493,28 @@ async def run_turn(
     """
     texts: list[str] = []
     log: list[dict] = []
+    # Womit die Antwort entstand (Issue #80) — steht an jeder Assistant-
+    # Nachricht der History und im Ergebnis; die Provider-Übersetzer lesen
+    # diese Felder nicht.
+    herkunft: dict[str, Any] = {"modell": cfg.get("model") or "",
+                                "reasoning": cfg.get("reasoning") or ""}
     for round_no in range(1, MAX_TOOL_ROUNDS + 1):
         result = await _complete(cfg, system, messages, tools)
         if result["text"]:
             texts.append(result["text"])
+        if result.get("reasoning_ignoriert"):
+            herkunft["reasoning_ignoriert"] = True
         eintrag = {
             "role": "assistant",
             "content": result["text"],
             "tool_calls": result["tool_calls"],
+            **herkunft,
         }
         if result.get("raw"):
             eintrag["_anthropic"] = result["raw"]
         messages.append(eintrag)
         if not result["tool_calls"]:
-            return {"text": "\n".join(texts), "tool_calls": log}
+            return {"text": "\n".join(texts), "tool_calls": log, **herkunft}
         # Letzte Runde: Tools nicht mehr ausführen, aber trotzdem tool_results
         # anhängen — sonst hinterlässt der Abbruch dangling tool_calls in der
         # History und der nächste Provider-Call (Anthropic) schlägt fehl.
@@ -380,4 +545,4 @@ async def run_turn(
                 }
             )
     texts.append(f"[Abbruch: Tool-Runden-Limit ({MAX_TOOL_ROUNDS}) erreicht — Aufgabe evtl. unvollständig.]")
-    return {"text": "\n".join(texts), "tool_calls": log}
+    return {"text": "\n".join(texts), "tool_calls": log, **herkunft}

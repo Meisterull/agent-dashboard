@@ -555,7 +555,17 @@ export const cancelChatStream = (streamId) =>
 // den Knopf (cancelChatStream).
 const ANTWORT_FRIST_S = 30;
 
-export async function streamChat(message, sessionId, { onStart, onTool, files } = {}) {
+// Modell + Reasoning-Stufe je Unterhaltung (Issue #80)
+export const getChatEinstellung = (sessionId, model) => {
+  const q = new URLSearchParams();
+  if (sessionId) q.set("session_id", sessionId);
+  if (model) q.set("model", model);
+  return jget(`/api/chat/einstellung${q.size ? `?${q}` : ""}`);
+};
+export const setChatEinstellung = (sessionId, wahl) =>
+  jsend(`/api/chat/${encodeURIComponent(sessionId)}/einstellung`, "PUT", wahl);
+
+export async function streamChat(message, sessionId, { onStart, onTool, files, model, reasoning } = {}) {
   const abbruch = new AbortController();
   const frist = setTimeout(() => abbruch.abort(), ANTWORT_FRIST_S * 1000);
   let res;
@@ -563,7 +573,9 @@ export async function streamChat(message, sessionId, { onStart, onTool, files } 
     res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message, session_id: sessionId, files: files || [] }),
+      // model/reasoning (Issue #80): "" = Standard, weggelassen = was an der
+      // Unterhaltung gemerkt ist
+      body: JSON.stringify({ message, session_id: sessionId, files: files || [], model, reasoning }),
       signal: abbruch.signal,
     });
   } catch (e) {
@@ -605,7 +617,14 @@ export async function streamChat(message, sessionId, { onStart, onTool, files } 
       if (d.type === "start") onStart?.(d);
       else if (d.type === "tool") onTool?.(d);
       else if (d.type === "done")
-        return { sessionId: d.session_id, reply: d.reply, toolCalls: d.tool_calls };
+        return {
+          sessionId: d.session_id,
+          reply: d.reply,
+          toolCalls: d.tool_calls,
+          modell: d.modell || "",
+          stufe: d.stufe || "",
+          stufeIgnoriert: !!d.stufe_ignoriert,
+        };
       else if (d.type === "aborted") return { sessionId: d.session_id, aborted: true };
       else if (d.type === "error") throw new Error(d.detail || t("Orchestrator-Fehler"));
     }

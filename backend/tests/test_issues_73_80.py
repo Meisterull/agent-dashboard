@@ -27,6 +27,10 @@
        Skills und Inbox-Wache nur schreiben, wenn sie fehlen oder abweichen,
        Probe-Nachricht, Token-Maschinen; die Inbox-Wache selbst meldet nur
        NEUE Post und überbrückt Verbindungsfehler.
+  #80  (Teil A) Modell und Reasoning-Stufe je Unterhaltung: provider-neutral
+       in cfg["reasoning"], Ollama bekommt `think`, Anthropic `effort`; an
+       jeder Antwort stehen Modell und Stufe; die Wahl hängt in chat.db an
+       der Unterhaltung (alte Datenbanken werden nachgezogen).
 """
 from __future__ import annotations
 
@@ -1204,6 +1208,219 @@ def test_inbox_wache_meldet_nur_neue_post(ws: Path) -> None:
     assert iw.mcp_url_aus_claude(cj) is None and iw.mcp_url_aus_claude(ws / "fehlt.json") is None
 
 
+# --- #80 (Teil A) -----------------------------------------------------------
+
+def _ollama_doppel():
+    """Ein Ollama zum Anfassen: /api/chat und /api/show, drei Modelle —
+    „denker" (kann denken), „stumm" (lehnt `think` ab, wie das echte Ollama),
+    „weg" (abgekündigt, 410 mit Begründung im Rumpf)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    anfragen: list[tuple[str, dict]] = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            anfragen.append((self.path, body))
+            modell = body.get("model")
+            if modell == "weg":
+                code, daten = 410, {"error": "weg was retired on September 25, 2026. Try neu:cloud."}
+            elif self.path == "/api/show":
+                code, daten = 200, {"capabilities": ["completion", "tools"] + (["thinking"] if modell == "denker" else [])}
+            elif modell == "stumm" and "think" in body:
+                code, daten = 400, {"error": "registry.ollama.ai/library/stumm does not support thinking"}
+            else:
+                code, daten = 200, {"message": {"content": "ok"}}
+            roh = json.dumps(daten).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(roh)))
+            self.end_headers()
+            self.wfile.write(roh)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, anfragen
+
+
+def test_reasoning_je_unterhaltung_ollama(ws: Path) -> None:
+    """Akzeptanz A: Ollama bekommt `think` — und nur, wenn eine Stufe gewählt ist."""
+    from app import llm
+    server, anfragen = _ollama_doppel()
+    try:
+        cfg = {"provider": "ollama", "model": "denker", "base_url": f"http://127.0.0.1:{server.server_port}"}
+        frage = [{"role": "user", "content": "hi"}]
+        llm._ollama_call_sync(cfg, "s", frage, [])
+        assert "think" not in anfragen[-1][1], "Standard: Feld weglassen, Verhalten wie bisher"
+        for stufe, erwartet in (("aus", False), ("low", "low"), ("medium", "medium"),
+                                ("high", "high"), ("xhigh", "high"), ("max", "high")):
+            llm._ollama_call_sync({**cfg, "reasoning": stufe}, "s", frage, [])
+            assert anfragen[-1][1]["think"] == erwartet, (stufe, anfragen[-1][1].get("think"))
+        # Modell ohne Denk-Fähigkeit: läuft ohne den Schalter, und das steht dabei
+        anfragen.clear()
+        r = llm._ollama_call_sync({**cfg, "model": "stumm", "reasoning": "high"}, "s", frage, [])
+        assert r["text"] == "ok" and r["reasoning_ignoriert"] is True
+        assert ["think" in a[1] for a in anfragen] == [True, False], "einmal mit, dann ohne"
+        assert "reasoning_ignoriert" not in llm._ollama_call_sync({**cfg, "model": "stumm"}, "s", frage, [])
+        # der Satz des Providers statt „HTTP Error 410: Gone"
+        try:
+            llm._ollama_call_sync({**cfg, "model": "weg"}, "s", frage, [])
+            raise AssertionError("abgekündigtes Modell muss scheitern")
+        except llm.ProviderFehler as exc:
+            assert "Ollama 410" in str(exc) and "retired on September 25, 2026" in str(exc), str(exc)
+        # Fähigkeiten → angebotene Stufen; die Auskunft wird gemerkt
+        llm._faehigkeiten.clear()
+        anfragen.clear()
+        assert llm.reasoning_optionen(cfg, llm.modell_faehigkeiten(cfg, "denker")) == ["aus", "low", "medium", "high"]
+        assert llm.reasoning_optionen(cfg, llm.modell_faehigkeiten(cfg, "stumm")) == []
+        assert llm.modell_faehigkeiten(cfg, "weg") is None, "unbekannt, nicht „kann nichts“"
+        assert llm.reasoning_optionen(cfg, None) == ["aus", "low", "medium", "high"]
+        vorher = len(anfragen)
+        llm.modell_faehigkeiten(cfg, "denker")
+        assert len(anfragen) == vorher == 3, "zweite Frage kommt aus dem Gedächtnis"
+        # der Loop schreibt Modell + Stufe an JEDE Antwort und ins Ergebnis
+
+        async def kein_tool(name, inp):
+            return ""
+        verlauf = list(frage)
+        erg = asyncio.run(llm.run_turn({**cfg, "reasoning": "low"}, "s", verlauf, [], kein_tool))
+        assert (erg["modell"], erg["reasoning"]) == ("denker", "low") and "reasoning_ignoriert" not in erg
+        assert (verlauf[-1]["modell"], verlauf[-1]["reasoning"]) == ("denker", "low")
+        verlauf = list(frage)
+        erg = asyncio.run(llm.run_turn({**cfg, "model": "stumm", "reasoning": "high"}, "s", verlauf, [], kein_tool))
+        assert erg["reasoning_ignoriert"] is True and verlauf[-1]["reasoning_ignoriert"] is True
+        # die Zusatzfelder gehen NICHT an den Provider zurück
+        llm._ollama_call_sync(cfg, "s", verlauf + frage, [])
+        assert all(set(m) <= {"role", "content", "tool_calls", "tool_name"} for m in anfragen[-1][1]["messages"])
+        # Fehler aus der MCP-Session kommen verpackt an: der Kern zählt
+        verpackt = ExceptionGroup("unhandled errors in a TaskGroup", [
+            ExceptionGroup("innen", [llm.ProviderFehler("Ollama 410: weg was retired")])])
+        assert str(llm.fehler_kern(verpackt)) == "Ollama 410: weg was retired"
+        abbruch = ExceptionGroup("g", [RuntimeError("Nebenwirkung"), llm.TurnAbbruch("vom Nutzer abgebrochen")])
+        assert isinstance(llm.fehler_kern(abbruch), llm.TurnAbbruch), "ein Abbruch in der Gruppe gewinnt"
+        schlicht = ValueError("x")
+        assert llm.fehler_kern(schlicht) is schlicht
+        assert llm.modell_ok("kimi-k3:cloud") and llm.modell_ok("hf.co/org/modell:Q4_K_M")
+        assert not any(llm.modell_ok(x) for x in ("", "a b", "x;rm -rf", "-vorn", "ü", "x" * 201, None, 7))
+        assert llm.reasoning_ok("max") and not llm.reasoning_ok("ultra") and not llm.reasoning_ok("")
+    finally:
+        server.shutdown()
+
+
+def test_reasoning_je_unterhaltung_anthropic(ws: Path) -> None:
+    """Akzeptanz A: Anthropic bekommt `effort` — Standard bleibt `high`, das
+    adaptive Denken bleibt an. Gegen ein nachgebautes SDK (kein Schlüssel hier)."""
+    import types
+    from types import SimpleNamespace as NS
+
+    from app import llm
+    gesehen: list[dict] = []
+
+    class Nachrichten:
+        async def create(self, **kw):
+            gesehen.append(kw)
+            block = NS(type="text", text="ok", model_dump=lambda **k: {"type": "text", "text": "ok"})
+            return NS(content=[block], stop_reason="end_turn")
+
+    stufen = {"supported": True, "low": {"supported": True}, "medium": {"supported": True},
+              "high": {"supported": True}, "xhigh": {"supported": False}, "max": {"supported": True}}
+
+    class Modelle:
+        def list(self):
+            return iter([NS(id="claude-sonnet-4-6"), NS(id="claude-opus-4-8")])
+
+        def retrieve(self, modell):
+            if modell == "unbekannt":
+                raise RuntimeError("404")
+            return NS(capabilities={"effort": stufen if modell != "claude-haiku-4-5" else {"supported": False}})
+
+    fake = types.ModuleType("anthropic")
+    fake.AsyncAnthropic = lambda: NS(messages=Nachrichten())
+    fake.Anthropic = lambda: NS(models=Modelle())
+    sys.modules["anthropic"] = fake
+    alt_client = llm._anthropic_client
+    llm._anthropic_client = None
+    llm._faehigkeiten.clear()
+    try:
+        cfg = {"provider": "anthropic", "model": "claude-opus-4-8"}
+        for stufe, erwartet in (("", "high"), ("low", "low"), ("medium", "medium"), ("xhigh", "xhigh"),
+                                ("max", "max"), ("aus", "low")):
+            asyncio.run(llm._anthropic_call({**cfg, "reasoning": stufe}, "s", [{"role": "user", "content": "hi"}], []))
+            assert gesehen[-1]["output_config"] == {"effort": erwartet}, (stufe, gesehen[-1]["output_config"])
+            assert gesehen[-1]["thinking"] == {"type": "adaptive"} and gesehen[-1]["model"] == "claude-opus-4-8"
+        asyncio.run(llm._anthropic_call(cfg, "s", [{"role": "user", "content": "hi"}], []))
+        assert gesehen[-1]["output_config"] == {"effort": "high"}, "ohne Wahl: wie vor dem Umbau"
+        assert llm.list_models(cfg) == ["claude-opus-4-8", "claude-sonnet-4-6"]
+        # nur was das Modell laut Models API annimmt
+        assert llm.reasoning_optionen(cfg, llm.modell_faehigkeiten(cfg, "claude-opus-4-8")) == ["low", "medium", "high", "max"]
+        assert llm.reasoning_optionen(cfg, llm.modell_faehigkeiten(cfg, "claude-haiku-4-5")) == []
+        assert llm.modell_faehigkeiten(cfg, "unbekannt") is None
+        assert llm.reasoning_optionen(cfg, None) == ["low", "medium", "high", "xhigh", "max"]
+    finally:
+        sys.modules.pop("anthropic", None)
+        llm._anthropic_client = alt_client
+        llm._faehigkeiten.clear()
+
+
+def test_chat_wahl_haengt_an_der_unterhaltung(ws: Path) -> None:
+    """Akzeptanz A: Modell + Stufe stehen in chat.db an der Session — auch in
+    einer Datenbank von vor dem Umbau; `save` überschreibt sie nicht."""
+    import importlib
+    import os
+    import sqlite3
+    db = ws / "chat.db"
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', created REAL NOT NULL, updated REAL NOT NULL);
+        CREATE TABLE messages (session_id TEXT NOT NULL, idx INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (session_id, idx));
+        INSERT INTO sessions VALUES ('alt', 'von früher', 1.0, 1.0);
+        INSERT INTO messages VALUES ('alt', 0, '{"role": "user", "content": "von früher"}');
+        INSERT INTO messages VALUES ('alt', 1, '{"role": "assistant", "content": "ja"}');
+    """)
+    con.commit()
+    con.close()
+    os.environ["WORKSPACE_DIR"] = str(ws)
+    from app import chat_store
+    store = importlib.reload(chat_store)
+    store._init_done = False
+    assert store.einstellung("alt") == {"model": "", "reasoning": ""}, "alte Unterhaltung: Standard"
+    assert store.einstellung(None) == {"model": "", "reasoning": ""}
+    assert [m["content"] for m in store.load("alt")] == ["von früher", "ja"], "der Verlauf bleibt"
+    # wer nur am Schalter dreht, legt keine leere Unterhaltung an
+    assert store.setze_einstellung("neu", "kimi-k3:cloud", "low") is False
+    assert [s["id"] for s in store.list_sessions()] == ["alt"]
+    assert store.setze_einstellung("alt", "kimi-k3:cloud", "aus") is True
+    assert store.einstellung("alt") == {"model": "kimi-k3:cloud", "reasoning": "aus"}
+    store.setze_einstellung("alt", None, "high")
+    assert store.einstellung("alt") == {"model": "kimi-k3:cloud", "reasoning": "high"}, "None lässt den Wert"
+    store.setze_einstellung("alt", "", None)
+    assert store.einstellung("alt") == {"model": "", "reasoning": "high"}, "leer = zurück auf Standard"
+    store.setze_einstellung("alt", "kimi-k3:cloud", None)
+    verlauf = store.load("alt") + [
+        {"role": "user", "content": "und jetzt?"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "name": "inbox", "input": {}}],
+         "modell": "kimi-k3:cloud", "reasoning": "high"},
+        {"role": "tool", "tool_call_id": "c1", "name": "inbox", "content": "[]"},
+        {"role": "assistant", "content": "nichts da", "tool_calls": [], "modell": "stumm", "reasoning": "high",
+         "reasoning_ignoriert": True},
+        {"role": "assistant", "content": "Standard", "tool_calls": [], "modell": "kimi-k2.6:cloud", "reasoning": ""},
+    ]
+    store.save("alt", verlauf)
+    assert store.einstellung("alt") == {"model": "kimi-k3:cloud", "reasoning": "high"}, "save lässt die Wahl stehen"
+    liste = store.list_sessions()
+    assert (liste[0]["model"], liste[0]["reasoning"]) == ("kimi-k3:cloud", "high")
+    anzeige = store.display_messages("alt")
+    assert "modell" not in anzeige[1], "Antwort von vor dem Umbau: keine Angabe statt einer erfundenen"
+    assert (anzeige[3]["modell"], anzeige[3]["stufe"]) == ("kimi-k3:cloud", "high")
+    assert anzeige[4]["stufe_ignoriert"] is True and anzeige[4]["modell"] == "stumm"
+    assert (anzeige[5]["modell"], anzeige[5]["stufe"]) == ("kimi-k2.6:cloud", "")
+    store.delete_session("alt")
+    assert store.einstellung("alt") == {"model": "", "reasoning": ""}
+
+
 TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_herkunft_leeren_und_zuruecksetzen,
          test_pruefung_ist_streng_und_ganz_oder_gar_nicht,
@@ -1228,7 +1445,10 @@ TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_einrichtung_skills_und_wache_idempotent,
          test_einrichtung_probe,
          test_einrichtung_token_maschine,
-         test_inbox_wache_meldet_nur_neue_post]
+         test_inbox_wache_meldet_nur_neue_post,
+         test_reasoning_je_unterhaltung_ollama,
+         test_reasoning_je_unterhaltung_anthropic,
+         test_chat_wahl_haengt_an_der_unterhaltung]
 
 
 def main() -> None:

@@ -76,4 +76,11 @@ export default {
     "Shared files could not be uploaded — please attach them again in the chat.",
   "Fragen, die Agenten untereinander stellen — beantworten kann sie auch der gefragte Agent selbst":
     "Questions agents ask each other — the asked agent itself can answer them too",
+  // Issue #80 — Modell und Reasoning je Unterhaltung
+  "vom Modell nicht unterstützt": "not supported by the model",
+  "Modell und Reasoning-Stufe dieser Unterhaltung": "Model and reasoning level of this conversation",
+  "Dieses Modell kennt keine Denk-Stufen.": "This model has no reasoning levels.",
+  "Gilt für diese Unterhaltung, ab der nächsten Nachricht.": "Applies to this conversation, from the next message on.",
+  "„aus“ schaltet das Denken ab; ob ein Modell die Stufen unterscheidet, entscheidet es selbst.": "“off” disables thinking; whether a model distinguishes the levels is up to the model.",
+  "Welche Stufen das Modell annimmt, hat der Anbieter nicht verraten.": "The provider did not reveal which levels the model accepts.",
 };
