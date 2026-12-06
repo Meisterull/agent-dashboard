@@ -195,11 +195,33 @@ def wirksamer_effort(agent_effort=None, rollen_effort=None, task_effort=None,
     return None, ""
 
 
+def budget_ok(wert) -> "float | None":
+    """Kostendeckel in US-Dollar (Issue #76) → positive, endliche Zahl oder None."""
+    if isinstance(wert, bool):
+        return None
+    try:
+        z = float(wert)
+    except (TypeError, ValueError):
+        return None
+    return z if 0 < z < float("inf") else None
+
+
+def wirksamer_deckel(agent_deckel=None, task_deckel=None) -> "float | None":
+    """Kostendeckel eines Laufs (Issue #76): der Wert des Agenten ist die
+    Obergrenze, ein `max_kosten` im Task darf ihn nur SENKEN — wie beim
+    Timeout. Hat der Agent keinen harten Deckel, gilt der des Tasks (ein
+    Deckel ist nie eine Lockerung)."""
+    agent, task = budget_ok(agent_deckel), budget_ok(task_deckel)
+    if agent and task:
+        return min(agent, task)
+    return agent or task
+
+
 # Schalter, die es erst in neueren Claude-Code-Versionen gibt. Eine alte
 # Version bräche mit „unknown option" ab — der Lauf scheiterte, nur weil auf
 # einer Maschine noch kein Update lief. Darum einmal je Binary in der Hilfe
 # nachsehen (Fähigkeitsprüfung) und Unbekanntes weglassen.
-NEUE_SCHALTER = {"effort": "--effort"}
+NEUE_SCHALTER = {"effort": "--effort", "max_budget": "--max-budget-usd"}
 _KANN: dict = {}
 
 
@@ -499,10 +521,13 @@ def projekt_aufloesen(basis: Path, projekt, fallback: "str | None" = None,
     return aus
 
 
-def fehlerserie(status: str, dauer: float) -> bool:
-    """Fehlschlag-Zähler füttern; True = anhalten (Serie sofortiger Fehler)."""
+def fehlerserie(status: str, dauer: float, budget_stopp: bool = False) -> bool:
+    """Fehlschlag-Zähler füttern; True = anhalten (Serie sofortiger Fehler).
+
+    Ein Kostendeckel-Stopp (Issue #76) zählt nicht: der Lauf hat gearbeitet
+    und wurde angehalten — die Umgebung ist in Ordnung."""
     global _schnelle_fehler
-    if status == "error" and dauer < SCHNELL_SEKUNDEN:
+    if status == "error" and dauer < SCHNELL_SEKUNDEN and not budget_stopp:
         _schnelle_fehler += 1
     else:
         _schnelle_fehler = 0
@@ -704,7 +729,8 @@ def baue_claude_cmd(claude_bin: str,
                     model: str | None = None,
                     fallback_model: str | None = None,
                     freigabe_tool: str | None = None,
-                    effort: str | None = None) -> list[str]:
+                    effort: str | None = None,
+                    max_budget: float | None = None) -> list[str]:
     """Kommandozeile für einen headless-Lauf — die instruction kommt über STDIN.
 
     Review P1-3 (löst zugleich das alte Issue #20 gründlicher): Auf Windows
@@ -740,6 +766,11 @@ def baue_claude_cmd(claude_bin: str,
     # Reasoning-Stufe (Issue #72) — nur aus der festen Liste.
     if effort_ok(effort):
         cmd += ["--effort", effort_ok(effort)]
+    # Harter Kostendeckel (Issue #76): Claude Code hält den Lauf an, sobald
+    # die Summe erreicht ist (geprüft zwischen den Anfragen — eine einzelne
+    # kann darüber hinausschießen). Nur eine geprüfte Zahl.
+    if budget_ok(max_budget):
+        cmd += ["--max-budget-usd", f"{budget_ok(max_budget):g}"]
     return cmd
 
 
@@ -815,7 +846,8 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
                leerlauf: float | None = None,
                model: str | None = None,
                fallback_model: str | None = None,
-               effort: str | None = None) -> tuple[str, str, int]:
+               effort: str | None = None,
+               max_budget: float | None = None) -> tuple[str, str, int]:
     """Gibt (result, log, returncode) zurück.
 
     `timeout`/`leerlauf` (Issue #38): Wanduhr-Deckel und Leerlauf-Grenze in
@@ -860,9 +892,17 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
             lauf_out["effort_ignoriert"] = True
     elif effort and lauf_out is not None:
         lauf_out["effort"] = effort
+    # Kostendeckel (Issue #76), dieselbe Fähigkeitsprüfung: eine alte Version
+    # ohne den Schalter läuft ohne Deckel — vermerkt, damit es jemand sieht.
+    max_budget = budget_ok(max_budget)
+    if max_budget and "max_budget" not in claude_kann(claude_bin):
+        max_budget = None
+        if lauf_out is not None:
+            lauf_out["budget_ignoriert"] = True
     cmd = baue_claude_cmd(claude_bin, permission_mode, allowed_tools,
                           append_system_prompt, resume_id, model, fallback_model,
-                          LAUF_EINST.get("freigabe_tool"), effort=effort)
+                          LAUF_EINST.get("freigabe_tool"), effort=effort,
+                          max_budget=max_budget)
     # Während Claude Code auf eine Freigabe wartet, kommt kein Event — der
     # Leerlauf-Wächter darf in der Zeit nicht zuschlagen (Issue #56).
     if LAUF_EINST.get("freigabe_tool") and LAUF_EINST.get("freigabe_timeout"):
@@ -962,6 +1002,7 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
 
     ergebnis: str | None = None
     fehler_event = False
+    budget_stopp = [False]               # Kostendeckel erreicht (Issue #76)
     texte: list[str] = []  # Assistant-Texte (Fallback-Ergebnis)
     roh: list[str] = []    # Nicht-JSON-Zeilen (Binary ohne stream-json)
     werkzeug_namen: dict[str, str] = {}  # tool_use_id → Tool-Name
@@ -1025,6 +1066,13 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
             elif typ == "result":
                 ergebnis = ev.get("result") or ""
                 fehler_event = bool(ev.get("is_error"))
+                # Kostendeckel erreicht (Issue #76; mit Claude Code 2.1.337
+                # nachgemessen): subtype error_max_budget_usd, terminal_reason
+                # budget_exhausted, KEIN result-Feld, Exit-Code 1.
+                if (ev.get("subtype") == "error_max_budget_usd"
+                        or ev.get("terminal_reason") == "budget_exhausted"):
+                    budget_stopp[0] = True
+                    ergebnis = None  # → unten der gesammelte Assistant-Text
                 # Verbrauch (Paket St.3): usage + total_cost_usd stehen im
                 # result-Event — in das übergebene dict statt in den
                 # Rückgabewert, damit die zehn bestehenden Entpackstellen
@@ -1083,6 +1131,18 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
         rc = rc or 124
         if lauf_out is not None:
             lauf_out["timeout"] = grund
+    if budget_stopp[0]:
+        kosten = (verbrauch_out or {}).get("total_cost_usd")
+        grund = (f"Kostendeckel {max_budget:g} $ erreicht" if max_budget else "Kostendeckel erreicht")
+        if isinstance(kosten, (int, float)):
+            grund += f" (nach {kosten:.2f} $)"
+        log = (log + f"\n[watcher] {grund} — Lauf angehalten").strip()
+        if lauf_out is not None:
+            lauf_out["budget_erreicht"] = True
+            if max_budget:
+                lauf_out["budget"] = max_budget
+        if ergebnis is None:
+            ergebnis = ("\n".join(texte) + f"\n\n[{grund} — Lauf angehalten]").strip()
     if ergebnis is None:
         ergebnis = "\n".join(texte) or "\n".join(roh)
     if fehler_event and rc == 0:
@@ -1402,7 +1462,8 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
                        fallback_model: "str | None" = None,
                        model_quelle: str = "",
                        effort: "str | None" = None,
-                       effort_quelle: str = "") -> "tuple[str, str, int]":
+                       effort_quelle: str = "",
+                       max_budget: "float | None" = None) -> "tuple[str, str, int]":
     """run_claude mit Gedächtnis: setzt — wenn erlaubt und sinnvoll — die
     Sitzung dieses Verzeichnisses (bzw. Vorgangs, `thread`) fort, sonst
     beginnt eine neue.
@@ -1443,7 +1504,8 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
                           permission_mode, allowed_tools, rollen_prompt,
                           verbrauch_out=verbrauch, resume_id=resume_id,
                           lauf_out=lauf, timeout=timeout, leerlauf=leerlauf,
-                          model=model, fallback_model=fallback_model, effort=effort)
+                          model=model, fallback_model=fallback_model, effort=effort,
+                          max_budget=max_budget)
 
     if not aktiv:
         result, err, rc = starte(voll, None)
@@ -1469,7 +1531,10 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
                            + frist + instruction)
             start = time.monotonic()
             result, err, rc = starte(kurzfassung, sid)
+            # (Ein Kostendeckel-Stopp ist kein „nicht fortsetzbar" — sonst liefe
+            # der Task gleich noch einmal frisch und kostete doppelt, #76.)
             if (rc != 0 and not lauf.get("arbeit") and not HART.is_set()
+                    and not lauf.get("budget_erreicht")
                     and time.monotonic() - start < SCHNELL_SEKUNDEN):
                 sitzung_vergessen(buch, schluessel, task_id)
                 speichere_sitzungen(agent, buch)
@@ -1490,8 +1555,9 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
         # anstößt (oder den nächsten schickt), soll genau dort weitermachen.
         # Vergessen: jeder andere Fehler und der Not-Aus — da beginnt der
         # nächste Task lieber sauber.
+        # Ebenso der Kostendeckel (Issue #76): angehalten, nicht gescheitert.
         behalten = bool(lauf.get("session_id")) and not HART.is_set() and (
-            rc == 0 or bool(lauf.get("timeout")))
+            rc == 0 or bool(lauf.get("timeout")) or bool(lauf.get("budget_erreicht")))
         if behalten:
             sitzung_merken(buch, schluessel, task_id, lauf["session_id"],
                            int(lauf.get("kontext") or 0), time.time(),
@@ -1513,10 +1579,11 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
         # Issue #44: WARUM neu bzw. fortgesetzt — bisher stand das nur im
         # Watcher-stdout; im Panel merkte niemand, dass das Gedächtnis nie griff.
         lauf_meta["sitzung_grund"] = grund
-        if behalten and lauf.get("timeout"):
+        if behalten and (lauf.get("timeout") or lauf.get("budget_erreicht")):
             lauf_meta["fortsetzbar"] = True
     for feld in ("session_id", "kontext", "timeout", "verweigert", "modell",
-                 "effort", "effort_ignoriert"):
+                 "effort", "effort_ignoriert",
+                 "budget_erreicht", "budget", "budget_ignoriert"):
         if lauf.get(feld):
             lauf_meta[feld] = lauf[feld]
     if effort_quelle and (lauf.get("effort") or lauf.get("effort_ignoriert")):
@@ -1525,7 +1592,7 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
         lauf_meta["thread"] = thread_name(thread)
     if model_quelle:
         lauf_meta["modell_quelle"] = model_quelle
-    if lauf.get("timeout") and lauf.get("session_id"):
+    if (lauf.get("timeout") or lauf.get("budget_erreicht")) and lauf.get("session_id"):
         err = (err + f"\n[watcher] Stand liegt in der Sitzung {lauf['session_id']} — "
                      f"übernehmen mit: claude --resume {lauf['session_id']}"
                + (" (der Task setzt sie beim erneuten Anstoßen von selbst fort)"
@@ -2355,6 +2422,7 @@ def mcp_loop(url: str, agent: str, claude_bin: str, workdir: Path, interval: flo
                     einst.get("effort"), claimed.get("rollen_effort"), claimed.get("effort"),
                     einst.get("effort_erlaubt"), einst.get("effort_nachlauf"),
                     bool(claimed.get("nachtraege") or claimed.get("weckruf")))
+                deckel = wirksamer_deckel(einst.get("max_budget"), claimed.get("max_kosten"))
                 wahl = projekt_aufloesen(workdir, projekt, einst.get("project_fallback"),
                                          bool(claimed.get("nachtraege")))
                 task_dir, wd_fehler = wahl["dir"], wahl["fehler"]
@@ -2416,7 +2484,8 @@ def mcp_loop(url: str, agent: str, claude_bin: str, workdir: Path, interval: flo
                             lauf_meta=lauf_meta,
                             model=modell, fallback_model=einst.get("fallback_model"),
                             model_quelle=modell_quelle,
-                            effort=stufe, effort_quelle=stufe_quelle)
+                            effort=stufe, effort_quelle=stufe_quelle,
+                            max_budget=deckel)
                         status = "done" if rc == 0 else "error"
                     except Exception as exc:  # noqa: BLE001 — alles zurückmelden
                         result, err, status = "", repr(exc), "error"
@@ -2439,7 +2508,7 @@ def mcp_loop(url: str, agent: str, claude_bin: str, workdir: Path, interval: flo
                                  f"einer Rückfrage (geparkt)")
                 elif not liefer_fehler:
                     sicher_print(f"[{now()}] {agent}: {task_id} abgeschlossen ({status})")
-                if fehlerserie(status, dauer):
+                if fehlerserie(status, dauer, bool(lauf_meta.get("budget_erreicht"))):
                     sicher_print(f"[{now()}] {agent}: {FEHLER_SCHWELLE} Tasks in Folge sofort "
                                  f"gescheitert — Umgebungsproblem vermutet, Watcher hält an. "
                                  f"Letzter Fehler: {err[:300]}")
@@ -2582,6 +2651,7 @@ def process_once(inbox: Path, processing: Path, outbox: Path,
                 einst.get("effort"), task.get("rollen_effort"), task.get("effort"),
                 einst.get("effort_erlaubt"), einst.get("effort_nachlauf"),
                 bool(task.get("nachtraege") or task.get("weckruf")))
+            deckel = wirksamer_deckel(einst.get("max_budget"), task.get("max_kosten"))
             # Datei-Transport: keine Rückfrage möglich — Namens-Treffer und
             # `project_fallback: basis` greifen trotzdem (#54).
             wahl = projekt_aufloesen(workdir, task.get("project"),
@@ -2613,7 +2683,8 @@ def process_once(inbox: Path, processing: Path, outbox: Path,
                     lauf_meta=lauf_meta,
                     model=modell, fallback_model=einst.get("fallback_model"),
                     model_quelle=modell_quelle,
-                    effort=stufe, effort_quelle=stufe_quelle)
+                    effort=stufe, effort_quelle=stufe_quelle,
+                    max_budget=deckel)
                 status = "done" if rc == 0 else "error"
                 if status == "error":
                     result = fehler_result(result, err)
@@ -2675,7 +2746,8 @@ def process_once(inbox: Path, processing: Path, outbox: Path,
                          f"fehlgeschlagen ({exc}); Ergebnis liegt in der Outbox.")
         handled += 1
         sicher_print(f"[{now()}] {agent}: {task_id} abgeschlossen ({status})")
-        if fehlerserie(status, time.monotonic() - start):
+        if fehlerserie(status, time.monotonic() - start,
+                       bool(lauf_meta.get("budget_erreicht"))):
             print(f"[{now()}] {agent}: {FEHLER_SCHWELLE} Tasks in Folge sofort "
                   f"gescheitert — Umgebungsproblem vermutet, Watcher hält an. "
                   f"Letzter Fehler: {err[:300]}", flush=True)
@@ -2753,6 +2825,9 @@ def main() -> int:
                     help="Komma-Liste der Stufen, die ein Task per `effort` bestellen darf")
     ap.add_argument("--effort-nachlauf", default=None,
                     help="Stufe für Fortsetzungen nach Rückfrage und Weckrufe")
+    ap.add_argument("--max-budget", type=float, default=None,
+                    help="harter Kostendeckel je Lauf in US-Dollar (claude "
+                         "--max-budget-usd, Issue #76); ein Task kann ihn nur senken")
     ap.add_argument("--project-fallback", choices=["basis"], default=None,
                     help="fehlendes project-Verzeichnis: im Basisverzeichnis laufen "
                          "statt Rückfrage (Issue #54)")
@@ -2789,6 +2864,7 @@ def main() -> int:
              "effort_erlaubt": [e for e in (effort_ok(x) for x in args.effort_erlaubt.split(","))
                                 if e],
              "effort_nachlauf": effort_ok(args.effort_nachlauf),
+             "max_budget": budget_ok(args.max_budget),
              "zustellung": args.zustellung,
              "zustellung_push": args.zustellung_push}
 

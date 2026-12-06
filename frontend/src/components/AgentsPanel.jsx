@@ -69,6 +69,12 @@ function LaufAbzeichen({ lauf }) {
           ⏱ {lauf.fortsetzbar ? t("abgebrochen · fortsetzbar") : t("abgebrochen")}
         </span>
       )}
+      {/* Issue #76: am Kostendeckel angehalten — kein Fehlschlag */}
+      {lauf.budget_erreicht && (
+        <span className={gelb} title={t("Kostendeckel erreicht — der Lauf wurde angehalten")}>
+          💰 {lauf.fortsetzbar ? t("angehalten · fortsetzbar") : t("angehalten")}
+        </span>
+      )}
       {lauf.verweigert?.length > 0 && (
         <span className={gelb} title={t("einzelne Werkzeug-Aufrufe wurden verweigert")}>
           ⚠ {t("mit Einschränkungen")}
@@ -99,6 +105,18 @@ function LaufDetails({ lauf, log }) {
       onClick={(e) => e.stopPropagation()}
     >
       {lauf?.timeout && <div>⏱ {lauf.timeout}</div>}
+      {lauf?.budget_erreicht && (
+        <div>
+          💰 {lauf.budget ? t("Kostendeckel {0} $ erreicht", Number(lauf.budget).toFixed(2)) : t("Kostendeckel erreicht")}
+          {" — "}
+          {t("bei Abo-Anmeldung ist der Betrag eine Schätzung von Claude Code")}
+        </div>
+      )}
+      {lauf?.budget_ignoriert && (
+        <div className="text-amber-600 dark:text-amber-400">
+          💰 {t("Kostendeckel ignoriert — Claude Code auf dieser Maschine kennt --max-budget-usd noch nicht")}
+        </div>
+      )}
       {/* Issue #72: Reasoning-Stufe des Laufs und woher sie kam */}
       {lauf?.effort && (
         <div>

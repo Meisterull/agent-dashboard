@@ -123,6 +123,16 @@ const inboxPMNB = [
     claim_von: "watcher", claimed_at: vorTagen(11.02), zuletzt_aktiv: vorTagen(11) },
 ];
 
+// Am Kostendeckel angehalten (Issue #76): kein Fehlschlag, sondern fortsetzbar
+const antwortBudget = {
+  task_id: "task-teuer",
+  status: "error",
+  result: "Schritt eins ist fertig.",
+  responded_at: new Date(Date.now() - 600000).toISOString(),
+  lauf: { budget_erreicht: true, budget: 5, fortsetzbar: true,
+          session_id: "11111111-2222-3333-4444-555555555555" },
+};
+
 function fetchDoppel(url, opt = {}) {
   const json = (data) =>
     Promise.resolve({ ok: true, status: 200, json: async () => data });
@@ -198,7 +208,7 @@ function fetchDoppel(url, opt = {}) {
     return json({
       agent: "PMNB029",
       inbox: inboxPMNB.map((x) => ({ ...x })),
-      outbox: [antwortMitLauf],
+      outbox: [antwortMitLauf, antwortBudget],
       messages: nachrichten,
     });
   if (url.startsWith("/api/agents/erp/tasks"))

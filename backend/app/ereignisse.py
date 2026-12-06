@@ -52,6 +52,8 @@ ARTEN = frozenset({
     "pflege",
     # Kostendeckel (Issue #55): Tagesgrenze erreicht / teurer Einzellauf
     "kosten",
+    # Harter Kostendeckel je Lauf erreicht (Issue #76): angehalten, fortsetzbar
+    "budget",
     # Freigabe-Anfragen der Automatik (Issue #56): angefragt/erlaubt/abgelehnt/abgelaufen
     "freigabe",
     # Erinnerungs-Postfach (Issue #52): angelegt/zugestellt/gelöscht
@@ -344,6 +346,8 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
             teile.append(f"Effort {lauf['effort']}")
         elif lauf.get("effort_ignoriert"):
             teile.append("Effort ignoriert (Claude Code zu alt)")
+        if lauf.get("budget_ignoriert"):
+            teile.append("Kostendeckel ignoriert (Claude Code zu alt)")
         # Issue #55: auffälliges Verhältnis Kosten zu Dauer (kalter Cache,
         # riesiger Kontext) — gelb statt unauffällig.
         teuer = bool(kosten is not None and kosten >= TEUER_AB_USD and dauer is not None
@@ -392,6 +396,19 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
             schwere="warnung", task_id=task_id, anzahl=len(verweigert),
             werkzeuge=werkzeuge,
             beispiel=str((verweigert[0] or {}).get("eingabe") or "")[:200] or None))
+    if lauf.get("budget_erreicht"):
+        # Issue #76: am Kostendeckel angehalten — eigener Grund, kein Fehlschlag
+        deckel = lauf.get("budget")
+        kosten_jetzt = (verbrauch or {}).get("total_cost_usd") if isinstance(verbrauch, dict) else None
+        geschrieben.append(schreibe(
+            root, agent, "budget",
+            "Kostendeckel" + (f" {deckel:.2f} $" if isinstance(deckel, (int, float)) else "")
+            + " erreicht"
+            + (f" — nach {kosten_jetzt:.2f} $ angehalten" if isinstance(kosten_jetzt, (int, float))
+               else " — Lauf angehalten")
+            + (" · fortsetzbar" if lauf.get("fortsetzbar") else ""),
+            schwere="warnung", task_id=task_id, grenze=deckel, kosten=kosten_jetzt,
+            fortsetzbar=bool(lauf.get("fortsetzbar")) or None))
     if lauf.get("timeout"):
         geschrieben.append(schreibe(
             root, agent, "timeout", f"abgebrochen: {lauf['timeout']}"

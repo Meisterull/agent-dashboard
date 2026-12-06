@@ -33,6 +33,7 @@ const ICON = {
   fehlstart: "⛔",
   pflege: "🗄",
   kosten: "💰",
+  budget: "💰",
   freigabe: "🔐",
   erinnerung: "⏰",
   liegt: "⏳",

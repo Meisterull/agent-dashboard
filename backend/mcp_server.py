@@ -447,6 +447,7 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             timeout: int | None = None,
             model: str | None = None,
             effort: str | None = None,
+            max_kosten: float | None = None,
         ) -> dict:
             """Einen Arbeitsauftrag in die Inbox eines Agenten legen.
 
@@ -490,6 +491,11 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             Stufen, die der Empfänger freigibt (agents.yaml `effort_erlaubt`);
             meist weglassen — die Rolle (list_rollen zeigt ihre Stufe) und der
             Agent bringen ihre Stufe selbst mit.
+
+            `max_kosten` (optional, US-Dollar) hält diesen Auftrag im
+            Automatikmodus an, sobald er so viel gekostet hat — die Sitzung
+            bleibt erhalten, der Auftrag lässt sich fortsetzen. Kann einen
+            Deckel des Empfängers nur senken.
             """
             try:
                 absender = ident(sender, "sender") if identity else (sender or "orchestrator")
@@ -560,6 +566,12 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 if not rollen.MODEL_RE.fullmatch(modell) or modell not in erlaubt:
                     return {"error": f"model {modell!r} ist für {to} nicht freigegeben — "
                                      f"erlaubt: {', '.join(erlaubt) or '(keine Modellwahl je Task)'}"}
+            deckel = None
+            if max_kosten is not None:
+                deckel = kosten.zahl(max_kosten)
+                if isinstance(max_kosten, bool) or not deckel:
+                    return {"error": f"max_kosten muss ein positiver Betrag in US-Dollar "
+                                     f"sein, nicht {max_kosten!r}"}
             stufe = str(effort or "").strip().lower() or None
             if stufe:
                 frei = _effort_erlaubt(to)
@@ -584,6 +596,7 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 timeout=frist,
                 model=modell,
                 effort=stufe,
+                max_kosten=deckel,
                 vorgang=vorgang,
                 parent_task_id=parent_id,
                 **rollen_felder,
@@ -594,7 +607,8 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                     **({"nicht_vor": nicht_vor} if nicht_vor else {}),
                     **({"thread": faden} if faden else {}),
                     **({"model": modell} if modell else {}),
-                    **({"effort": stufe} if stufe else {})}
+                    **({"effort": stufe} if stufe else {}),
+                    **({"max_kosten": deckel} if deckel else {})}
 
     if on("list_rollen"):
         @werkzeug

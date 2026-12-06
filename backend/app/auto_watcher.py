@@ -184,6 +184,10 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
                                             conn.get("max_kosten_tag")),
         "max_kosten_lauf": _erstes_gesetztes(agent.get("max_kosten_lauf"),
                                              conn.get("max_kosten_lauf")),
+        # Issue #76: "warnen" (Default, nach dem Lauf) oder "stoppen" (harter
+        # Deckel über claude --max-budget-usd)
+        "max_kosten_lauf_modus": _erstes_gesetztes(agent.get("max_kosten_lauf_modus"),
+                                                   conn.get("max_kosten_lauf_modus")),
     }
 
 
@@ -235,6 +239,16 @@ def _modell_flags(cfg: dict[str, Any]) -> str:
     if namen:
         teile += f" --modelle-erlaubt {','.join(namen)}"
     return teile
+
+
+def _kosten_flags(cfg: dict[str, Any]) -> str:
+    """--max-budget aus agents.yaml (Issue #76): nur wenn `max_kosten_lauf`
+    eine positive Zahl ist UND `max_kosten_lauf_modus: stoppen` gesetzt wurde.
+    Ohne den Modus bleibt es beim Warnen nach dem Lauf (#55)."""
+    if str(cfg.get("max_kosten_lauf_modus") or "").strip().lower() != "stoppen":
+        return ""
+    betrag = kosten.zahl(cfg.get("max_kosten_lauf"))
+    return f" --max-budget {betrag:g}" if betrag else ""
 
 
 _EFFORT_STUFEN = ("low", "medium", "high", "xhigh", "max")
@@ -656,7 +670,7 @@ class AutoWatcherManager:
                             tools = ",".join(str(t).strip() for t in tools if str(t).strip())
                         cmd += f" --allowed-tools {shlex.quote(str(tools))}"
                     cmd += (_resume_flags(cfg) + _zeit_flags(cfg) + _modell_flags(cfg)
-                            + _effort_flags(cfg))
+                            + _effort_flags(cfg) + _kosten_flags(cfg))
                     # Freigaben über das Dashboard (Issue #56): eingeschaltet
                     # im Panel; der MCP-Servername auf dem Agenten-PC ist
                     # „dashboard" (setup_agent_pc.sh), abweichend per

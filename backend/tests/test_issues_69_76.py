@@ -18,6 +18,10 @@
        Allowlist) > Rolle > Nachlauf > Agent; nur Stufen der festen Liste
        erreichen die Kommandozeile; eine Claude-Code-Version ohne den
        Schalter läuft ohne ihn weiter (`lauf.effort_ignoriert`).
+  #76  Harter Kostendeckel (`claude --max-budget-usd`): ein Task darf den
+       Deckel nur senken; der Abbruch am Deckel ist ein eigener Grund
+       (`lauf.budget_erreicht`, Ereignis `budget`), die Sitzung bleibt
+       fortsetzbar und der Auftraggeber bekommt die Push-Zeile.
 """
 from __future__ import annotations
 
@@ -426,9 +430,18 @@ unbekannt = [a for a in sys.argv[1:] if a in ("--effort", "--max-budget-usd") an
 if unbekannt:
     sys.stderr.write("error: unknown option '" + unbekannt[0] + "'\\n")
     sys.exit(1)
-sys.stdin.read()
+auftrag = sys.stdin.read()
 (hier / "argv.json").write_text(json.dumps(sys.argv[1:]))
 print(json.dumps({"type": "system", "subtype": "init", "session_id": "11111111-2222-3333-4444-555555555555", "model": "claude-test"}))
+if "budget" in auftrag and "--max-budget-usd" in sys.argv:
+    # so endet ein Lauf am Kostendeckel (Claude Code 2.1.337, nachgemessen):
+    # kein result-Feld, subtype error_max_budget_usd, Exit-Code 1
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Schritt eins ist fertig."}]}}))
+    print(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True,
+                      "terminal_reason": "budget_exhausted", "errors": ["Reached maximum budget ($5)"],
+                      "total_cost_usd": 5.07, "usage": {"input_tokens": 0, "output_tokens": 0},
+                      "session_id": "11111111-2222-3333-4444-555555555555"}))
+    sys.exit(1)
 print(json.dumps({"type": "result", "result": "FERTIG", "is_error": False, "usage": {"input_tokens": 5, "output_tokens": 1}, "total_cost_usd": 0.01, "session_id": "11111111-2222-3333-4444-555555555555"}))
 '''
 
@@ -594,6 +607,137 @@ def test_effort_flags_und_auswertung(root: Path) -> None:
     assert any("Effort high" in x for x in texte) and any("Effort ignoriert" in x for x in texte), texte
 
 
+# --- #76 --------------------------------------------------------------------
+
+def test_budget_kommandozeile_und_deckel(root: Path) -> None:
+    """Akzeptanz: `--max-budget-usd 2.5`; 0, Negatives und Text liefern kein
+    Flag; ein Task mit höherem Deckel behält den des Agenten."""
+    assert aw.baue_claude_cmd("claude", max_budget=2.5)[-2:] == ["--max-budget-usd", "2.5"]
+    assert aw.baue_claude_cmd("claude", max_budget="5")[-2:] == ["--max-budget-usd", "5"]
+    for unsinn in (0, -3, "viel", "2.5; rm -rf ~", None, float("inf"), float("nan"), True):
+        assert "--max-budget-usd" not in aw.baue_claude_cmd("claude", max_budget=unsinn), unsinn
+    d = aw.wirksamer_deckel
+    assert d(5, 20) == 5, "Task darf den Deckel nur senken"
+    assert d(5, 2) == 2
+    assert d(5, None) == 5 and d(5, "quatsch") == 5 and d(5, 0) == 5
+    assert d(None, 3) == 3, "ohne Deckel des Agenten gilt der des Tasks"
+    assert d(None, None) is None and d(0, -1) is None
+
+
+def test_budget_abbruch_ist_ein_eigener_grund(root: Path) -> None:
+    """Akzeptanz: endet claude mit error_max_budget_usd, steht
+    lauf.budget_erreicht, und die Sitzung bleibt im Sitzungsbuch."""
+    heim = root / "heim"
+    heim.mkdir()
+    alt_home = os.environ.get("HOME")
+    os.environ["HOME"] = str(heim)      # Sitzungsbuch liegt unter ~/.agent-dashboard
+    try:
+        arbeit = root / "arbeit"
+        arbeit.mkdir()
+        claude = _fake_claude(root)
+        lauf: dict = {}
+        verbrauch: dict = {}
+        resume = {"an": True}
+        result, log, rc = aw.run_claude_sitzung(
+            resume, "worker", "task-teuer", claude, "budget: rechne lange", arbeit, False,
+            verbrauch=verbrauch, lauf_meta=lauf, max_budget=5)
+        argv = _argv(root)
+        assert argv[argv.index("--max-budget-usd") + 1] == "5", argv
+        assert rc == 1, "angehalten ist kein Erfolg"
+        assert lauf.get("budget_erreicht") is True and lauf.get("budget") == 5, lauf
+        assert lauf.get("fortsetzbar") is True and lauf.get("session_id"), lauf
+        assert "Schritt eins ist fertig." in result and "Kostendeckel 5 $ erreicht" in result, result
+        assert "Kostendeckel 5 $ erreicht (nach 5.07 $)" in log and "claude --resume" in log, log
+        assert abs(verbrauch.get("total_cost_usd") - 5.07) < 1e-9, verbrauch
+        buch = aw.lade_sitzungen("worker")
+        assert buch["tasks"].get("task-teuer"), f"Sitzung muss im Buch bleiben: {buch}"
+        # derselbe Task noch einmal angestoßen: setzt GENAU diese Sitzung fort
+        lauf2: dict = {}
+        aw.run_claude_sitzung(resume, "worker", "task-teuer", claude, "weiter", arbeit, False,
+                              lauf_meta=lauf2, max_budget=5)
+        argv = _argv(root)
+        assert argv[argv.index("--resume") + 1] == lauf["session_id"], argv
+        assert lauf2.get("sitzung") == "fortgesetzt" and "budget_erreicht" not in lauf2, lauf2
+        # ein Budget-Stopp zählt nicht als sofortiger Fehlschlag (Fehlerserie)
+        aw._schnelle_fehler = 0
+        for _ in range(aw.FEHLER_SCHWELLE + 2):
+            assert aw.fehlerserie("error", 1.0, budget_stopp=True) is False
+        assert [aw.fehlerserie("error", 1.0) for _ in range(aw.FEHLER_SCHWELLE)][-1] is True
+        aw._schnelle_fehler = 0
+    finally:
+        if alt_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = alt_home
+
+
+def test_alte_claude_version_ohne_budget(root: Path) -> None:
+    claude = _fake_claude(root, kennt=("--effort",))
+    lauf: dict = {}
+    result, _log, rc = aw.run_claude_sitzung(
+        None, "worker", "task-1", claude, "budget egal", root, False,
+        lauf_meta=lauf, max_budget=5)
+    assert (result, rc) == ("FERTIG", 0), "ohne den Schalter läuft der Task einfach durch"
+    assert "--max-budget-usd" not in _argv(root)
+    assert lauf.get("budget_ignoriert") is True and "budget_erreicht" not in lauf, lauf
+
+
+def test_budget_ereignis_und_meldung(root: Path) -> None:
+    """Server-Seite: Ereignis `budget` (Warnung) und die Push-Zeile an den
+    Auftraggeber — „nach 5,07 $ angehalten, mit claude --resume … fortsetzbar"."""
+    lauf = {"budget_erreicht": True, "budget": 5.0, "fortsetzbar": True,
+            "session_id": "11111111-2222-3333-4444-555555555555", "sitzung": "neu"}
+    for sender in ("orchestrator", "chef"):
+        mb = _task(root, f"task-{sender}", sender=sender)
+        mb.claim_task(f"task-{sender}", von=CLAIM_WATCHER)
+        mb.write_response(f"task-{sender}", "Schritt eins.", "error",
+                          verbrauch={"total_cost_usd": 5.07}, lauf=lauf)
+    arten = [e for e in ereignisse.lies(root, "worker", 50)["eintraege"] if e["art"] == "budget"]
+    assert len(arten) == 2, arten
+    e = arten[0]
+    assert e["schwere"] == "warnung" and "Kostendeckel 5.00 $ erreicht" in e["text"], e
+    assert "nach 5.07 $ angehalten" in e["text"] and "fortsetzbar" in e["text"], e
+    # Auftraggeber = Mensch: die Response trägt den Hinweis (Push-Zeile)
+    antwort = [x for x in _inbox(root, "orchestrator") if x.get("kind") == "response"]
+    assert len(antwort) == 1, antwort
+    hinweis = antwort[0]["hinweis"]
+    assert "nach 5.07 $ angehalten" in hinweis and "Kostendeckel 5.00 $" in hinweis, hinweis
+    assert "claude --resume 11111111-2222-3333-4444-555555555555" in hinweis, hinweis
+    # Auftraggeber = Agent: zusätzlich eine Nachricht an den Menschen
+    an_chef = [x for x in _inbox(root, "chef") if x.get("kind") == "response"]
+    assert an_chef and "angehalten" in an_chef[0]["hinweis"], an_chef
+    post = [x for x in _inbox(root, "orchestrator") if x.get("kind") == "message"]
+    assert len(post) == 1 and "task-chef" in post[0]["text"] and post[0]["weckt"] is False, post
+    # ignorierter Deckel steht im Lauf-Eintrag
+    ereignisse.lauf_ereignisse(root, "worker", "task-x", "done", None, 60.0,
+                               {"total_cost_usd": 0.5}, {"budget_ignoriert": True})
+    assert any("Kostendeckel ignoriert" in x["text"]
+               for x in ereignisse.lies(root, "worker", 50)["eintraege"] if x["art"] == "lauf")
+
+
+def test_budget_flags_und_send_task(ws: Path) -> None:
+    from app import auto_watcher
+    f = auto_watcher._kosten_flags
+    assert f({"max_kosten_lauf": 5}) == "", "ohne Modus bleibt es beim Warnen (#55)"
+    assert f({"max_kosten_lauf": 5, "max_kosten_lauf_modus": "warnen"}) == ""
+    assert f({"max_kosten_lauf": 5, "max_kosten_lauf_modus": "stoppen"}) == " --max-budget 5"
+    assert f({"max_kosten_lauf": "2.50", "max_kosten_lauf_modus": "Stoppen"}) == " --max-budget 2.5"
+    for unsinn in (0, -1, "viel", "5; rm -rf ~", None):
+        assert f({"max_kosten_lauf": unsinn, "max_kosten_lauf_modus": "stoppen"}) == "", unsinn
+    from tests.test_mcp_tools import _mcp_server_laden, _tools
+    ms = _mcp_server_laden(ws)
+    root = ws / "mailboxes"
+    for n in ("worker", "chef"):
+        (root / n).mkdir(parents=True, exist_ok=True)
+    t = _tools(ms)
+    ok = t["send_task"](to="worker", instruction="rechne", sender="chef", max_kosten=2.5)
+    assert ok.get("max_kosten") == 2.5, ok
+    assert _lies(root / "worker" / "inbox" / f"{ok['id']}.json")["max_kosten"] == 2.5
+    for unsinn in (0, -4, "viel"):
+        assert "max_kosten" in t["send_task"](to="worker", instruction="x", sender="chef",
+                                              max_kosten=unsinn).get("error", ""), unsinn
+
+
 TESTS = [test_watcher_anspruch_trotz_frischer_mailbox_marke,
          test_watcher_herzschlag_schuetzt_weiter,
          test_automatik_aus_kurze_frist_ohne_zaehler,
@@ -617,7 +761,12 @@ TESTS = [test_watcher_anspruch_trotz_frischer_mailbox_marke,
          test_alte_claude_version_ohne_effort,
          test_rollen_effort_und_vorlagen,
          test_send_task_effort,
-         test_effort_flags_und_auswertung]
+         test_effort_flags_und_auswertung,
+         test_budget_kommandozeile_und_deckel,
+         test_budget_abbruch_ist_ein_eigener_grund,
+         test_alte_claude_version_ohne_budget,
+         test_budget_ereignis_und_meldung,
+         test_budget_flags_und_send_task]
 
 
 def main() -> None:

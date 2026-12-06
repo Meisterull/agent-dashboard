@@ -211,6 +211,18 @@ const text = (page) => page.$eval("body", (b) => b.innerText);
   const danach = await karte("task-haengt");
   pruefe("↩ reiht zurück, der Task wartet wieder", /pending/.test(danach?.text || "") && !/Watcher ·/.test(danach?.text || ""), danach?.text);
 
+  // Issue #76: am Kostendeckel angehalten — eigenes Abzeichen, nicht „Fehler"
+  console.log("Kostendeckel:");
+  pruefe("Abzeichen „angehalten · fortsetzbar“", (await text(page)).includes("angehalten · fortsetzbar"));
+  await page.evaluate(() => {
+    const el = [...document.querySelectorAll("span")].filter((s) => s.innerText === "task-teuer").pop();
+    el.closest("div.cursor-pointer").click();
+  });
+  await page.waitForFunction(() => document.body.innerText.includes("Kostendeckel 5.00 $ erreicht"), { timeout: 5000 });
+  pruefe("aufgeklappt: Deckel, Schätz-Hinweis und Sitzung zum Übernehmen",
+    /Schätzung von Claude Code/.test(await text(page))
+      && (await text(page)).includes("claude --resume 11111111-2222-3333-4444-555555555555"));
+
   // Issue #72: Reasoning-Stufe am Lauf, Rollen-Vorlagen und der Stufen-Schalter
   console.log("Reasoning-Stufe:");
   pruefe("Lauf nennt Stufe und Herkunft", (await text(page)).includes("Reasoning high (aus: rolle)"));

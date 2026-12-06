@@ -220,6 +220,9 @@ class Task:
     # Wanduhr-Deckel dieses Laufs in Sekunden (Issue #38). Kann den Wert des
     # Agenten (agents.yaml `automatik_timeout`) nur SENKEN.
     timeout: Optional[int] = None
+    # Harter Kostendeckel dieses Laufs in US-Dollar (Issue #76). Kann den
+    # Deckel des Agenten nur SENKEN — wie der Timeout.
+    max_kosten: Optional[float] = None
     # Automatik-Weckruf (Issue #36, app/weckruf.py): dieser Task wurde vom
     # Server aus ungelesenen Nachrichten gebündelt; `weck_ids` = ihre IDs.
     weckruf: bool = False
@@ -250,6 +253,22 @@ def _timeout_hinweis(agent: str, task_id: str, lauf: dict[str, Any] | None) -> s
     lauf = lauf or {}
     text = (f"{agent}: Task {task_id} abgebrochen — {lauf.get('timeout')}. "
             f"Bereits geleistete Arbeit liegt womöglich uncommittet auf dem Rechner.")
+    if lauf.get("session_id"):
+        text += (f" Stand übernehmen: claude --resume {lauf['session_id']}"
+                 + (" — oder den Task erneut anstoßen, er setzt die Sitzung fort."
+                    if lauf.get("fortsetzbar") else "."))
+    return text
+
+
+def _budget_hinweis(agent: str, task_id: str, lauf: dict[str, Any] | None,
+                    verbrauch: dict[str, Any] | None = None) -> str:
+    """Push-Zeile zum Kostendeckel (Issue #76): angehalten, nicht gescheitert."""
+    lauf = lauf or {}
+    kosten = (verbrauch or {}).get("total_cost_usd")
+    nach = f"nach {kosten:.2f} $ " if isinstance(kosten, (int, float)) else ""
+    deckel = lauf.get("budget")
+    text = (f"{agent}: Task {task_id} {nach}angehalten — Kostendeckel"
+            + (f" {deckel:.2f} $" if isinstance(deckel, (int, float)) else "") + " erreicht.")
     if lauf.get("session_id"):
         text += (f" Stand übernehmen: claude --resume {lauf['session_id']}"
                  + (" — oder den Task erneut anstoßen, er setzt die Sitzung fort."
@@ -996,6 +1015,9 @@ class Mailbox:
                 # Issue #38: der Timeout-Grund gehört in die Meldung an den
                 # Auftraggeber (und in die Push-Zeile), nicht nur ins log.
                 envelope["hinweis"] = _timeout_hinweis(self.agent, task_id, lauf)
+            elif (lauf or {}).get("budget_erreicht"):
+                # Issue #76: am Kostendeckel angehalten — mit dem Weg zurück
+                envelope["hinweis"] = _budget_hinweis(self.agent, task_id, lauf, verbrauch)
             elif task_env.get("nach_aufgabe"):
                 # Issue #46: der Auftraggeber hat für diesen Task schon eine
                 # Abbruchmeldung der Pflege — dies ist das echte Ergebnis.
@@ -1010,11 +1032,15 @@ class Mailbox:
         # Auftrag von einem anderen AGENTEN, erführe der Mensch sonst nichts —
         # und die Arbeit liegt womöglich uncommittet auf der Box. (Kam er vom
         # Orchestrator, meldet sich schon die Response samt `hinweis`.)
-        if task_env is not None and (lauf or {}).get("timeout") and to != ORCHESTRATOR:
+        # Dasselbe gilt für den Kostendeckel (Issue #76).
+        gestoppt = (lauf or {}).get("timeout") or (lauf or {}).get("budget_erreicht")
+        if task_env is not None and gestoppt and to != ORCHESTRATOR:
             try:
                 Mailbox(self.root, ORCHESTRATOR).post({
                     "kind": "message", "sender": self.agent, "weckt": False,
-                    "text": _timeout_hinweis(self.agent, task_id, lauf),
+                    "text": (_timeout_hinweis(self.agent, task_id, lauf)
+                             if (lauf or {}).get("timeout")
+                             else _budget_hinweis(self.agent, task_id, lauf, verbrauch)),
                 })
             except (ValueError, OSError):
                 pass

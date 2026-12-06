@@ -71,6 +71,16 @@ export default {
 
   // AgentsPanel.jsx — Dialoge (bestaetigen/melden)
   "Task schließen": "Close task",
+  // Issue #76 — harter Kostendeckel je Lauf
+  "Kostendeckel erreicht — der Lauf wurde angehalten": "Cost cap reached — the run was stopped",
+  "angehalten · fortsetzbar": "stopped · resumable",
+  "angehalten": "stopped",
+  "Kostendeckel {0} $ erreicht": "Cost cap of $ {0} reached",
+  "Kostendeckel erreicht": "Cost cap reached",
+  "bei Abo-Anmeldung ist der Betrag eine Schätzung von Claude Code":
+    "with a subscription login the amount is an estimate by Claude Code",
+  "Kostendeckel ignoriert — Claude Code auf dieser Maschine kennt --max-budget-usd noch nicht":
+    "Cost cap ignored — Claude Code on this machine does not know --max-budget-usd yet",
   // Issue #72 — Reasoning-Stufe (Effort) je Rolle und Lauf
   "Aus Vorlage anlegen:": "Create from a template:",
   "Reasoning": "Reasoning",
