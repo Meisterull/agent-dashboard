@@ -44,12 +44,20 @@ const ueberlappungen = (k) => {
 /* Die Tab-Beschriftungen eines Terminal-Fensters (aktive und inaktive Tabs
    tragen die Titelzeile user@host, die Verbindungsknöpfe ohne Tab auch —
    Tabs erkennt man am × daneben). */
+// Tab-Namen eines Fensters — ohne die Kennung „was läuft" (#75), die als
+// eigenes Element im Tab-Knopf steht.
 const tabs = (page, id) =>
-  page.$eval(`section[data-panel-id="${id}"]`, (s) =>
-    [...s.querySelectorAll("button")].filter((b) => b.textContent.trim() === "×")
+  page.$eval(`section[data-panel-id="${id}"]`, (s) => {
+    const name = (b) => {
+      const k = b.cloneNode(true);
+      k.querySelectorAll("[data-tab-kennung]").forEach((x) => x.remove());
+      return k.textContent.trim();
+    };
+    return [...s.querySelectorAll("button")].filter((b) => b.textContent.trim() === "×")
       .map((b) => b.previousElementSibling.textContent.trim() === "⇄"
-        ? b.previousElementSibling.previousElementSibling.textContent.trim()
-        : b.previousElementSibling.textContent.trim()));
+        ? name(b.previousElementSibling.previousElementSibling)
+        : name(b.previousElementSibling));
+  });
 const klick = (page, id, text) =>
   page.$eval(`section[data-panel-id="${id}"]`, (s, text) => {
     const b = [...s.querySelectorAll("button")].find((x) => x.textContent.trim() === text);
@@ -174,6 +182,11 @@ const klick = (page, id, text) =>
   await warte(250);
   pruefe("Projekt-Tab „werkstatt · zeitalter“ im ersten Fenster",
     (await tabs(page, "terminal")).includes("werkstatt · zeitalter"), await tabs(page, "terminal"));
+  // „Was läuft" (Issue #75): die gemeldete Sitzung des Projekts steht als
+  // Kennung am Tab. (Das Öffnen eines Projekt-Tabs ließ die ganze Oberfläche
+  // abstürzen, solange das Panel die Sitzungen nicht aus dem Vorrat bekam.)
+  pruefe("Projekt-Tab trägt die Kennung der gemeldeten Sitzung (opus·high)",
+    (await page.$$eval('section[data-panel-id="terminal"] [data-tab-kennung]', (ks) => ks.map((k) => k.textContent.trim()).join(","))) === "opus·high");
   await page.click('section[data-panel-id="terminal:2"] [data-test="projekte-werkstatt"]');
   await warte(150);
   await klick(page, "terminal:2", "zeitalter");

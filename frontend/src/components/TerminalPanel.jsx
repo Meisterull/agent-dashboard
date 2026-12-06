@@ -313,7 +313,7 @@ export function TerminalVorrat({ fenster, children }) {
   return (
     <Kontext.Provider
       value={{
-        fenster, connections, projekte, open, running, active,
+        fenster, connections, projekte, open, running, active, sitzungen,
         aktiviere, activate, openExtra, openProjekt, close, verschieben, endSession, ended,
       }}
     >
@@ -380,6 +380,8 @@ export default function TerminalPanel({ n = 1 }) {
     fenster, connections, projekte, running, aktiviere, activate, openExtra, openProjekt,
     close, verschieben, endSession, ended, ...vorrat
   } = useContext(Kontext);
+  // „Was läuft" (Issue #75) lädt der Vorrat für alle Fenster gemeinsam
+  const sitzungen = vorrat.sitzungen || {};
   const open = vorrat.open.filter((tab) => tab.fenster === n);
   const active = vorrat.active[n] ?? null;
   const setActive = (key) => aktiviere(n, key);

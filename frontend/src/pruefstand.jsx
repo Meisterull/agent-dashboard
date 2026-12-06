@@ -716,6 +716,11 @@ if (welches === "terminal") {
         { name: "zeitalter", pfad: "/home/u/zeitalter", befehl: "claude --continue" },
         { name: "bot", pfad: "/home/u/bot", befehl: "claude" },
       ] } });
+    // „Was läuft" (Issue #75): im Projekt zeitalter hat sich eine Sitzung gemeldet.
+    if (String(url).startsWith("/api/sitzungen"))
+      return json({ agents: { werkstatt: { sitzungen: [
+        { projekt: "/home/u/zeitalter", modell: "claude-opus-5-5", effort: "high" },
+      ] } } });
     return json({});
   };
   function Stand() {
