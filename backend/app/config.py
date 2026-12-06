@@ -273,18 +273,35 @@ def load_connections() -> list[dict[str, Any]]:
                 "user": conn.get("user"),
                 "mode": agent.get("mode"),
                 "source": agent.get("source", "yaml"),
+                # ssh | token — der Verbindungen-Dialog zeigt Token-Maschinen
+                # ohne Host/Benutzer (Issue #79)
+                "typ": conn.get("type"),
             }
         )
     return out
 
 
 def add_ui_connection(
-    name: str, host: str, port: int, user: str, key_file: str, description: str = ""
+    name: str, host: str, port: int, user: str, key_file: str, description: str = "",
+    hostkey_bestaetigen: bool = False,
 ) -> None:
-    """Verbindung in agents_ui.yaml eintragen (maschinenverwaltete Datei)."""
+    """Verbindung in agents_ui.yaml eintragen (maschinenverwaltete Datei).
+
+    `hostkey_bestaetigen` (Issue #79): der Host-Key wird nicht beim ersten
+    Kontakt still gemerkt, sondern erst nach der Bestätigung im Assistenten."""
     import yaml
 
     agents = _yaml_agents(AGENTS_UI_YAML)
+    verbindung = {
+        "type": "ssh",
+        "host": host,
+        "port": port,
+        "user": user,
+        "auth": "key",
+        "key_file": key_file,
+    }
+    if hostkey_bestaetigen:
+        verbindung["hostkey"] = "bestaetigen"
     agents.append(
         {
             "name": name,
@@ -293,14 +310,7 @@ def add_ui_connection(
             # als informative Felder im YAML (Vorwärtskompatibilität).
             "role": "worker",
             "mode": "mailbox",
-            "connection": {
-                "type": "ssh",
-                "host": host,
-                "port": port,
-                "user": user,
-                "auth": "key",
-                "key_file": key_file,
-            },
+            "connection": verbindung,
         }
     )
     DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -310,6 +320,48 @@ def add_ui_connection(
         "# handgepflegte Einträge gehören in agents.yaml.\n"
         + yaml.safe_dump({"agents": agents}, allow_unicode=True, sort_keys=False),
     )
+
+
+def add_ui_token_connection(name: str, token_file: str, description: str = "") -> None:
+    """Token-Maschine in agents_ui.yaml eintragen (Issue #79): ein Gerät, das
+    sich selbst über HTTPS meldet (Windows-Notebook, Rechner hinter NAT)."""
+    import yaml
+
+    agents = _yaml_agents(AGENTS_UI_YAML)
+    agents.append({
+        "name": name,
+        "description": description or "meldet sich selbst über HTTPS (über das Dashboard angelegt)",
+        "role": "worker", "mode": "mailbox",
+        "connection": {"type": "token", "token_file": token_file},
+    })
+    DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(
+        AGENTS_UI_YAML,
+        "# Vom Dashboard verwaltete Verbindungen — NICHT von Hand editieren,\n"
+        "# handgepflegte Einträge gehören in agents.yaml.\n"
+        + yaml.safe_dump({"agents": agents}, allow_unicode=True, sort_keys=False),
+    )
+
+
+def setze_ui_mcp_port(name: str, port: int) -> bool:
+    """`mcp_port` einer UI-verwalteten SSH-Verbindung ändern (Issue #79: der
+    Standardport 9000 ist auf der Maschine belegt). False = keine solche
+    Verbindung in agents_ui.yaml (handgepflegte bleiben tabu)."""
+    import yaml
+
+    agents = _yaml_agents(AGENTS_UI_YAML)
+    ziel = next((a for a in agents if a.get("name") == name
+                 and (a.get("connection") or {}).get("type") == "ssh"), None)
+    if ziel is None:
+        return False
+    ziel["connection"]["mcp_port"] = int(port)
+    _atomic_write_text(
+        AGENTS_UI_YAML,
+        "# Vom Dashboard verwaltete Verbindungen — NICHT von Hand editieren,\n"
+        "# handgepflegte Einträge gehören in agents.yaml.\n"
+        + yaml.safe_dump({"agents": agents}, allow_unicode=True, sort_keys=False),
+    )
+    return True
 
 
 def remove_ui_connection(name: str) -> dict[str, Any] | None:

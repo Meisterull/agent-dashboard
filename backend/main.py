@@ -127,6 +127,7 @@ from app import agent_einstellungen
 from app import profil
 from app import gesundheit
 from app import telemetrie
+from app import einrichtung
 from app import upload
 from app.austausch import AustauschError
 from app.integrations import list_integrations
@@ -1929,6 +1930,8 @@ class ConnectionIn(BaseModel):
     port: int = 22
     user: str
     private_key: str | None = None  # leer = Server erzeugt neues ed25519-Paar
+    # Issue #79: der Assistent verlangt die bewusste Bestätigung des Host-Keys
+    hostkey_bestaetigen: bool = False
 
 
 def _setup_command(public_key: str) -> str:
@@ -1965,12 +1968,129 @@ async def connection_create(body: ConnectionIn) -> dict:
     public_key = key.export_public_key().decode().strip()
     (KEYS_DIR / f"{body.name}_key.pub").write_text(public_key + "\n", encoding="utf-8")
 
-    add_ui_connection(body.name, body.host, body.port, body.user, str(key_path))
+    add_ui_connection(body.name, body.host, body.port, body.user, str(key_path),
+                      hostkey_bestaetigen=body.hostkey_bestaetigen)
     return {
         "name": body.name,
         "public_key": public_key,
         "setup_command": _setup_command(public_key),
     }
+
+
+# --- Einrichtungs-Assistent (Issue #79) --------------------------------------
+# Jeder Schritt ist eine eigene Route: einzeln wiederholbar („prüfen /
+# reparieren"), idempotent, und der Assistent im Verbindungen-Dialog zeigt nach
+# jedem Aufruf, was stimmt und was fehlt.
+
+def _einrichtung_name(name: str) -> None:
+    if not _CONN_NAME_RE.match(name):
+        raise HTTPException(400, "Name: nur Buchstaben/Zahlen/_/-, max. 32 Zeichen")
+
+
+def _laufende_watcher() -> set[str]:
+    try:
+        return set(auto_watcher.manager.laufende())   # IST-Zustand, im Loop gelesen
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _basis_url(request: Request) -> str:
+    return (f"{request.headers.get('x-forwarded-proto') or request.url.scheme}://"
+            f"{request.headers.get('host') or request.url.netloc}")
+
+
+async def _einrichtung(aufruf, *args):
+    """Schritt ausführen; Klartext-Fehler des Assistenten als 400."""
+    try:
+        if asyncio.iscoroutinefunction(aufruf):
+            return await aufruf(*args)
+        return await asyncio.to_thread(aufruf, *args)
+    except einrichtung.EinrichtungFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class TokenMaschineIn(BaseModel):
+    name: str
+    description: str = ""
+
+
+@app.post("/api/einrichtung/token")
+async def einrichtung_token(body: TokenMaschineIn, request: Request) -> dict:
+    """Maschine anlegen, die sich selbst über HTTPS meldet (Windows, hinter
+    NAT). Der Token steht NUR in dieser Antwort."""
+    _einrichtung_name(body.name)
+    return await _einrichtung(einrichtung.token_maschine, body.name, _basis_url(request),
+                              body.description[:200])
+
+
+@app.get("/api/einrichtung/{name}")
+async def einrichtung_ueberblick(name: str, request: Request) -> dict:
+    _einrichtung_name(name)
+    daten = await _einrichtung(einrichtung.ueberblick, MAILBOXES, name, _laufende_watcher())
+    if daten["verbindung"]["typ"] == "token":
+        daten["anleitung"] = einrichtung.token_anleitung(name, _basis_url(request))
+    return daten
+
+
+@app.get("/api/einrichtung/{name}/hostkey")
+async def einrichtung_hostkey(name: str) -> dict:
+    _einrichtung_name(name)
+    return await _einrichtung(einrichtung.hostkey, name)
+
+
+class HostkeyIn(BaseModel):
+    fingerabdruck: str
+    ersetzen: bool = False
+
+
+@app.post("/api/einrichtung/{name}/hostkey")
+async def einrichtung_hostkey_bestaetigen(name: str, body: HostkeyIn) -> dict:
+    _einrichtung_name(name)
+    ergebnis = await _einrichtung(einrichtung.hostkey_bestaetigen, name,
+                                  body.fingerabdruck, body.ersetzen)
+    # eine wartende, an der Bestätigung gescheiterte Verbindung nicht weiterreichen
+    remote_files.verwerfe(name)
+    return ergebnis
+
+
+@app.post("/api/einrichtung/{name}/pruefungen")
+async def einrichtung_pruefungen(name: str) -> dict:
+    _einrichtung_name(name)
+    return await _einrichtung(einrichtung.pruefungen, name)
+
+
+@app.post("/api/einrichtung/{name}/mcp")
+async def einrichtung_mcp(name: str) -> dict:
+    _einrichtung_name(name)
+    return await _einrichtung(einrichtung.mcp, name)
+
+
+class McpPortIn(BaseModel):
+    port: int
+
+
+@app.put("/api/einrichtung/{name}/mcp-port")
+async def einrichtung_mcp_port(name: str, body: McpPortIn) -> dict:
+    _einrichtung_name(name)
+    return await _einrichtung(einrichtung.setze_mcp_port, name, body.port)
+
+
+@app.post("/api/einrichtung/{name}/inbox-wache")
+async def einrichtung_inbox_wache(name: str) -> dict:
+    _einrichtung_name(name)
+    return await _einrichtung(einrichtung.inbox_wache, name)
+
+
+@app.post("/api/einrichtung/{name}/probe")
+async def einrichtung_probe(name: str) -> dict:
+    _einrichtung_name(name)
+    return await _einrichtung(einrichtung.probe_starten, MAILBOXES, name)
+
+
+@app.get("/api/einrichtung/{name}/probe")
+async def einrichtung_probe_stand(name: str) -> dict:
+    _einrichtung_name(name)
+    return await _einrichtung(einrichtung.probe_stand, MAILBOXES, name, _laufende_watcher())
 
 
 @app.get("/api/connections/{name}/pubkey")
@@ -2001,7 +2121,7 @@ async def connection_delete(name: str) -> dict:
         raise HTTPException(
             404, "nicht gefunden oder in agents.yaml gepflegt (dort von Hand entfernen)"
         )
-    for suffix in ("_key", "_key.pub"):
+    for suffix in ("_key", "_key.pub", "_token"):
         p = KEYS_DIR / f"{name}{suffix}"
         if p.exists():
             p.unlink()

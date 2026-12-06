@@ -48,6 +48,16 @@ if [[ -d "$SKILLS_SRC" ]]; then
   done
 fi
 
+# Inbox-Wache (Issue #79): das Skript, mit dem eine interaktive Sitzung auf
+# ihr Postfach achtet (Skill `inbox-wache`, oben mitinstalliert). Liegt es
+# neben diesem Script, kommt es an seinen festen Platz.
+WACHE_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/inbox_wache.py"
+if [[ -f "$WACHE_SRC" ]]; then
+  mkdir -p "$HOME/.agent-dashboard"
+  cp "$WACHE_SRC" "$HOME/.agent-dashboard/inbox_wache.py"
+  echo "Inbox-Wache installiert: ~/.agent-dashboard/inbox_wache.py"
+fi
+
 # Subagenten-Bibliothek des Dashboards (Issue #78): wenige, nur lesende
 # Subagenten mit festem Modell. Liegt der agents/-Ordner des Repos neben
 # diesem Script, landen sie in ~/.claude/agents/ — eigene Subagenten dort

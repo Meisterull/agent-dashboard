@@ -22,6 +22,11 @@ class HostKeyChanged(Exception):
     """Gepinnter Host-Key stimmt nicht mehr — bewusst NICHT automatisch heilen."""
 
 
+class HostKeyUnbestaetigt(Exception):
+    """Verbindung verlangt die bewusste Bestätigung des Host-Keys (Issue #79:
+    `hostkey: bestaetigen` an der Verbindung) und er ist noch nicht gemerkt."""
+
+
 def _host_pattern(host: str, port: int) -> str:
     return host if port == 22 else f"[{host}]:{port}"
 
@@ -71,6 +76,14 @@ async def connect_ssh(conn_cfg: dict[str, Any], **extra):
             raise HostKeyChanged(
                 f"Host-Key von {pattern} hat sich geändert! Wenn der Rechner wirklich "
                 f"neu aufgesetzt wurde: Eintrag in {KNOWN_HOSTS} löschen. ({exc})"
+            ) from exc
+        if conn_cfg.get("hostkey") == "bestaetigen":
+            # Über den Assistenten angelegt (Issue #79): der Mensch soll den
+            # Fingerabdruck SEHEN und bestätigen — kein stilles Merken durch
+            # den ersten, der zufällig verbindet (Tunnel, Terminal).
+            raise HostKeyUnbestaetigt(
+                f"Der Host-Key von {pattern} ist noch nicht bestätigt — im Dialog "
+                f"„Verbindungen“ die Einrichtung öffnen und den Fingerabdruck bestätigen."
             ) from exc
         # erster Kontakt: Key holen, pinnen, erneut verbinden
         key = await asyncio.wait_for(

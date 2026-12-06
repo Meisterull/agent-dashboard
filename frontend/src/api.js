@@ -168,6 +168,20 @@ export const weckeAutomatik = (name) =>
   jsend(`/api/automatik/${encodeURIComponent(name)}/wecken`, "POST");
 export const setNotaus = (an) => jsend("/api/automatik/notaus", "POST", { an });
 
+// Einrichtungs-Assistent (Issue #79): jeder Schritt einzeln, idempotent
+const einrichtungUrl = (name, rest = "") => `/api/einrichtung/${encodeURIComponent(name)}${rest}`;
+export const getEinrichtung = (name) => jget(einrichtungUrl(name));
+export const legeTokenMaschineAn = (name) => jsend("/api/einrichtung/token", "POST", { name });
+export const getHostkey = (name) => jget(einrichtungUrl(name, "/hostkey"));
+export const bestaetigeHostkey = (name, fingerabdruck, ersetzen = false) =>
+  jsend(einrichtungUrl(name, "/hostkey"), "POST", { fingerabdruck, ersetzen });
+export const pruefeMaschine = (name) => jsend(einrichtungUrl(name, "/pruefungen"), "POST");
+export const richteMcpEin = (name) => jsend(einrichtungUrl(name, "/mcp"), "POST");
+export const setzeMcpPort = (name, port) => jsend(einrichtungUrl(name, "/mcp-port"), "PUT", { port });
+export const installiereInboxWache = (name) => jsend(einrichtungUrl(name, "/inbox-wache"), "POST");
+export const starteProbe = (name) => jsend(einrichtungUrl(name, "/probe"), "POST");
+export const getProbe = (name) => jget(einrichtungUrl(name, "/probe"));
+
 export const getConnections = () => jget("/api/connections");
 export const createConnection = (data) => jsend("/api/connections", "POST", data);
 export const deleteConnection = (name) =>

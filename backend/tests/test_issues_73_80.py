@@ -22,6 +22,11 @@
        auf dem gebundenen Kanal des Agenten, Zuwächse je Tag und Modell
        verbucht, Doppel-Meldungen erkannt, nichts Persönliches gespeichert;
        Tagesgrenze wird im Handbetrieb nur gemeldet.
+  #79  Einrichtungs-Assistent: Host-Key bewusst bestätigen (kein stilles
+       Merken für neu angelegte Verbindungen), Klartext-Hinweise mit Befehl,
+       Skills und Inbox-Wache nur schreiben, wenn sie fehlen oder abweichen,
+       Probe-Nachricht, Token-Maschinen; die Inbox-Wache selbst meldet nur
+       NEUE Post und überbrückt Verbindungsfehler.
 """
 from __future__ import annotations
 
@@ -879,6 +884,326 @@ def test_verbrauchsmeldung_einrichten(ws: Path) -> None:
     assert token[("env", "OTEL_EXPORTER_OTLP_METRICS_HEADERS")] == "Authorization=Bearer X"
 
 
+# --- #79 --------------------------------------------------------------------
+
+class _FakeKey:
+    def __init__(self, kennung: str):
+        self.kennung = kennung
+
+    def get_fingerprint(self):
+        return f"SHA256:{self.kennung}"
+
+    def get_algorithm(self):
+        return "ssh-ed25519"
+
+    def export_public_key(self):
+        return f"ssh-ed25519 AAAA{self.kennung}\n".encode()
+
+
+class _FakeAsyncssh:
+    """Gerade so viel asyncssh, wie Host-Key-Prüfung und connect_ssh brauchen
+    (auf dem Host fehlt das Paket; echt läuft es in der Container-Probe)."""
+
+    class HostKeyNotVerifiable(Exception):
+        pass
+
+    def __init__(self):
+        self.server_key = _FakeKey("eins")
+        self.verbunden = 0
+
+    async def get_server_host_key(self, host, port):
+        return self.server_key
+
+    def import_public_key(self, text):
+        return _FakeKey(text.split()[1][4:])
+
+    async def connect(self, **kw):
+        gemerkt = Path(kw["known_hosts"]).read_text(encoding="utf-8").splitlines()
+        if f"{kw['host']} ssh-ed25519 AAAA{self.server_key.kennung}" not in gemerkt:
+            raise self.HostKeyNotVerifiable("Host key is not trusted")
+        self.verbunden += 1
+        return "verbindung"
+
+
+def _ui_maschine(config, ws: Path, name: str = "neu", bestaetigen: bool = True) -> None:
+    config.KEYS_DIR.mkdir(parents=True, exist_ok=True)
+    key = config.KEYS_DIR / f"{name}_key"
+    key.write_text("x")
+    (config.KEYS_DIR / f"{name}_key.pub").write_text("ssh-ed25519 AAAAschluessel dashboard\n")
+    config.add_ui_connection(name, "192.0.2.77", 22, "dev", str(key), hostkey_bestaetigen=bestaetigen)
+
+
+def test_hostkey_wird_bewusst_bestaetigt(ws: Path) -> None:
+    """Akzeptanz Schritt 2: der Fingerabdruck wird gezeigt und erst nach der
+    Bestätigung gemerkt — vorher verbindet niemand still (Tunnel, Terminal)."""
+    _ms, config, _ae = _frisch(ws)
+    from app import einrichtung as er
+    from app import ssh_connect
+    fake = _FakeAsyncssh()
+    sys.modules["asyncssh"] = fake
+    try:
+        _ui_maschine(config, ws)
+        conn = _agent(config, "neu")["connection"]
+        assert conn["hostkey"] == "bestaetigen"
+        # vor der Bestätigung: kein stilles Merken, Klartext statt Verbindung
+        try:
+            asyncio.run(ssh_connect.connect_ssh(conn))
+            raise AssertionError("ohne Bestätigung darf nicht verbunden werden")
+        except ssh_connect.HostKeyUnbestaetigt as exc:
+            assert "noch nicht bestätigt" in str(exc)
+        assert ssh_connect.KNOWN_HOSTS.read_text(encoding="utf-8") == "", "nichts gemerkt"
+        stand = asyncio.run(er.hostkey("neu"))
+        assert stand["zustand"] == "neu" and stand["fingerabdruck"] == "SHA256:eins" and not stand["ok"]
+        assert "ssh-keygen -lf" in stand["vergleich_befehl"]
+        # ein anderer Fingerabdruck als der angezeigte wird NICHT bestätigt
+        try:
+            asyncio.run(er.hostkey_bestaetigen("neu", "SHA256:falsch"))
+            raise AssertionError("falscher Fingerabdruck muss scheitern")
+        except er.EinrichtungFehler:
+            pass
+        assert asyncio.run(er.hostkey_bestaetigen("neu", "SHA256:eins"))["geaendert"] is True
+        assert asyncio.run(er.hostkey("neu"))["zustand"] == "bestaetigt"
+        assert asyncio.run(ssh_connect.connect_ssh(conn)) == "verbindung"
+        # idempotent: noch einmal bestätigen ändert nichts
+        vorher = ssh_connect.KNOWN_HOSTS.read_text(encoding="utf-8")
+        assert asyncio.run(er.hostkey_bestaetigen("neu", "SHA256:eins"))["geaendert"] is False
+        assert ssh_connect.KNOWN_HOSTS.read_text(encoding="utf-8") == vorher
+        # der Rechner zeigt plötzlich einen ANDEREN Schlüssel: Zustand „geaendert",
+        # ersetzt wird nur ausdrücklich — und fremde Zeilen bleiben stehen
+        with open(ssh_connect.KNOWN_HOSTS, "a", encoding="utf-8") as f:
+            f.write("192.0.2.99 ssh-ed25519 AAAAandere\n")
+        fake.server_key = _FakeKey("zwei")
+        stand = asyncio.run(er.hostkey("neu"))
+        assert stand["zustand"] == "geaendert" and stand["gemerkt"] == "SHA256:eins", stand
+        try:
+            asyncio.run(er.hostkey_bestaetigen("neu", "SHA256:zwei"))
+            raise AssertionError("ein gemerkter anderer Schlüssel wird nicht still ersetzt")
+        except er.EinrichtungFehler as exc:
+            assert "ANDERER" in str(exc)
+        asyncio.run(er.hostkey_bestaetigen("neu", "SHA256:zwei", ersetzen=True))
+        zeilen = ssh_connect.KNOWN_HOSTS.read_text(encoding="utf-8").splitlines()
+        assert zeilen == ["192.0.2.99 ssh-ed25519 AAAAandere", "192.0.2.77 ssh-ed25519 AAAAzwei"], zeilen
+        # bestehende Verbindungen ohne das Merkmal: TOFU wie bisher
+        _ui_maschine(config, ws, "alt", bestaetigen=False)
+        alt = dict(_agent(config, "alt")["connection"], host="192.0.2.78")
+        assert asyncio.run(ssh_connect.connect_ssh(alt)) == "verbindung"
+        assert "192.0.2.78 ssh-ed25519 AAAAzwei" in ssh_connect.KNOWN_HOSTS.read_text(encoding="utf-8")
+    finally:
+        sys.modules.pop("asyncssh", None)
+
+
+def test_einrichtung_hinweise_im_klartext(ws: Path) -> None:
+    """Akzeptanz Schritt 3: was fehlt, steht mit dem passenden Befehl da."""
+    _ms, _config, _ae = _frisch(ws)
+    from app import einrichtung as er
+    from app import gesundheit
+    leer = gesundheit.werte_aus("@@os=Linux\n@@claude=\n@@mcp=nein\n@@tmux=nein\n"
+                                "@@python=sh: 1: python3: not found\n")
+    leer["erreichbar"] = True
+    assert leer["python"] is None
+    befehle = [h["befehl"] for h in er.hinweise(leer)]
+    assert befehle == ["sudo apt install -y python3", "curl -fsSL https://claude.ai/install.sh | bash",
+                       "sudo apt install -y tmux"], befehle
+    fertig = gesundheit.werte_aus('@@os=Linux\n@@claude=/home/dev/.local/bin/claude\n'
+                                  '@@version=2.1.337 (Claude Code)\n@@auth={"loggedIn": false}\n'
+                                  '@@mcp=ja\n@@tmux=ja\n@@python=Python 3.12.3\n')
+    fertig["erreichbar"] = True
+    assert fertig["python"] == "3.12.3"
+    assert [h["befehl"] for h in er.hinweise(fertig)] == ["claude auth login"]
+    fertig["auth"]["angemeldet"] = True
+    assert er.hinweise(fertig) == []
+    weg = er.hinweise({"erreichbar": False, "fehler": "Permission denied"})
+    assert len(weg) == 1 and "Einrichtungsbefehl" in weg[0]["was"] and weg[0]["grund"] == "Permission denied"
+    # die Adresse, die auf der Maschine schon registriert ist, wird erkannt
+    assert er._registrierte_url('{"mcpServers": {"dashboard": {"type": "http", "url": "http://127.0.0.1:9000/mcp"}}}') \
+        == "http://127.0.0.1:9000/mcp"
+    assert er._registrierte_url("{kaputt") is None and er._registrierte_url(None) is None
+
+
+def test_einrichtung_skills_und_wache_idempotent(ws: Path) -> None:
+    """Akzeptanz: „Prüfen / reparieren" ändert nichts, was schon stimmt —
+    und stellt wieder her, was fehlt oder abweicht."""
+    _ms, _config, _ae = _frisch(ws)
+    from app import einrichtung as er
+    from tests.sftp_doppel import SftpDoppel
+    sftp = SftpDoppel(ws / "maschine")
+    heim = ws / "maschine" / "home"
+    fremd = heim / ".claude" / "skills" / "eigener" / "SKILL.md"
+    fremd.parent.mkdir(parents=True)
+    fremd.write_text("mein eigener Skill", encoding="utf-8")
+    erste = asyncio.run(er._skills_hinlegen(sftp))
+    assert "inbox-wache" in erste and "dateiaustausch" in erste, erste
+    quelle = (REPO / "skills" / "inbox-wache" / "SKILL.md").read_text(encoding="utf-8")
+    ziel = heim / ".claude" / "skills" / "inbox-wache" / "SKILL.md"
+    assert ziel.read_text(encoding="utf-8") == quelle
+    stempel = ziel.stat().st_mtime_ns
+    assert asyncio.run(er._skills_hinlegen(sftp)) == [], "zweiter Lauf schreibt nichts"
+    assert ziel.stat().st_mtime_ns == stempel
+    ziel.write_text("verbastelt", encoding="utf-8")
+    assert asyncio.run(er._skills_hinlegen(sftp)) == ["inbox-wache"], "nur der abweichende Skill"
+    assert fremd.read_text(encoding="utf-8") == "mein eigener Skill", "fremde Skills bleiben"
+    skript = er._wache_skript()
+    assert skript is not None and skript.name == "inbox_wache.py"
+    assert asyncio.run(er._wache_hinlegen(sftp, skript)) is True
+    assert (heim / ".agent-dashboard" / "inbox_wache.py").read_text(encoding="utf-8") == \
+        skript.read_text(encoding="utf-8")
+    assert asyncio.run(er._wache_hinlegen(sftp, skript)) is False
+    # der Skill nennt genau den Pfad, an den das Skript gelegt wird
+    assert "~/" + er.WACHE_REMOTE in quelle
+
+
+def test_einrichtung_probe(ws: Path) -> None:
+    """Akzeptanz Schritt 6: Testnachricht — wartet, gelesen, beantwortet."""
+    _ms, config, _ae = _frisch(ws)
+    from app import einrichtung as er
+    from app.mailbox import Mailbox
+    root = ws / "mailboxes"
+    assert er.probe_stand(root, "werkstatt")["zustand"] == "keine"
+    start = er.probe_starten(root, "werkstatt")
+    post = Mailbox(root, "werkstatt").read_inbox()
+    assert len(post) == 1 and post[0]["kind"] == "message" and post[0]["weckt"] is False
+    assert start["code"] in post[0]["text"] and "send_message" in post[0]["text"]
+    stand = er.probe_stand(root, "werkstatt", set())
+    assert stand["zustand"] == "wartet" and stand["liest"] == "niemand" and "Inbox-Wache" in stand["hinweis"]
+    assert "hinweis" not in er.probe_stand(root, "werkstatt", {"werkstatt"}), "Automatik läuft: kein Hinweis"
+    # die Maschine antwortet über den normalen Weg
+    Mailbox(root, "orchestrator").post({"kind": "message", "sender": "werkstatt", "to": "orchestrator",
+                                        "text": f"Probe {start['code']} angekommen"})
+    assert er.probe_stand(root, "werkstatt")["zustand"] == "beantwortet"
+    # eine Antwort von jemand anderem zählt nicht; nur gelesen = „gelesen"
+    zweite = er.probe_starten(root, "notebook")
+    Mailbox(root, "orchestrator").post({"kind": "message", "sender": "werkstatt", "to": "orchestrator",
+                                        "text": f"Probe {zweite['code']} angekommen"})
+    assert er.probe_stand(root, "notebook")["zustand"] == "wartet"
+    Mailbox(root, "notebook").mark_read(zweite["id"])
+    stand = er.probe_stand(root, "notebook")
+    assert stand["zustand"] == "gelesen" and stand["ok"] is True
+    ueber = er.ueberblick(root, "werkstatt", set())
+    assert ueber["probe"]["zustand"] == "beantwortet" and ueber["verbindung"]["typ"] == "ssh"
+    assert ueber["wache_im_dashboard"] is True
+
+
+def test_einrichtung_token_maschine(ws: Path) -> None:
+    """Windows/hinter NAT: Token erzeugen, Anleitung für Claude Code/Desktop."""
+    _ms, config, _ae = _frisch(ws)
+    from app import einrichtung as er
+    from app import mcp_token
+    neu = er.token_maschine("laptop", "https://dash.example/")
+    assert neu["url"] == "https://dash.example/mcp/laptop" and len(neu["token"]) >= 40
+    assert neu["claude_code"] == ("claude mcp add --scope user --transport http dashboard "
+                                  f"https://dash.example/mcp/laptop --header \"Authorization: Bearer {neu['token']}\"")
+    datei = config.KEYS_DIR / "laptop_token"
+    assert datei.read_text(encoding="utf-8").strip() == neu["token"]
+    assert datei.stat().st_mode & 0o777 == 0o600
+    eintrag = _agent(config, "laptop")
+    assert eintrag["connection"] == {"type": "token", "token_file": str(datei)} and eintrag["source"] == "ui"
+    assert neu["token"] not in config.AGENTS_UI_YAML.read_text(encoding="utf-8"), "Token nie in der Konfiguration"
+    assert mcp_token.erwarteter_token("laptop") == neu["token"]
+    for kaputt in ("laptop", "werkstatt", "mit leer", "../x", ""):
+        try:
+            er.token_maschine(kaputt, "https://dash.example")
+            raise AssertionError(f"{kaputt!r} darf nicht angelegt werden")
+        except er.EinrichtungFehler:
+            pass
+    # später zeigt die Anleitung die Adresse, aber nie wieder den Token
+    spaeter = er.token_anleitung("laptop", "https://dash.example")
+    assert neu["token"] not in json.dumps(spaeter) and "<Token dieser Maschine>" in spaeter["claude_code"]
+    assert er.verbindung("laptop")["ok"] is True
+    # MCP-Port: nur für im Dashboard angelegte SSH-Verbindungen
+    _ui_maschine(config, ws, "kiste")
+    assert er.setze_mcp_port("kiste", 9011) == {"port": 9011}
+    assert _agent(config, "kiste")["connection"]["mcp_port"] == 9011
+    assert er.verbindung("kiste")["mcp_port"] == 9011 and "authorized_keys" in er.verbindung("kiste")["setup_befehl"]
+    for name, port in (("werkstatt", 9011), ("kiste", 80), ("laptop", 9011)):
+        try:
+            er.setze_mcp_port(name, port)
+            raise AssertionError(f"{name}:{port} darf nicht gehen")
+        except er.EinrichtungFehler:
+            pass
+
+
+class _WacheClient:
+    """Spielt den MCP-Kanal für die Inbox-Wache: eine Folge von Postfach-Ständen."""
+
+    def __init__(self, staende, stoerungen=0):
+        self.staende, self.stoerungen = list(staende), stoerungen
+        self.aufrufe, self.session_id, self.verbunden = [], None, 0
+
+    def connect(self):
+        if self.stoerungen > 0:
+            self.stoerungen -= 1
+            raise OSError("Verbindung abgelehnt")
+        self.verbunden += 1
+
+    def call(self, tool, argumente=None):
+        self.aufrufe.append((tool, argumente or {}))
+        if tool == "session_status":
+            return {"ok": True}
+        return self.staende.pop(0) if len(self.staende) > 1 else self.staende[0]
+
+
+def test_inbox_wache_meldet_nur_neue_post(ws: Path) -> None:
+    """Die neu geschriebene Wache: endet bei NEUER Post mit einer Liste, meldet
+    Wartendes nicht alle zwei Minuten erneut, überbrückt Verbindungsfehler."""
+    import contextlib
+    import io
+
+    import inbox_wache as iw
+    gemeldet = ws / "gemeldet.json"
+    frage = {"id": "q1", "kind": "question", "sender": "planer", "text": "Welche Datenbank?\n  Bitte kurz."}
+    task = {"id": "t1", "kind": "task", "sender": "orchestrator", "instruction": "Baue das Modul " + "x" * 300}
+    schlaf = []
+    uhr = iter(range(0, 100000, 120))
+
+    def lauf(client, **kw):
+        aus = io.StringIO()
+        with contextlib.redirect_stdout(aus):
+            rc = iw.wache(client, 120, kw.pop("max_sekunden", 0), kw.pop("alles", False), gemeldet,
+                          kw.pop("status", None), schlafen=schlaf.append, uhr=lambda: next(uhr), **kw)
+        return rc, aus.getvalue()
+
+    # 1) zwei leere Abfragen, dann Post: Ende mit Liste; Status einmal beim Start
+    client = _WacheClient([[], [], [frage, task]])
+    rc, text = lauf(client, status={"model": "opus", "effort": "high", "project": None})
+    assert rc == 0 and len(schlaf) == 2 and schlaf[0] == 120, schlaf
+    assert client.aufrufe[0] == ("session_status", {"model": "opus", "effort": "high"}), client.aufrufe[0]
+    assert [a[0] for a in client.aufrufe].count("session_status") == 1
+    zeilen = text.splitlines()
+    assert zeilen[0] == "NEUE POST im Dashboard-Postfach: 1× Rückfrage, 1× Task", zeilen[0]
+    assert zeilen[1] == "- Rückfrage q1 von planer: Welche Datenbank? Bitte kurz.", zeilen[1]
+    assert zeilen[2].startswith("- Task t1 von orchestrator: Baue das Modul") and len(zeilen[2]) < 200
+    assert "inbox()" in zeilen[-1] and "neu starten" in zeilen[-1]
+    assert json.loads(gemeldet.read_text()) == ["q1", "t1"]
+    # 2) neu gestartet, die Rückfrage wartet noch: KEIN erneutes Wecken — erst die neue Nachricht
+    neu = {"id": "m7", "kind": "message", "sender": "planer", "text": "Nachtrag"}
+    schlaf.clear()
+    rc, text = lauf(_WacheClient([[frage], [frage], [frage, neu]]))
+    assert len(schlaf) == 2 and text.splitlines()[0].endswith("1× Nachricht") and "q1" not in text, text
+    # 3) --alles meldet den Bestand einmal; ohne Angaben kein session_status
+    client = _WacheClient([[frage, neu]])
+    rc, text = lauf(client, alles=True)
+    assert "q1" in text and "m7" in text and client.aufrufe[0][0] == "inbox"
+    # 4) Verbindungsfehler: still weiter versuchen, dann normal melden
+    schlaf.clear()
+    client = _WacheClient([[{"id": "m8", "kind": "message", "sender": "x", "text": "da"}]], stoerungen=3)
+    rc, text = lauf(client)
+    assert rc == 0 and len(schlaf) == 3 and client.verbunden == 1 and "m8" in text
+    # 5) Zeitgrenze ohne Post: sauberes Ende mit Hinweis; --einmal sieht einmal nach
+    rc, text = lauf(_WacheClient([[]]), max_sekunden=300)
+    assert rc == 0 and "Zeitgrenze" in text
+    rc, text = lauf(_WacheClient([[]]), einmal=True)
+    assert rc == 0 and "keine neue Post" in text
+    rc, text = lauf(_WacheClient([[]], stoerungen=1), einmal=True)
+    assert rc == 3 and "nicht erreichbar" in text
+    # 6) Adresse aus ~/.claude.json, wie `claude mcp add` sie ablegt
+    cj = ws / "claude.json"
+    cj.write_text(json.dumps({"mcpServers": {"dashboard": {"type": "http", "url": "http://127.0.0.1:9007/mcp"},
+                                             "anderer": {"url": "http://x"}}}), encoding="utf-8")
+    assert iw.mcp_url_aus_claude(cj) == "http://127.0.0.1:9007/mcp"
+    cj.write_text("{kaputt", encoding="utf-8")
+    assert iw.mcp_url_aus_claude(cj) is None and iw.mcp_url_aus_claude(ws / "fehlt.json") is None
+
+
 TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_herkunft_leeren_und_zuruecksetzen,
          test_pruefung_ist_streng_und_ganz_oder_gar_nicht,
@@ -897,7 +1222,13 @@ TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_niemand_liest_hinweis,
          test_verbrauchsmeldung_wird_verbucht,
          test_verbrauchsmeldung_tagesgrenze_nur_gemeldet,
-         test_verbrauchsmeldung_einrichten]
+         test_verbrauchsmeldung_einrichten,
+         test_hostkey_wird_bewusst_bestaetigt,
+         test_einrichtung_hinweise_im_klartext,
+         test_einrichtung_skills_und_wache_idempotent,
+         test_einrichtung_probe,
+         test_einrichtung_token_maschine,
+         test_inbox_wache_meldet_nur_neue_post]
 
 
 def main() -> None:

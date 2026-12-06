@@ -36,6 +36,7 @@ import TerminalPanel, { TerminalVorrat, useTerminalFenster } from "./components/
 import { panelId } from "./terminalFenster";
 import FensterMenue from "./components/FensterAuswahl";
 import ContainerPanel from "./components/ContainerPanel";
+import ConnectionsModal from "./components/ConnectionsModal";
 import { DialogHost } from "./components/Dialog";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
@@ -875,6 +876,130 @@ if (welches === "terminal") {
       <DialogHost />
     </div>,
   );
+} else if (welches === "einrichtung") {
+  // Einrichtungs-Assistent (Issue #79): der Verbindungen-Dialog gegen ein
+  // fetch-Doppel, das eine Maschine Schritt für Schritt „einrichtet" — erster
+  // Aufruf zeigt, was fehlt, der zweite den guten Zustand (so sieht man beide).
+  const st = {
+    verbindungen: [
+      { name: "werkstatt", host: "192.0.2.10", port: 22, user: "dev", source: "yaml", typ: "ssh" },
+      { name: "umgezogen", host: "192.0.2.11", port: 22, user: "dev", source: "ui", typ: "ssh" },
+      { name: "laptop", source: "ui", typ: "token" },
+    ],
+    bestaetigt: { werkstatt: true },
+    zaehler: {},
+    austausch: {},
+    container: {},
+    probe: {},
+  };
+  const mal = (k) => (st.zaehler[k] = (st.zaehler[k] || 0) + 1);
+  window.__aufrufe = [];
+  window.fetch = (url, opt = {}) => {
+    const json = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => data });
+    const methode = opt.method || "GET";
+    const body = opt.body ? JSON.parse(opt.body) : null;
+    const pfad = String(url).split("?")[0];
+    window.__aufrufe.push({ url: pfad, methode, body });
+    const m = pfad.match(/^\/api\/einrichtung\/([^/]+)(\/.*)?$/);
+    const befehl = (n) => `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPruefstandPruefstandPruefstandPruefstand0000 agent-dashboard:${n}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
+    if (pfad === "/api/connections" && methode === "GET") return json({ connections: st.verbindungen });
+    if (pfad === "/api/connections" && methode === "POST") {
+      if (st.verbindungen.some((v) => v.name === body.name)) return json({ detail: `Verbindung '${body.name}' existiert schon` }, 400);
+      st.verbindungen.push({ name: body.name, host: body.host, port: body.port, user: body.user, source: "ui", typ: "ssh" });
+      return json({ name: body.name, public_key: "ssh-ed25519 AAAA…", setup_command: befehl(body.name) });
+    }
+    if (pfad === "/api/einrichtung/token") {
+      st.verbindungen.push({ name: body.name, source: "ui", typ: "token" });
+      const adresse = `https://dash.example/mcp/${body.name}`;
+      return json({ name: body.name, url: adresse, token: "tok-NurJetztSichtbar-0123456789abcdefghijklmnop",
+        claude_code: `claude mcp add --scope user --transport http dashboard ${adresse} --header "Authorization: Bearer tok-NurJetztSichtbar-0123456789abcdefghijklmnop"`, hinweis: "" });
+    }
+    if (m && !m[2]) {
+      const v = st.verbindungen.find((x) => x.name === m[1]);
+      if (v.typ === "token")
+        return json({ verbindung: { name: v.name, typ: "token", ok: true, quelle: "ui" }, hinweise: [], probe: { zustand: "keine" },
+          anleitung: { url: `https://dash.example/mcp/${v.name}`, token: "<Token dieser Maschine>",
+            claude_code: `claude mcp add --scope user --transport http dashboard https://dash.example/mcp/${v.name} --header "Authorization: Bearer <Token dieser Maschine>"` } });
+      return json({
+        verbindung: { name: v.name, typ: "ssh", quelle: v.source, host: v.host, port: v.port, user: v.user, mcp_port: 9000, schluessel: true, ok: true,
+          setup_befehl: v.source === "ui" ? befehl(v.name) : undefined, kanal: 9101 },
+        letzter_befund: { erreichbar: true, os: "Linux", python: "3.12.3", claude: { pfad: "/usr/bin/claude", version: "2.1.337" },
+          auth: { angemeldet: true, abo: "max" }, tmux: true, tunnel: "ok", geprueft: new Date().toISOString() },
+        hinweise: [], probe: { zustand: "keine" }, liest: { wer: "sitzung" }, wache_im_dashboard: true });
+    }
+    if (m && m[2] === "/hostkey" && methode === "GET") {
+      const geaendert = m[1] === "umgezogen" && !st.bestaetigt[m[1]];
+      return json({ host: m[1] === "werkstatt" ? "192.0.2.10" : "192.0.2.77", art: "ssh-ed25519",
+        fingerabdruck: "SHA256:Pr7uefStandFingerAbdruck0123456789abcdefghijk",
+        zustand: st.bestaetigt[m[1]] ? "bestaetigt" : geaendert ? "geaendert" : "neu", ok: !!st.bestaetigt[m[1]],
+        gemerkt: geaendert ? "SHA256:AlterSchluesselAlterSchluesselAlterSchluessel00" : null,
+        vergleich_befehl: 'for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done' });
+    }
+    if (m && m[2] === "/hostkey") {
+      if (m[1] === "umgezogen" && !body.ersetzen) return json({ detail: "Für diesen Rechner ist ein ANDERER Host-Key gemerkt." }, 400);
+      st.bestaetigt[m[1]] = true;
+      return json({ zustand: "bestaetigt", geaendert: true, ok: true });
+    }
+    if (m && m[2] === "/pruefungen") {
+      const erster = m[1] !== "werkstatt" && mal("pruef:" + m[1]) === 1;
+      const befund = { erreichbar: true, os: "Linux", python: "3.12.3", claude: { pfad: "/home/dev/.local/bin/claude", version: "2.1.337" },
+        auth: { angemeldet: !erster, abo: erster ? null : "max" }, tmux: !erster, geprueft: new Date().toISOString() };
+      const hinweise = erster ? [{ was: "Claude Code ist nicht angemeldet.", befehl: "claude auth login" },
+        { was: "tmux fehlt — Projekt-Terminals laufen dann ohne Dauerhaftigkeit.", befehl: "sudo apt install -y tmux" }] : [];
+      return json({ befund, hinweise, ok: !erster });
+    }
+    if (m && m[2] === "/mcp") {
+      const erster = mal("mcp:" + m[1]) === 1;
+      return json(erster
+        ? { ok: false, url: "http://127.0.0.1:9000/mcp", port: 9000, registriert: true, geaendert: true, vorher: null,
+            skills: ["dateiaustausch", "inbox-wache"], tunnel: "zu", kanal: null, ausgabe: "",
+            hinweis: "Der Kanal dieser Maschine im Dashboard entsteht gerade (dauert bis zu 20 Sekunden). Der Tunnel auf Port 9000 steht (noch) nicht." }
+        : { ok: true, url: "http://127.0.0.1:9000/mcp", port: 9000, registriert: true, geaendert: false, vorher: "http://127.0.0.1:9000/mcp",
+            skills: [], tunnel: "ok", kanal: 9103, ausgabe: "" });
+    }
+    if (m && m[2] === "/mcp-port") return json({ port: body.port });
+    if (m && m[2] === "/inbox-wache")
+      return json({ ok: true, geaendert: mal("wache:" + m[1]) === 1, skills: [], pfad: "~/.agent-dashboard/inbox_wache.py",
+        start: "In einer Claude-Code-Sitzung auf der Maschine sagen: „Starte die Inbox-Wache“." });
+    if (m && m[2] === "/probe" && methode === "POST") {
+      st.probe[m[1]] = 0;
+      return json({ zustand: "wartet", ok: false, code: "a1b2c3", liest: "niemand",
+        hinweis: "Auf der Maschine liest gerade niemand das Postfach. Dort in einer Claude-Code-Sitzung „rufe inbox auf“ sagen oder die Inbox-Wache starten." });
+    }
+    if (m && m[2] === "/probe")
+      return json(++st.probe[m[1]] >= 2 ? { zustand: "beantwortet", ok: true, code: "a1b2c3" } : { zustand: "wartet", ok: false, code: "a1b2c3", liest: "sitzung" });
+    if (pfad.endsWith("/verbrauchsmeldung/einrichten")) return json({ pfad: "~/.claude/settings.json", unveraendert: false, an: true });
+    if (pfad.endsWith("/profil/schreiben")) return json({ pfad: "~/.claude/settings.json", geschrieben: { "permissions.deny": ["Agent(Explore)"] } });
+    if (pfad.endsWith("/einstellungen")) return json({ felder: { subagenten: { wert: "frei" } } });
+    if (pfad === "/api/austausch")
+      return json({ maschinen: st.verbindungen.map((v) => ({ name: v.name, moeglich: v.typ === "ssh", aktiv: !!st.austausch[v.name],
+        ordner: st.austausch[v.name] || null, pfad: st.austausch[v.name] ? `/home/dev/${st.austausch[v.name]}` : null })), standard_ordner: "austausch" });
+    if (pfad.startsWith("/api/austausch/")) {
+      const n = pfad.split("/").pop();
+      if (methode === "DELETE") delete st.austausch[n];
+      else st.austausch[n] = body.ordner;
+      return json({ name: n, ordner: body?.ordner });
+    }
+    if (pfad === "/api/container") return json({ schalter: st.container });
+    if (pfad.startsWith("/api/container/")) {
+      const n = pfad.split("/")[3];
+      st.container[n] = { docker: false, proxmox: false, ...(st.container[n] || {}), ...body };
+      return json(st.container[n]);
+    }
+    if (pfad === "/api/projekte") return json({ projekte: {} });
+    return json({});
+  };
+  const Huelle = () => {
+    const [offen, setOffen] = useStateP(true);
+    return (
+      <div className="flex h-dvh flex-col">
+        <button id="oeffnen" onClick={() => setOffen(true)}>Verbindungen</button>
+        {offen && <ConnectionsModal onClose={() => setOffen(false)} />}
+        <DialogHost />
+      </div>
+    );
+  };
+  createRoot(document.getElementById("root")).render(<Huelle />);
 } else if (welches === "agenten") {
   window.fetch = fetchDoppel;
   createRoot(document.getElementById("root")).render(

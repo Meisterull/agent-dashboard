@@ -74,7 +74,9 @@ def pruef_befehl(mcp_port: int | None) -> str:
             + tunnel
             + 'if grep -q "\\"dashboard\\"" "$HOME/.claude.json" 2>/dev/null; then echo "@@mcp=ja"; '
             + 'else echo "@@mcp=nein"; fi; '
-            + 'if command -v tmux >/dev/null 2>&1; then echo "@@tmux=ja"; else echo "@@tmux=nein"; fi')
+            + 'if command -v tmux >/dev/null 2>&1; then echo "@@tmux=ja"; else echo "@@tmux=nein"; fi; '
+            # python3 braucht die Maschine für Automatik und Inbox-Wache (Issue #79)
+            + 'echo "@@python=$(python3 --version 2>&1 | head -1)"')
 
 
 def werte_aus(ausgabe: str) -> dict[str, Any]:
@@ -89,6 +91,7 @@ def werte_aus(ausgabe: str) -> dict[str, Any]:
                            "tmux": {"ja": True, "nein": False}.get(roh.get("tmux")),
                            "mcp_registriert": {"ja": True, "nein": False}.get(roh.get("mcp")),
                            "tunnel": roh.get("tunnel") or None}
+    aus["python"] = versions_text(roh.get("python")) if "Python" in (roh.get("python") or "") else None
     aus["claude"] = {"pfad": roh.get("claude") or None,
                      "version": versions_text(roh.get("version"))}
     auth = None
