@@ -211,6 +211,32 @@ const text = (page) => page.$eval("body", (b) => b.innerText);
   const danach = await karte("task-haengt");
   pruefe("↩ reiht zurück, der Task wartet wieder", /pending/.test(danach?.text || "") && !/Watcher ·/.test(danach?.text || ""), danach?.text);
 
+  // Issue #72: Reasoning-Stufe am Lauf, Rollen-Vorlagen und der Stufen-Schalter
+  console.log("Reasoning-Stufe:");
+  pruefe("Lauf nennt Stufe und Herkunft", (await text(page)).includes("Reasoning high (aus: rolle)"));
+  await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim() === "Rollen").click());
+  await page.waitForFunction(() => document.body.innerText.includes("Aus Vorlage anlegen:"), { timeout: 5000 });
+  const angebot = await page.$$eval("[data-rollen-vorlagen] button", (bs) => bs.map((b) => b.innerText.replace(/\s+/g, " ").trim()));
+  pruefe("Vorlagen: nur, was es noch nicht gibt", angebot.length === 1 && angebot[0].startsWith("doku"), angebot.join("|"));
+  pruefe("gespeicherte Rolle zeigt Modell und Stufe", (await text(page)).includes("sonnet · medium"));
+  await page.$eval("[data-rollen-vorlagen] button", (b) => b.click());
+  await page.waitForSelector("[data-rollen-effort]", { timeout: 5000 });
+  const gedrueckt = () => page.$$eval("[data-rollen-effort] button[aria-pressed=true]", (bs) => bs.map((b) => b.title));
+  pruefe("Vorlage füllt den Editor, noch nicht gespeichert",
+    (await page.$eval("textarea", (t) => t.value)).includes("effort: low") && (await text(page)).includes("noch nicht gespeichert"));
+  pruefe("Schalter zeigt die Stufe der Vorlage", (await gedrueckt()).join() === "low");
+  const zeile = await page.$$eval("[data-rollen-effort] button", (bs) => bs.map((b) => Math.round(b.getBoundingClientRect().top)));
+  pruefe("fünf Stufen in einer Zeile (390 px)", zeile.length === 5 && new Set(zeile).size === 1, zeile.join("/"));
+  await page.$$eval("[data-rollen-effort] button", (bs) => bs.find((b) => b.title === "high").click());
+  await page.waitForFunction(() => document.querySelector("textarea").value.includes("effort: high"), { timeout: 5000 });
+  pruefe("Schalter ändert nur die effort-Zeile",
+    (await page.$eval("textarea", (t) => t.value)) === "---\nbeschreibung: Doku und Zusammenfassungen\nmodel: sonnet\neffort: high\n---\nDu schreibst Dokumentation.\n");
+  await page.$$eval("[data-rollen-effort] button", (bs) => bs.find((b) => b.title === "high").click());
+  await page.waitForFunction(() => !document.querySelector("textarea").value.includes("effort:"), { timeout: 5000 });
+  pruefe("dieselbe Stufe noch einmal nimmt sie heraus", (await gedrueckt()).length === 0);
+  pruefe("Dialog passt aufs Handy",
+    !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)));
+
   pruefe("keine Fehler in der Konsole", fehlerImLog.length === 0, fehlerImLog.join(" | "));
 
   await browser.close();

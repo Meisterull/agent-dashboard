@@ -14,12 +14,17 @@
        der Inbox des Agenten, wird beim Menschen fällig, lässt sich erledigen
        und verschieben; eine eigene Erinnerung eines Agenten, bei dem niemand
        ist, wird dem Menschen ebenfalls gezeigt; Push abschaltbar.
+  #72  Reasoning-Stufe (`claude --effort`): Rangfolge Task (nur aus der
+       Allowlist) > Rolle > Nachlauf > Agent; nur Stufen der festen Liste
+       erreichen die Kommandozeile; eine Claude-Code-Version ohne den
+       Schalter läuft ohne ihn weiter (`lauf.effort_ignoriert`).
 """
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 from datetime import date, datetime, timedelta
@@ -30,6 +35,9 @@ from app.mailbox import (CLAIM_KANAL_MCP, CLAIM_SITZUNG, CLAIM_WATCHER, Mailbox,
                          pflege)
 
 H = 3600.0
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+import agent_watcher as aw  # noqa: E402
 
 
 def _task(root: Path, task_id: str, agent: str = "worker", sender: str = "chef") -> Mailbox:
@@ -402,6 +410,190 @@ def test_remind_tool_fuer_mensch(ws: Path) -> None:
     assert "error" in frei["remind"](when="2026-11-23", text="ohne agent")
 
 
+# --- #72 --------------------------------------------------------------------
+
+# Gefaktes claude: schreibt seine Argumente in eine Datei neben sich und
+# liefert ein result-Event. `--help` nennt nur die Schalter aus KENNT.
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+KENNT = %(kennt)r
+hier = Path(__file__).resolve().parent
+if "--help" in sys.argv:
+    print("Usage: claude [options]\\n  --model <model>\\n" + "\\n".join("  " + k + " <x>" for k in KENNT))
+    sys.exit(0)
+unbekannt = [a for a in sys.argv[1:] if a in ("--effort", "--max-budget-usd") and a not in KENNT]
+if unbekannt:
+    sys.stderr.write("error: unknown option '" + unbekannt[0] + "'\\n")
+    sys.exit(1)
+sys.stdin.read()
+(hier / "argv.json").write_text(json.dumps(sys.argv[1:]))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "11111111-2222-3333-4444-555555555555", "model": "claude-test"}))
+print(json.dumps({"type": "result", "result": "FERTIG", "is_error": False, "usage": {"input_tokens": 5, "output_tokens": 1}, "total_cost_usd": 0.01, "session_id": "11111111-2222-3333-4444-555555555555"}))
+'''
+
+
+def _fake_claude(ordner: Path, kennt: tuple = ("--effort", "--max-budget-usd")) -> str:
+    pfad = ordner / "claude-fake"
+    pfad.write_text(FAKE_CLAUDE % {"kennt": list(kennt)}, encoding="utf-8")
+    pfad.chmod(0o755)
+    aw._KANN.pop(str(pfad), None)
+    return str(pfad)
+
+
+def _argv(ordner: Path) -> list[str]:
+    return json.loads((ordner / "argv.json").read_text(encoding="utf-8"))
+
+
+def test_effort_kommandozeile(root: Path) -> None:
+    """Akzeptanz: `--effort high` — und nichts Freies gelangt in die Shell."""
+    cmd = aw.baue_claude_cmd("claude", effort="high")
+    assert cmd[-2:] == ["--effort", "high"], cmd
+    assert aw.baue_claude_cmd("claude", effort="HIGH ")[-2:] == ["--effort", "high"]
+    for unsinn in ("max; rm -rf ~", "ultra", "", None, "high low", 3):
+        assert "--effort" not in aw.baue_claude_cmd("claude", effort=unsinn), unsinn
+    # die übrigen Schalter bleiben, wo sie waren
+    voll = aw.baue_claude_cmd("claude", "plan", "Read", None, None, "opus", "sonnet", None, effort="max")
+    assert voll[voll.index("--model") + 1] == "opus" and voll[-2:] == ["--effort", "max"], voll
+
+
+def test_effort_rangfolge(root: Path) -> None:
+    """Wie beim Modell: Task (nur aus der Allowlist) > Rolle > Nachlauf > Agent."""
+    w = aw.wirksamer_effort
+    assert w() == (None, "")
+    assert w("medium") == ("medium", "agent")
+    assert w("medium", "high") == ("high", "rolle"), "Rolle schlägt Agent"
+    assert w("medium", "high", "max", ["max"]) == ("max", "task")
+    assert w("medium", "high", "max", ["low", "medium"]) == ("high", "rolle"), \
+        "Task außerhalb der Allowlist wird ignoriert"
+    assert w("medium", None, "max", []) == ("medium", "agent"), "ohne Allowlist keine Stufenwahl je Task"
+    assert w("high", None, None, None, "medium", ist_nachlauf=True) == ("medium", "nachlauf")
+    assert w("high", None, None, None, "medium", ist_nachlauf=False) == ("high", "agent")
+    assert w("high", "max", None, None, "low", ist_nachlauf=True) == ("max", "rolle"), \
+        "die Rolle gilt auch im Nachlauf"
+    assert w("quatsch", "ultra", "max; rm", ["max; rm"]) == (None, ""), "Unbekanntes fällt weg"
+
+
+def test_effort_erreicht_claude(root: Path) -> None:
+    claude = _fake_claude(root)
+    lauf: dict = {}
+    result, _log, rc = aw.run_claude_sitzung(
+        None, "worker", "task-1", claude, "bau das", root, False,
+        lauf_meta=lauf, effort="high", effort_quelle="rolle")
+    assert (result, rc) == ("FERTIG", 0), (result, rc)
+    argv = _argv(root)
+    assert argv[argv.index("--effort") + 1] == "high", argv
+    assert lauf.get("effort") == "high" and lauf.get("effort_quelle") == "rolle", lauf
+    assert "effort_ignoriert" not in lauf, lauf
+    # ohne Stufe: kein Schalter, kein Vermerk
+    lauf2: dict = {}
+    aw.run_claude_sitzung(None, "worker", "task-2", claude, "bau das", root, False, lauf_meta=lauf2)
+    assert "--effort" not in _argv(root) and "effort" not in lauf2, (_argv(root), lauf2)
+
+
+def test_alte_claude_version_ohne_effort(root: Path) -> None:
+    """Akzeptanz: kennt `claude --help` den Schalter nicht, startet der Lauf
+    OHNE ihn (statt mit „unknown option" zu scheitern) — mit Vermerk."""
+    claude = _fake_claude(root, kennt=())
+    assert aw.claude_kann(claude) == frozenset()
+    lauf: dict = {}
+    result, _log, rc = aw.run_claude_sitzung(
+        None, "worker", "task-1", claude, "bau das", root, False,
+        lauf_meta=lauf, effort="max", effort_quelle="agent")
+    assert (result, rc) == ("FERTIG", 0), "der Lauf darf nicht scheitern"
+    assert "--effort" not in _argv(root), _argv(root)
+    assert lauf.get("effort_ignoriert") is True and "effort" not in lauf, lauf
+    assert lauf.get("effort_quelle") == "agent", lauf
+    # die Gegenprobe: MIT dem Schalter wäre genau dieser Lauf gescheitert
+    import subprocess
+    aus = subprocess.run([claude, "--print", "--effort", "max"], input="x", text=True,
+                         capture_output=True)
+    assert aus.returncode == 1 and "unknown option" in aus.stderr, aus
+    # ein Binary, das es gar nicht gibt: nichts gilt als bekannt
+    assert aw.claude_kann(str(root / "gibts-nicht")) == frozenset()
+
+
+def test_rollen_effort_und_vorlagen(ws: Path) -> None:
+    os.environ["WORKSPACE_DIR"] = str(ws)
+    import importlib
+    from app import config as cfg
+    importlib.reload(cfg)
+    from app import rollen
+    importlib.reload(rollen)
+    rollen.speichere_rolle("gruendlich", "---\nbeschreibung: Fehlersuche\nmodel: opus\neffort: max\n---\nSuche gründlich.\n")
+    felder = rollen.rolle_fuer_task("gruendlich")
+    assert felder["rollen_effort"] == "max" and felder["rollen_model"] == "opus", felder
+    eintrag = next(r for r in rollen.liste_rollen() if r["name"] == "gruendlich")
+    assert eintrag["effort"] == "max", eintrag
+    try:
+        rollen.speichere_rolle("kaputt", "---\neffort: ultra\n---\nx\n")
+        raise AssertionError("unbekannte Stufe muss beim Speichern auffallen")
+    except rollen.RollenFehler as exc:
+        assert "low" in str(exc) and "max" in str(exc), exc
+    assert rollen.rolle_fuer_task("gruendlich")["rollen_effort"] == "max"
+    # Vorlagen: vier Vorschläge, jede eine gültige Rollen-Datei — und keine aktiv
+    namen = [v["name"] for v in rollen.VORLAGEN]
+    assert namen == ["routine", "entwicklung", "knifflig", "doku"], namen
+    for v in rollen.VORLAGEN:
+        geparst = rollen._parse(rollen.vorlage_text(v))
+        assert (geparst["model"], geparst["effort"]) == (v["model"], v["effort"]), geparst
+        assert geparst["prompt"] and geparst["beschreibung"] == v["beschreibung"], geparst
+    assert [r["name"] for r in rollen.liste_rollen()] == ["gruendlich"], "Vorlagen sind nicht aktiv"
+    assert rollen.effort_liste("low, MAX ,quatsch") == ["low", "max"]
+
+
+def test_send_task_effort(ws: Path) -> None:
+    from tests.test_mcp_tools import _mcp_server_laden, _tools
+    ms = _mcp_server_laden(ws)
+    root = ws / "mailboxes"
+    for n in ("worker", "chef"):
+        (root / n).mkdir(parents=True, exist_ok=True)
+    agenten = [{"name": "worker", "effort_erlaubt": ["low", "medium"]}, {"name": "chef"}]
+    ms.load_agents_full = lambda: agenten
+    t = _tools(ms)
+    ok = t["send_task"](to="worker", instruction="doku", sender="chef", effort="low")
+    assert ok.get("effort") == "low", ok
+    env = _lies(root / "worker" / "inbox" / f"{ok['id']}.json")
+    assert env["effort"] == "low", env
+    zuviel = t["send_task"](to="worker", instruction="x", sender="chef", effort="max")
+    assert "nicht freigegeben" in zuviel.get("error", "") and "low, medium" in zuviel["error"], zuviel
+    unsinn = t["send_task"](to="worker", instruction="x", sender="chef", effort="ultra")
+    assert "gibt es nicht" in unsinn.get("error", ""), unsinn
+    ohne = t["send_task"](to="chef", instruction="x", sender="worker", effort="low")
+    assert "keine Stufenwahl" in ohne.get("error", ""), ohne
+    assert len(list((root / "worker" / "inbox").glob("*.json"))) == 1, "abgelehnt = nichts eingereiht"
+
+
+def test_effort_flags_und_auswertung(root: Path) -> None:
+    from app import auto_watcher, verbrauch
+    f = auto_watcher._effort_flags
+    assert f({}) == ""
+    assert f({"effort": "high", "effort_nachlauf": "medium", "effort_erlaubt": ["low", "max"]}) == \
+        " --effort high --effort-nachlauf medium --effort-erlaubt low,max"
+    assert f({"effort": "max; rm -rf ~", "effort_nachlauf": "$(id)", "effort_erlaubt": "low,`id`, MAX"}) == \
+        " --effort-erlaubt low,max"
+    jetzt = datetime.now().astimezone()
+    antworten = [
+        {"responded_at": jetzt.isoformat(), "lauf": {"effort": "high", "modell": "opus"},
+         "verbrauch": {"input_tokens": 1000, "output_tokens": 100, "total_cost_usd": 0.5}},
+        {"responded_at": jetzt.isoformat(), "lauf": {"effort": "high"},
+         "verbrauch": {"input_tokens": 500, "output_tokens": 50, "total_cost_usd": 0.25}},
+        {"responded_at": jetzt.isoformat(), "lauf": {"effort": "low"},
+         "verbrauch": {"input_tokens": 100, "output_tokens": 10, "total_cost_usd": 0.01}},
+        {"responded_at": jetzt.isoformat(), "lauf": {}, "verbrauch": {"total_cost_usd": 9.0}},
+    ]
+    stufen = verbrauch.aggregiere(antworten, jetzt)["stufen"]
+    assert [(s["effort"], s["tasks"]) for s in stufen] == [("high", 2), ("low", 1)], stufen
+    assert abs(stufen[0]["kosten"] - 0.75) < 1e-9, stufen
+    # Ereignis-Log nennt die Stufe bzw. dass sie ignoriert wurde
+    ereignisse.lauf_ereignisse(root, "worker", "task-1", "done", None, 60.0,
+                               {"total_cost_usd": 0.5}, {"effort": "high"})
+    ereignisse.lauf_ereignisse(root, "worker", "task-2", "done", None, 60.0,
+                               {"total_cost_usd": 0.5}, {"effort_ignoriert": True})
+    texte = [e["text"] for e in ereignisse.lies(root, "worker")["eintraege"] if e["art"] == "lauf"]
+    assert any("Effort high" in x for x in texte) and any("Effort ignoriert" in x for x in texte), texte
+
+
 TESTS = [test_watcher_anspruch_trotz_frischer_mailbox_marke,
          test_watcher_herzschlag_schuetzt_weiter,
          test_automatik_aus_kurze_frist_ohne_zaehler,
@@ -418,7 +610,14 @@ TESTS = [test_watcher_anspruch_trotz_frischer_mailbox_marke,
          test_faelliges_ueberlebt_die_aufbewahrungsfrist,
          test_verschieben_per_auswahl,
          test_push_abschaltbar,
-         test_remind_tool_fuer_mensch]
+         test_remind_tool_fuer_mensch,
+         test_effort_kommandozeile,
+         test_effort_rangfolge,
+         test_effort_erreicht_claude,
+         test_alte_claude_version_ohne_effort,
+         test_rollen_effort_und_vorlagen,
+         test_send_task_effort,
+         test_effort_flags_und_auswertung]
 
 
 def main() -> None:

@@ -41,6 +41,53 @@ class RollenFehler(ValueError):
 
 # Modellname für `claude --model` (Issue #62) — wie MODEL_RE im Watcher.
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# Reasoning-Stufe für `claude --effort` (Issue #72) — wie EFFORT_STUFEN im
+# Watcher. Feste Liste: nichts Freies erreicht die Kommandozeile.
+EFFORT_STUFEN = ("low", "medium", "high", "xhigh", "max")
+
+
+def effort_ok(stufe: Any) -> str | None:
+    stufe = str(stufe or "").strip().lower()
+    return stufe if stufe in EFFORT_STUFEN else None
+
+
+def effort_liste(roh: Any) -> list[str]:
+    """`effort_erlaubt` aus agents.yaml (Liste oder Komma-Text) → gültige Stufen."""
+    if isinstance(roh, str):
+        roh = roh.split(",")
+    return [e for e in (effort_ok(x) for x in (roh or [])) if e]
+
+
+# Rollen-Vorlagen (Issue #72): im Echtbetrieb gab es keine einzige Rolle,
+# auch weil man nicht wusste, womit anfangen. Vorschläge für den Dialog
+# („aus Vorlage anlegen") — nichts davon ist von selbst aktiv.
+VORLAGEN: list[dict[str, str]] = [
+    {"name": "routine", "model": "sonnet", "effort": "medium",
+     "beschreibung": "Nachläufe, Rückmeldungen, kleine Korrekturen",
+     "prompt": "Du erledigst eine Routineaufgabe: knapp, ohne Umbauten am Rand. "
+               "Ändere nur, was der Auftrag verlangt, und melde kurz, was du getan hast."},
+    {"name": "entwicklung", "model": "opus", "effort": "high",
+     "beschreibung": "Features und Bugfixes",
+     "prompt": "Du setzt ein Feature um oder behebst einen Fehler. Lies erst den "
+               "betroffenen Code, halte dich an die Muster des Projekts, und prüfe das "
+               "Ergebnis mit den vorhandenen Tests, bevor du fertig meldest."},
+    {"name": "knifflig", "model": "opus", "effort": "max",
+     "beschreibung": "Fehlersuche und Architektur",
+     "prompt": "Du untersuchst ein schwieriges Problem. Sammle Belege, bevor du eine "
+               "Ursache nennst; nenne Annahmen als Annahmen. Ändere nichts, was du "
+               "nicht begründen kannst."},
+    {"name": "doku", "model": "sonnet", "effort": "low",
+     "beschreibung": "Doku und Zusammenfassungen",
+     "prompt": "Du schreibst Dokumentation oder fasst zusammen. Am Code änderst du "
+               "nichts. Schreibe für jemanden, der den Vorgang nicht kennt."},
+]
+
+
+def vorlage_text(vorlage: dict[str, str]) -> str:
+    """Dateitext einer Vorlage — dasselbe Format wie eine gespeicherte Rolle."""
+    return (f"---\nbeschreibung: {vorlage['beschreibung']}\n"
+            f"model: {vorlage['model']}\neffort: {vorlage['effort']}\n---\n"
+            f"{vorlage['prompt']}\n")
 
 
 def _parse(text: str) -> dict[str, Any]:
@@ -84,9 +131,13 @@ def _parse(text: str) -> dict[str, Any]:
     model = meta.get("model")
     if model is not None and not (isinstance(model, str) and MODEL_RE.fullmatch(model.strip())):
         raise RollenFehler("model muss ein Modellname sein (z.B. sonnet, opus)")
+    effort = meta.get("effort")
+    if effort is not None and not effort_ok(effort):
+        raise RollenFehler(f"effort muss eine dieser Stufen sein: {', '.join(EFFORT_STUFEN)}")
     return {
         "beschreibung": str(meta.get("beschreibung") or "").strip(),
         "model": model.strip() if model else None,
+        "effort": effort_ok(effort),
         "permission_mode": mode,
         "allowed_tools": tools,
         "prompt": prompt.strip(),
@@ -120,6 +171,7 @@ def liste_rollen() -> list[dict[str, Any]]:
                 beschreibung=geparst["beschreibung"],
                 permission_mode=geparst["permission_mode"],
                 model=geparst["model"],
+                effort=geparst["effort"],
                 allowed_tools=geparst["allowed_tools"],
                 hat_prompt=bool(geparst["prompt"]),
             )
@@ -164,6 +216,7 @@ def rolle_fuer_task(name: str) -> dict[str, Any]:
         "rollen_permission_mode": rolle["permission_mode"],
         "rollen_tools": rolle["allowed_tools"],
         "rollen_model": rolle.get("model"),
+        "rollen_effort": rolle.get("effort"),
     }
 
 

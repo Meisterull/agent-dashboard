@@ -99,6 +99,18 @@ function LaufDetails({ lauf, log }) {
       onClick={(e) => e.stopPropagation()}
     >
       {lauf?.timeout && <div>⏱ {lauf.timeout}</div>}
+      {/* Issue #72: Reasoning-Stufe des Laufs und woher sie kam */}
+      {lauf?.effort && (
+        <div>
+          🧠 {t("Reasoning {0}", lauf.effort)}
+          {lauf.effort_quelle ? ` (${t("aus: {0}", lauf.effort_quelle)})` : ""}
+        </div>
+      )}
+      {lauf?.effort_ignoriert && (
+        <div className="text-amber-600 dark:text-amber-400">
+          🧠 {t("Reasoning-Stufe ignoriert — Claude Code auf dieser Maschine kennt --effort noch nicht")}
+        </div>
+      )}
       {(lauf?.verweigert || []).map((v, i) => (
         <div key={i} className="break-all">
           ⚠ {t("verweigert")}: <span className="font-mono">{v.tool}</span>
@@ -870,6 +882,12 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                   {(tasks.verbrauch.modelle || []).map((m) => (
                     <div key={m.modell} className="font-mono">
                       {m.modell}: {m.tasks} · {fmtTok(m.tokens)} Tok · {m.kosten.toFixed(2)} $
+                    </div>
+                  ))}
+                  {/* Issue #72: … und welche Reasoning-Stufe */}
+                  {(tasks.verbrauch.stufen || []).map((s) => (
+                    <div key={s.effort} className="font-mono">
+                      🧠 {s.effort}: {s.tasks} · {fmtTok(s.tokens)} Tok · {s.kosten.toFixed(2)} $
                     </div>
                   ))}
                 </div>

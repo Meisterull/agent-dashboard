@@ -107,6 +107,9 @@ const antwortMitLauf = {
     timeout: "Timeout: 900s ohne Lebenszeichen",
     fortsetzbar: true,
     verweigert: [{ tool: "Bash", eingabe: "cat /etc/shadow" }],
+    // Reasoning-Stufe des Laufs (Issue #72)
+    effort: "high",
+    effort_quelle: "rolle",
   },
 };
 
@@ -139,7 +142,17 @@ function fetchDoppel(url, opt = {}) {
     }
     return json({});
   }
-  if (url === "/api/rollen") return json({ rollen: [] });
+  // Rollen-Dialog (Issue #72): eine gespeicherte Rolle, zwei Vorlagen — eine
+  // davon heißt wie die gespeicherte und wird deshalb nicht mehr angeboten.
+  if (url === "/api/rollen")
+    return json({
+      rollen: [{ name: "routine", beschreibung: "Nachläufe", model: "sonnet", effort: "medium", hat_prompt: true }],
+      vorlagen: [
+        { name: "routine", beschreibung: "Nachläufe", model: "sonnet", effort: "medium", text: "---\nmodel: sonnet\n---\nx\n" },
+        { name: "doku", beschreibung: "Doku und Zusammenfassungen", model: "sonnet", effort: "low",
+          text: "---\nbeschreibung: Doku und Zusammenfassungen\nmodel: sonnet\neffort: low\n---\nDu schreibst Dokumentation.\n" },
+      ],
+    });
   if (url === "/api/zeitplaene") return json({ plaene: [] });
   if (url === "/api/agents") return json({ agents: ["PMNB029", "erp"] });
   // Automatik an, reagiert aber nur auf Tasks → die zwei Nachrichten oben

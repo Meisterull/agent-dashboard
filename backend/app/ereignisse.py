@@ -338,6 +338,12 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
             teile.append(f"{kosten:.2f} $")
         if lauf.get("kontext"):
             teile.append(f"Kontext {int(lauf['kontext']) // 1000}k")
+        # Issue #72: Reasoning-Stufe des Laufs — bzw. dass die Claude-Code-
+        # Version auf der Maschine den Schalter noch nicht kennt
+        if lauf.get("effort"):
+            teile.append(f"Effort {lauf['effort']}")
+        elif lauf.get("effort_ignoriert"):
+            teile.append("Effort ignoriert (Claude Code zu alt)")
         # Issue #55: auffälliges Verhältnis Kosten zu Dauer (kalter Cache,
         # riesiger Kontext) — gelb statt unauffällig.
         teuer = bool(kosten is not None and kosten >= TEUER_AB_USD and dauer is not None
@@ -351,6 +357,7 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
             task_id=task_id, teuer=teuer or None,
             status=status, dauer=dauer, tokens=tokens or None, kosten=kosten,
             kontext=lauf.get("kontext"), modell=lauf.get("modell"),
+            effort=lauf.get("effort"),
             session_id=lauf.get("session_id"), nachgetragen=nachgetragen or None))
     if lauf.get("sitzung"):
         grund = str(lauf.get("sitzung_grund") or "")

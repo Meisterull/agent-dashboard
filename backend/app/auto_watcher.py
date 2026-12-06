@@ -162,6 +162,12 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
                                             conn.get("model_nachlauf")),
         "modelle_erlaubt": _erstes_gesetztes(agent.get("modelle_erlaubt"),
                                              conn.get("modelle_erlaubt")),
+        # Reasoning-Stufe (Issue #72)
+        "effort": _erstes_gesetztes(agent.get("effort"), conn.get("effort")),
+        "effort_nachlauf": _erstes_gesetztes(agent.get("effort_nachlauf"),
+                                             conn.get("effort_nachlauf")),
+        "effort_erlaubt": _erstes_gesetztes(agent.get("effort_erlaubt"),
+                                            conn.get("effort_erlaubt")),
         "resume": _erstes_gesetztes(agent.get("resume"), conn.get("resume")),
         "resume_max_pause": _erstes_gesetztes(agent.get("resume_max_pause"),
                                               conn.get("resume_max_pause")),
@@ -228,6 +234,29 @@ def _modell_flags(cfg: dict[str, Any]) -> str:
     namen = [str(m).strip() for m in (erlaubt or []) if _MODEL_RE.fullmatch(str(m).strip())]
     if namen:
         teile += f" --modelle-erlaubt {','.join(namen)}"
+    return teile
+
+
+_EFFORT_STUFEN = ("low", "medium", "high", "xhigh", "max")
+
+
+def _effort_flags(cfg: dict[str, Any]) -> str:
+    """--effort & Co. aus agents.yaml (Issue #72). Geprüft wird gegen die
+    feste Liste — nichts Freies gelangt in die Remote-Shell."""
+    def ok(wert: Any) -> str | None:
+        wert = str(wert or "").strip().lower()
+        return wert if wert in _EFFORT_STUFEN else None
+
+    teile = ""
+    for feld, flag in (("effort", "--effort"), ("effort_nachlauf", "--effort-nachlauf")):
+        if ok(cfg.get(feld)):
+            teile += f" {flag} {ok(cfg.get(feld))}"
+    erlaubt = cfg.get("effort_erlaubt")
+    if isinstance(erlaubt, str):
+        erlaubt = erlaubt.split(",")
+    stufen = [ok(e) for e in (erlaubt or []) if ok(e)]
+    if stufen:
+        teile += f" --effort-erlaubt {','.join(stufen)}"
     return teile
 
 
@@ -626,7 +655,8 @@ class AutoWatcherManager:
                         if isinstance(tools, (list, tuple)):
                             tools = ",".join(str(t).strip() for t in tools if str(t).strip())
                         cmd += f" --allowed-tools {shlex.quote(str(tools))}"
-                    cmd += _resume_flags(cfg) + _zeit_flags(cfg) + _modell_flags(cfg)
+                    cmd += (_resume_flags(cfg) + _zeit_flags(cfg) + _modell_flags(cfg)
+                            + _effort_flags(cfg))
                     # Freigaben über das Dashboard (Issue #56): eingeschaltet
                     # im Panel; der MCP-Servername auf dem Agenten-PC ist
                     # „dashboard" (setup_agent_pc.sh), abweichend per

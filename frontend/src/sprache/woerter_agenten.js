@@ -71,6 +71,15 @@ export default {
 
   // AgentsPanel.jsx — Dialoge (bestaetigen/melden)
   "Task schließen": "Close task",
+  // Issue #72 — Reasoning-Stufe (Effort) je Rolle und Lauf
+  "Aus Vorlage anlegen:": "Create from a template:",
+  "Reasoning": "Reasoning",
+  "Höhere Stufe = gründlicher, kostet aber mehr Tokens. low: Doku, Zusammenfassungen · medium: Routine · high: Features, Bugfixes · xhigh/max: Fehlersuche, Architektur. Ohne Stufe gilt die des Agenten bzw. der Maschine.":
+    "Higher level = more thorough, but costs more tokens. low: docs, summaries · medium: routine · high: features, bug fixes · xhigh/max: debugging, architecture. Without a level, the agent's or the machine's setting applies.",
+  "Reasoning {0}": "Reasoning {0}",
+  "aus: {0}": "from: {0}",
+  "Reasoning-Stufe ignoriert — Claude Code auf dieser Maschine kennt --effort noch nicht":
+    "Reasoning level ignored — Claude Code on this machine does not know --effort yet",
   // Issue #70 — Erinnerungen an den Menschen (Banner, Liste, Einstellung)
   "{0} wollte sich erinnern — dort liest gerade niemand: {1}":
     "{0} wanted to remind itself — nobody is reading there right now: {1}",

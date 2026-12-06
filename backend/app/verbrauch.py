@@ -67,6 +67,7 @@ def aggregiere(responses: list[dict[str, Any]],
     for zurueck in range(TAGE_ANZEIGE):
         tage[(jetzt - timedelta(days=zurueck)).date().isoformat()] = _leer()
     modelle: dict[str, dict[str, Any]] = {}  # je Modell über die 7 Tage (Issue #62)
+    stufen: dict[str, dict[str, Any]] = {}   # je Reasoning-Stufe (Issue #72)
     for r in responses:
         if not isinstance(r, dict):
             continue
@@ -84,6 +85,9 @@ def aggregiere(responses: list[dict[str, Any]],
             if lauf.get("modell") and isinstance(r.get("verbrauch"), dict):
                 _addiere(modelle.setdefault(str(lauf["modell"])[:64], _leer()),
                          r.get("verbrauch"))
+            if lauf.get("effort") and isinstance(r.get("verbrauch"), dict):
+                _addiere(stufen.setdefault(str(lauf["effort"])[:16], _leer()),
+                         r.get("verbrauch"))
         if wann.date() == jetzt.date():
             _addiere(heute, r.get("verbrauch"))
         if wann >= fenster_ab:
@@ -94,6 +98,8 @@ def aggregiere(responses: list[dict[str, Any]],
         "tage": [{"datum": d, **tage[d]} for d in sorted(tage, reverse=True)],
         "modelle": [{"modell": m, **modelle[m]}
                     for m in sorted(modelle, key=lambda m: -modelle[m]["kosten"])],
+        "stufen": [{"effort": e, **stufen[e]}
+                   for e in sorted(stufen, key=lambda e: -stufen[e]["kosten"])],
         "schwelle": int(schwelle or 0),
         "ueber_schwelle": bool(schwelle) and fenster["tokens"] >= int(schwelle),
     }

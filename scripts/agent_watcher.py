@@ -162,6 +162,63 @@ def wirksames_modell(agent_model=None, rollen_model=None, task_model=None,
         return modell_ok(agent_model), "agent"
     return None, ""
 
+
+# Reasoning-Stufe für `claude --effort` (Issue #72). Feste Liste: was hier
+# nicht drinsteht, erreicht die Kommandozeile nie.
+EFFORT_STUFEN = ("low", "medium", "high", "xhigh", "max")
+
+
+def effort_ok(stufe) -> "str | None":
+    stufe = str(stufe or "").strip().lower()
+    return stufe if stufe in EFFORT_STUFEN else None
+
+
+def wirksamer_effort(agent_effort=None, rollen_effort=None, task_effort=None,
+                     erlaubt=None, nachlauf_effort=None,
+                     ist_nachlauf: bool = False) -> "tuple[str | None, str]":
+    """Reasoning-Stufe eines Laufs (Issue #72) → (Stufe oder None, Herkunft).
+
+    Dieselbe Rangfolge wie beim Modell: Task (nur Stufen aus `effort_erlaubt`
+    des Agenten — sonst bestellte jeder Auftraggeber `max`) > Rolle >
+    Nachlauf-Stufe (Fortsetzung nach Rückfrage / Weckruf) > Agent > None
+    (= was auf der Maschine eingestellt ist)."""
+    erlaubt = {e for e in (effort_ok(x) for x in (erlaubt or [])) if e}
+    task_effort = effort_ok(task_effort)
+    if task_effort and task_effort in erlaubt:
+        return task_effort, "task"
+    if effort_ok(rollen_effort):
+        return effort_ok(rollen_effort), "rolle"
+    if ist_nachlauf and effort_ok(nachlauf_effort):
+        return effort_ok(nachlauf_effort), "nachlauf"
+    if effort_ok(agent_effort):
+        return effort_ok(agent_effort), "agent"
+    return None, ""
+
+
+# Schalter, die es erst in neueren Claude-Code-Versionen gibt. Eine alte
+# Version bräche mit „unknown option" ab — der Lauf scheiterte, nur weil auf
+# einer Maschine noch kein Update lief. Darum einmal je Binary in der Hilfe
+# nachsehen (Fähigkeitsprüfung) und Unbekanntes weglassen.
+NEUE_SCHALTER = {"effort": "--effort"}
+_KANN: dict = {}
+
+
+def claude_kann(claude_bin: str) -> frozenset:
+    """Welche der NEUEN_SCHALTER kennt dieses claude? (aus `claude --help`,
+    einmal je Binary gemerkt). Lässt sich die Hilfe nicht lesen, gilt keiner
+    als bekannt — ein Lauf ohne den Schalter ist besser als ein gescheiterter."""
+    if claude_bin not in _KANN:
+        kann = set()
+        try:
+            aus = subprocess.run([claude_bin, "--help"], stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=30)
+            hilfe = (aus.stdout or "") + (aus.stderr or "")
+            kann = {name for name, schalter in NEUE_SCHALTER.items() if schalter in hilfe}
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _KANN[claude_bin] = frozenset(kann)
+    return _KANN[claude_bin]
+
 # Muss zur Allowlist in app/mailbox.py passen — sender wird in Pfade gejoint.
 AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
@@ -646,7 +703,8 @@ def baue_claude_cmd(claude_bin: str,
                     resume_id: str | None = None,
                     model: str | None = None,
                     fallback_model: str | None = None,
-                    freigabe_tool: str | None = None) -> list[str]:
+                    freigabe_tool: str | None = None,
+                    effort: str | None = None) -> list[str]:
     """Kommandozeile für einen headless-Lauf — die instruction kommt über STDIN.
 
     Review P1-3 (löst zugleich das alte Issue #20 gründlicher): Auf Windows
@@ -679,6 +737,9 @@ def baue_claude_cmd(claude_bin: str,
         cmd += ["--model", modell_ok(model)]
         if modell_ok(fallback_model) and modell_ok(fallback_model) != modell_ok(model):
             cmd += ["--fallback-model", modell_ok(fallback_model)]
+    # Reasoning-Stufe (Issue #72) — nur aus der festen Liste.
+    if effort_ok(effort):
+        cmd += ["--effort", effort_ok(effort)]
     return cmd
 
 
@@ -753,7 +814,8 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
                timeout: float | None = None,
                leerlauf: float | None = None,
                model: str | None = None,
-               fallback_model: str | None = None) -> tuple[str, str, int]:
+               fallback_model: str | None = None,
+               effort: str | None = None) -> tuple[str, str, int]:
     """Gibt (result, log, returncode) zurück.
 
     `timeout`/`leerlauf` (Issue #38): Wanduhr-Deckel und Leerlauf-Grenze in
@@ -789,9 +851,18 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
     """
     if dry_run:
         return f"[dry-run] hätte ausgeführt: {instruction}", "", 0
+    # Reasoning-Stufe (Issue #72): kennt die Claude-Code-Version den Schalter
+    # nicht, läuft der Task ohne ihn — mit Vermerk statt mit Fehlschlag.
+    effort = effort_ok(effort)
+    if effort and "effort" not in claude_kann(claude_bin):
+        effort = None
+        if lauf_out is not None:
+            lauf_out["effort_ignoriert"] = True
+    elif effort and lauf_out is not None:
+        lauf_out["effort"] = effort
     cmd = baue_claude_cmd(claude_bin, permission_mode, allowed_tools,
                           append_system_prompt, resume_id, model, fallback_model,
-                          LAUF_EINST.get("freigabe_tool"))
+                          LAUF_EINST.get("freigabe_tool"), effort=effort)
     # Während Claude Code auf eine Freigabe wartet, kommt kein Event — der
     # Leerlauf-Wächter darf in der Zeit nicht zuschlagen (Issue #56).
     if LAUF_EINST.get("freigabe_tool") and LAUF_EINST.get("freigabe_timeout"):
@@ -1329,7 +1400,9 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
                        lauf_meta: "dict | None" = None,
                        model: "str | None" = None,
                        fallback_model: "str | None" = None,
-                       model_quelle: str = "") -> "tuple[str, str, int]":
+                       model_quelle: str = "",
+                       effort: "str | None" = None,
+                       effort_quelle: str = "") -> "tuple[str, str, int]":
     """run_claude mit Gedächtnis: setzt — wenn erlaubt und sinnvoll — die
     Sitzung dieses Verzeichnisses (bzw. Vorgangs, `thread`) fort, sonst
     beginnt eine neue.
@@ -1370,7 +1443,7 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
                           permission_mode, allowed_tools, rollen_prompt,
                           verbrauch_out=verbrauch, resume_id=resume_id,
                           lauf_out=lauf, timeout=timeout, leerlauf=leerlauf,
-                          model=model, fallback_model=fallback_model)
+                          model=model, fallback_model=fallback_model, effort=effort)
 
     if not aktiv:
         result, err, rc = starte(voll, None)
@@ -1442,9 +1515,12 @@ def run_claude_sitzung(resume: "dict | None", agent: str, task_id: str,
         lauf_meta["sitzung_grund"] = grund
         if behalten and lauf.get("timeout"):
             lauf_meta["fortsetzbar"] = True
-    for feld in ("session_id", "kontext", "timeout", "verweigert", "modell"):
+    for feld in ("session_id", "kontext", "timeout", "verweigert", "modell",
+                 "effort", "effort_ignoriert"):
         if lauf.get(feld):
             lauf_meta[feld] = lauf[feld]
+    if effort_quelle and (lauf.get("effort") or lauf.get("effort_ignoriert")):
+        lauf_meta["effort_quelle"] = effort_quelle
     if thread_name(thread):
         lauf_meta["thread"] = thread_name(thread)
     if model_quelle:
@@ -2275,6 +2351,10 @@ def mcp_loop(url: str, agent: str, claude_bin: str, workdir: Path, interval: flo
                     einst.get("model"), claimed.get("rollen_model"), claimed.get("model"),
                     einst.get("modelle_erlaubt"), einst.get("model_nachlauf"),
                     bool(claimed.get("nachtraege") or claimed.get("weckruf")))
+                stufe, stufe_quelle = wirksamer_effort(
+                    einst.get("effort"), claimed.get("rollen_effort"), claimed.get("effort"),
+                    einst.get("effort_erlaubt"), einst.get("effort_nachlauf"),
+                    bool(claimed.get("nachtraege") or claimed.get("weckruf")))
                 wahl = projekt_aufloesen(workdir, projekt, einst.get("project_fallback"),
                                          bool(claimed.get("nachtraege")))
                 task_dir, wd_fehler = wahl["dir"], wahl["fehler"]
@@ -2335,7 +2415,8 @@ def mcp_loop(url: str, agent: str, claude_bin: str, workdir: Path, interval: flo
                             leerlauf=einst.get("leerlauf"),
                             lauf_meta=lauf_meta,
                             model=modell, fallback_model=einst.get("fallback_model"),
-                            model_quelle=modell_quelle)
+                            model_quelle=modell_quelle,
+                            effort=stufe, effort_quelle=stufe_quelle)
                         status = "done" if rc == 0 else "error"
                     except Exception as exc:  # noqa: BLE001 — alles zurückmelden
                         result, err, status = "", repr(exc), "error"
@@ -2497,6 +2578,10 @@ def process_once(inbox: Path, processing: Path, outbox: Path,
                 einst.get("model"), task.get("rollen_model"), task.get("model"),
                 einst.get("modelle_erlaubt"), einst.get("model_nachlauf"),
                 bool(task.get("nachtraege") or task.get("weckruf")))
+            stufe, stufe_quelle = wirksamer_effort(
+                einst.get("effort"), task.get("rollen_effort"), task.get("effort"),
+                einst.get("effort_erlaubt"), einst.get("effort_nachlauf"),
+                bool(task.get("nachtraege") or task.get("weckruf")))
             # Datei-Transport: keine Rückfrage möglich — Namens-Treffer und
             # `project_fallback: basis` greifen trotzdem (#54).
             wahl = projekt_aufloesen(workdir, task.get("project"),
@@ -2527,7 +2612,8 @@ def process_once(inbox: Path, processing: Path, outbox: Path,
                     leerlauf=einst.get("leerlauf"),
                     lauf_meta=lauf_meta,
                     model=modell, fallback_model=einst.get("fallback_model"),
-                    model_quelle=modell_quelle)
+                    model_quelle=modell_quelle,
+                    effort=stufe, effort_quelle=stufe_quelle)
                 status = "done" if rc == 0 else "error"
                 if status == "error":
                     result = fehler_result(result, err)
@@ -2660,6 +2746,13 @@ def main() -> int:
                     help="Komma-Liste der Modelle, die ein Task per `model` bestellen darf")
     ap.add_argument("--model-nachlauf", default=None,
                     help="günstigeres Modell für Fortsetzungen nach Rückfrage und Weckrufe")
+    ap.add_argument("--effort", default=None,
+                    help="Reasoning-Stufe der Läufe (claude --effort): "
+                         + " | ".join(EFFORT_STUFEN) + " (Issue #72)")
+    ap.add_argument("--effort-erlaubt", default="",
+                    help="Komma-Liste der Stufen, die ein Task per `effort` bestellen darf")
+    ap.add_argument("--effort-nachlauf", default=None,
+                    help="Stufe für Fortsetzungen nach Rückfrage und Weckrufe")
     ap.add_argument("--project-fallback", choices=["basis"], default=None,
                     help="fehlendes project-Verzeichnis: im Basisverzeichnis laufen "
                          "statt Rückfrage (Issue #54)")
@@ -2692,6 +2785,10 @@ def main() -> int:
              "modelle_erlaubt": [m.strip() for m in args.modelle_erlaubt.split(",")
                                  if m.strip()],
              "model_nachlauf": modell_ok(args.model_nachlauf),
+             "effort": effort_ok(args.effort),
+             "effort_erlaubt": [e for e in (effort_ok(x) for x in args.effort_erlaubt.split(","))
+                                if e],
+             "effort_nachlauf": effort_ok(args.effort_nachlauf),
              "zustellung": args.zustellung,
              "zustellung_push": args.zustellung_push}
 

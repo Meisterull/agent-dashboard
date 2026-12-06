@@ -135,6 +135,19 @@ def _darf_ereignisse_lesen(identity: str, ziel: str) -> bool:
     return False
 
 
+def _effort_erlaubt(agent: str) -> list[str]:
+    """agents.yaml `effort_erlaubt` des Empfängers (Issue #72): welche
+    Reasoning-Stufen ein Auftraggeber per send_task(effort=…) bestellen darf."""
+    try:
+        cfg = next((a for a in load_agents_full() if a.get("name") == agent), None) or {}
+    except Exception:  # noqa: BLE001
+        return []
+    roh = cfg.get("effort_erlaubt")
+    if roh is None:
+        roh = (cfg.get("connection") or {}).get("effort_erlaubt")
+    return rollen.effort_liste(roh)
+
+
 def _modelle_erlaubt(agent: str) -> list[str]:
     """agents.yaml `modelle_erlaubt` des Empfängers (Issue #62): welche
     Modelle ein Auftraggeber per send_task(model=…) bestellen darf."""
@@ -433,6 +446,7 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             thread: str | None = None,
             timeout: int | None = None,
             model: str | None = None,
+            effort: str | None = None,
         ) -> dict:
             """Einen Arbeitsauftrag in die Inbox eines Agenten legen.
 
@@ -470,6 +484,12 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             Modell (z.B. "sonnet" für Doku/Nachträge). Geht nur mit Modellen,
             die der Empfänger freigibt (agents.yaml `modelle_erlaubt`); meist
             weglassen — Rolle und Agent bringen ihr Modell selbst mit.
+
+            `effort` (optional) bestellt eine Reasoning-Stufe: low | medium |
+            high | xhigh | max. Höher = gründlicher, aber teurer. Geht nur mit
+            Stufen, die der Empfänger freigibt (agents.yaml `effort_erlaubt`);
+            meist weglassen — die Rolle (list_rollen zeigt ihre Stufe) und der
+            Agent bringen ihre Stufe selbst mit.
             """
             try:
                 absender = ident(sender, "sender") if identity else (sender or "orchestrator")
@@ -540,8 +560,17 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 if not rollen.MODEL_RE.fullmatch(modell) or modell not in erlaubt:
                     return {"error": f"model {modell!r} ist für {to} nicht freigegeben — "
                                      f"erlaubt: {', '.join(erlaubt) or '(keine Modellwahl je Task)'}"}
+            stufe = str(effort or "").strip().lower() or None
+            if stufe:
+                frei = _effort_erlaubt(to)
+                if stufe not in rollen.EFFORT_STUFEN:
+                    return {"error": f"effort {effort!r} gibt es nicht — Stufen: "
+                                     f"{', '.join(rollen.EFFORT_STUFEN)}"}
+                if stufe not in frei:
+                    return {"error": f"effort {stufe!r} ist für {to} nicht freigegeben — "
+                                     f"erlaubt: {', '.join(frei) or '(keine Stufenwahl je Task)'}"}
             _log(kanal, "send_task", to=to, sender=absender, rolle=rolle,
-                 nicht_vor=nicht_vor, thread=faden, timeout=frist,
+                 nicht_vor=nicht_vor, thread=faden, timeout=frist, effort=stufe,
                  zeichen=len(instruction))
             task = Task(
                 task_id=new_id("task"),
@@ -554,6 +583,7 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 thread=faden,
                 timeout=frist,
                 model=modell,
+                effort=stufe,
                 vorgang=vorgang,
                 parent_task_id=parent_id,
                 **rollen_felder,
@@ -563,14 +593,16 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                     **({"rolle": rolle} if rolle else {}),
                     **({"nicht_vor": nicht_vor} if nicht_vor else {}),
                     **({"thread": faden} if faden else {}),
-                    **({"model": modell} if modell else {})}
+                    **({"model": modell} if modell else {}),
+                    **({"effort": stufe} if stufe else {})}
 
     if on("list_rollen"):
         @werkzeug
         def list_rollen() -> list[dict]:
-            """Verfügbare Rollen für send_task(rolle=…) — Name, Beschreibung
-            und ob sie Rechte einschränkt. Rollen pflegt der Mensch im
-            Dashboard (Agenten-Panel → Rollen)."""
+            """Verfügbare Rollen für send_task(rolle=…) — Name, Beschreibung,
+            Modell und Reasoning-Stufe (`effort`) der Rolle und ob sie Rechte
+            einschränkt. Rollen pflegt der Mensch im Dashboard (Agenten-Panel
+            → Rollen)."""
             _log(kanal, "list_rollen")
             return rollen.liste_rollen()
 

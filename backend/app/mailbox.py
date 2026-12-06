@@ -202,6 +202,10 @@ class Task:
     # `model` bestellt der Auftraggeber (nur aus der Allowlist des Agenten).
     rollen_model: Optional[str] = None
     model: Optional[str] = None
+    # Reasoning-Stufe des Laufs (Issue #72), gleiche Aufteilung: `rollen_effort`
+    # aus der Rolle, `effort` vom Auftraggeber (nur aus `effort_erlaubt`).
+    rollen_effort: Optional[str] = None
+    effort: Optional[str] = None
     # Vorgangs-Ansicht (Issue #58): `vorgang` = thread, sonst der Vorgang des
     # Tasks, aus dem heraus dieser entstand (`parent_task_id`), sonst eigener.
     vorgang: Optional[str] = None

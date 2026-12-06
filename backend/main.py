@@ -1792,7 +1792,10 @@ class RolleIn(BaseModel):
 
 @app.get("/api/rollen")
 async def rollen_liste() -> dict:
-    return {"rollen": rollen.liste_rollen()}
+    # Vorlagen (Issue #72): Vorschläge für den Dialog, nichts davon ist aktiv
+    return {"rollen": rollen.liste_rollen(),
+            "vorlagen": [{**v, "text": rollen.vorlage_text(v)} for v in rollen.VORLAGEN],
+            "effort_stufen": list(rollen.EFFORT_STUFEN)}
 
 
 @app.get("/api/rollen/{name}")
