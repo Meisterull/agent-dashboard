@@ -120,6 +120,11 @@ def lies_snapshot(root: Path) -> dict[str, dict[str, Any]]:
                 "text": str(env.get("hinweis") or env.get("text") or ""),
             }
         elif kind == "message":
+            # Issue #70: die Nachricht „zum Nachlesen" einer Erinnerung an den
+            # Menschen pusht nicht noch einmal — die Erinnerung selbst hat
+            # ihre eigene Meldung mit Knöpfen (und ihren eigenen Aus-Schalter).
+            if env.get("erinnerung_mensch"):
+                continue
             nachrichten[env_id] = {
                 "sender": env.get("sender") or "?",
                 "text": str(env.get("text") or ""),

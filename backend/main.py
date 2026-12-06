@@ -244,6 +244,19 @@ async def _events_start() -> None:
 
 
 ERINNERUNG_TAKT = float(os.environ.get("ERINNERUNG_TAKT", "30"))
+# Issue #70: „dort ist niemand" = Automatik aus UND seit so vielen Minuten hat
+# keine Sitzung über den MCP-Kanal das Postfach abgefragt (Marke .aktiv).
+ERINNERUNG_NIEMAND_MIN = float(os.environ.get("ERINNERUNG_NIEMAND_MIN", "15"))
+
+
+def _niemand_da(name: str, laufend: set[str]) -> bool:
+    if name in laufend:
+        return False
+    try:
+        seit = Mailbox(MAILBOXES, name).sekunden_seit_lebenszeichen()
+    except (ValueError, OSError):
+        return False
+    return seit is None or seit > ERINNERUNG_NIEMAND_MIN * 60
 _erinnerung_task: asyncio.Task | None = None
 
 
@@ -252,12 +265,24 @@ async def _erinnerungen_schleife() -> None:
     auch verspätete: nach einem Neustart wird nachgeholt."""
     while True:
         try:
-            an = load_settings().get("automatik") or {}
+            settings = load_settings()
+            an = settings.get("automatik") or {}
+            laufend = auto_watcher.manager.laufende()   # IST-Zustand, im Loop gelesen
             zugestellt = await asyncio.to_thread(
-                erinnerungen.stelle_faellige_zu, MAILBOXES, lambda name: bool(an.get(name)))
+                erinnerungen.stelle_faellige_zu, MAILBOXES, lambda name: bool(an.get(name)),
+                None, lambda name: _niemand_da(name, laufend))
             for e in zugestellt:
                 print(f"{_log_zeit()} [erinnerung] {e['agent']}: {e['id']} zugestellt "
-                      f"als {e['art']}", flush=True)
+                      f"als {e['art']}"
+                      + (" (beim Menschen fällig)" if e.get("mensch") == "faellig" else ""),
+                      flush=True)
+                # Issue #70: was beim Menschen fällig ist, kommt aufs Handy —
+                # mit Knöpfen. Abgeschaltet bleibt die Anzeige im Banner.
+                if (e.get("mensch") == erinnerungen.M_FAELLIG
+                        and erinnerungen.push_erlaubt(settings, e["agent"])):
+                    m = erinnerungen.push_meldung(e)
+                    await push.sende_an_alle(m["titel"], m["text"], tag=m["tag"],
+                                             url=m["url"], extra=m["extra"])
         except Exception as exc:  # noqa: BLE001 — die Schleife darf nie sterben
             print(f"{_log_zeit()} [erinnerung] Fehler: {exc}", flush=True)
         # Tagesbericht (Issue #63): derselbe Takt, eine Meldung am Tag
@@ -454,6 +479,8 @@ class SettingsIn(BaseModel):
     liegezeit: dict | None = None
     # Tagesbericht (Issue #63) — Felder siehe tagesbericht.STANDARD
     tagesbericht: dict | None = None
+    # Push für Erinnerungen an den Menschen (Issue #70): {an, ohne, pause_bis}
+    erinnerung_push: dict | None = None
 
 
 # --- Health / Agenten / Tasks ---------------------------------------------
@@ -709,6 +736,40 @@ async def erinnerung_loeschen(name: str, eid: str) -> dict:
     _agent_base(name)
     try:
         return await asyncio.to_thread(erinnerungen.loesche, MAILBOXES, name, eid)
+    except erinnerungen.ErinnerungFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class MenschAktionIn(BaseModel):
+    aktion: str
+    when: str | None = None
+
+
+@app.get("/api/erinnerungen/mensch")
+async def erinnerungen_mensch(erledigte: bool = False) -> dict:
+    """„Meine Erinnerungen" (Issue #70): was Agenten dem Menschen hinterlegt
+    haben, über alle Mailboxen — dazu eigene Erinnerungen von Agenten, bei
+    denen zum Termin niemand war."""
+    liste = await asyncio.to_thread(erinnerungen.fuer_mensch, MAILBOXES, erledigte)
+    return {"erinnerungen": liste,
+            "faellig": sum(1 for e in liste if e["zustand"] == erinnerungen.M_FAELLIG),
+            "push": erinnerungen.push_einstellung(load_settings())}
+
+
+@app.post("/api/erinnerungen/mensch/{name}/{eid}")
+async def erinnerung_mensch_aktion(name: str, eid: str, body: MenschAktionIn) -> dict:
+    """erledigt | spaeter (1 h) | morgen | montag | wann (+when) — auch direkt
+    aus der Push-Meldung. `stumm` bestellt den Push für diesen Agenten ab
+    (die Erinnerung selbst bleibt fällig und steht weiter im Banner)."""
+    _agent_base(name)
+    if body.aktion == "stumm":
+        einst = erinnerungen.push_einstellung(load_settings())
+        einst["ohne"] = sorted({*(einst.get("ohne") or []), name})
+        save_settings({"erinnerung_push": einst})
+        return {"agent": name, "stumm": True}
+    try:
+        return await asyncio.to_thread(
+            erinnerungen.mensch_aktion, MAILBOXES, name, eid, body.aktion, body.when)
     except erinnerungen.ErinnerungFehler as exc:
         raise HTTPException(400, str(exc)) from exc
 

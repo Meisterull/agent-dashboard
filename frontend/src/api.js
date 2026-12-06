@@ -111,6 +111,16 @@ export const legeErinnerungAn = (agent, when, text) =>
 export const verschiebeErinnerung = (agent, id, when) =>
   jsend(erinnerungUrl(agent, id), "PUT", { when });
 export const loescheErinnerung = (agent, id) => jsend(erinnerungUrl(agent, id), "DELETE");
+// Erinnerungen an den Menschen (Issue #70): über alle Agenten; aktion =
+// erledigt | spaeter | morgen | montag | wann (+when) | stumm
+export const getMenschErinnerungen = (erledigte = false) =>
+  jget(`/api/erinnerungen/mensch${erledigte ? "?erledigte=1" : ""}`);
+export const menschErinnerungAktion = (agent, id, aktion, when) =>
+  jsend(
+    `/api/erinnerungen/mensch/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`,
+    "POST",
+    { aktion, when },
+  );
 // Liegende Tasks (Issue #59): automatik (Einmal-Lauf) | spaeter | pause
 export const liegezeitAktion = (agent, aktion) =>
   jsend(`/api/liegezeit/${encodeURIComponent(agent)}`, "POST", { aktion });

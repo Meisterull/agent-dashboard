@@ -17,6 +17,15 @@ wiederholen sich, und einen einmaligen Termin kennen sie nicht.
   * Zugestellt wird mit Absender `orchestrator`: das Ergebnis eines
     Erinnerungs-Tasks erreicht so den Menschen (Panel + Push).
 
+Erinnerungen an den MENSCHEN (Issue #70): `fuer="mensch"` — zum Termin landet
+nichts in der Inbox des Agenten. Der Eintrag wird beim Menschen fällig
+(`mensch: "faellig"` → Banner, Push mit Knöpfen, Liste „Meine Erinnerungen")
+und bleibt es, bis er „erledigt" sagt oder verschiebt (`mensch: "spaeter"`,
+`mensch_wieder`). Zum Nachlesen geht einmal eine Nachricht des anlegenden
+Agenten an den Orchestrator. Dasselbe passiert mit einer EIGENEN Erinnerung
+eines Agenten, bei dem zum Termin niemand ist (Automatik aus, keine Sitzung
+fragt das Postfach ab): sie liegt sonst unbemerkt in seiner Inbox.
+
 Nur Standardlib.
 """
 from __future__ import annotations
@@ -25,7 +34,7 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime, time as uhrzeit
+from datetime import datetime, time as uhrzeit, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -37,6 +46,13 @@ STANDARD_UHRZEIT = uhrzeit(8, 0)
 MAX_OFFEN = 200
 MAX_TEXT = 4000
 ERLEDIGT_TAGE = 30.0
+MENSCH = "mensch"
+# Zustände des Felds `mensch` (Issue #70)
+M_FAELLIG, M_SPAETER, M_ERLEDIGT = "faellig", "spaeter", "erledigt"
+SPAETER_MINUTEN = 60
+# Push-Einstellung (settings.json `erinnerung_push`): Default AN — eine
+# ausdrücklich angelegte Erinnerung, die niemand bekommt, ist genau der Fehler.
+PUSH_STANDARD: dict[str, Any] = {"an": True, "ohne": [], "pause_bis": None}
 _ID_RE = re.compile(r"^erin-[0-9a-f]{10}$")
 
 
@@ -75,12 +91,18 @@ def _speichere(box: Mailbox, eintraege: list[dict[str, Any]]) -> None:
 
 def lege_an(root: str | os.PathLike, agent: str, when: Any, text: str,
             project: str | None = None, als: str | None = None,
-            von: str | None = None, thread: str | None = None) -> dict[str, Any]:
+            von: str | None = None, thread: str | None = None,
+            fuer: str | None = None) -> dict[str, Any]:
     text = str(text or "").strip()
     if not text:
         raise ErinnerungFehler("text fehlt — woran soll erinnert werden?")
     if als not in (None, "", "task", "message"):
         raise ErinnerungFehler('als muss "task" oder "message" sein')
+    fuer = str(fuer or "").strip().lower() or None
+    if fuer not in (None, MENSCH):
+        raise ErinnerungFehler('fuer muss "mensch" sein oder fehlen (= du selbst)')
+    if fuer == MENSCH:
+        als = None   # geht an den Menschen, nicht als Task/Nachricht an den Agenten
     ziel = parse_wann(when)
     box = Mailbox(root, agent)
     eintrag = {
@@ -91,6 +113,8 @@ def lege_an(root: str | os.PathLike, agent: str, when: Any, text: str,
         "angelegt": datetime.now().astimezone().isoformat(timespec="seconds"),
         "status": "offen",
     }
+    if fuer == MENSCH:
+        eintrag["fuer"] = MENSCH
     with box._lock():
         eintraege = _lade(box)
         if sum(1 for e in eintraege if e.get("status") == "offen") >= MAX_OFFEN:
@@ -98,7 +122,8 @@ def lege_an(root: str | os.PathLike, agent: str, when: Any, text: str,
         eintraege.append(eintrag)
         _speichere(box, eintraege)
     ereignisse.schreibe(root, agent, "erinnerung",
-                        f"Erinnerung angelegt für {eintrag['faellig'][:16].replace('T', ' ')}: "
+                        f"Erinnerung {'an den Menschen ' if fuer == MENSCH else ''}angelegt für "
+                        f"{eintrag['faellig'][:16].replace('T', ' ')}: "
                         f"{text[:120]}", erinnerung_id=eintrag["id"], zustand="angelegt")
     return eintrag
 
@@ -147,10 +172,17 @@ def _auftrag(e: dict[str, Any]) -> str:
 
 
 def stelle_faellige_zu(root: str | os.PathLike, automatik_an: Callable[[str], bool],
-                       jetzt: datetime | None = None) -> list[dict[str, Any]]:
-    """Alle fälligen Erinnerungen in die Inbox ihres Agenten legen (auch
-    verspätete). → die zugestellten Einträge."""
+                       jetzt: datetime | None = None,
+                       niemand_da: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
+    """Alle fälligen Erinnerungen zustellen (auch verspätete): eigene in die
+    Inbox ihres Agenten, solche mit `fuer="mensch"` an den Menschen.
+
+    `niemand_da(agent)` (Issue #70): ist beim Agenten gerade niemand, wird
+    auch seine EIGENE fällige Erinnerung beim Menschen fällig (`niemand`).
+    → die zugestellten Einträge; was beim Menschen fällig geworden ist, trägt
+    `mensch == "faellig"` (auch erneut Fällige nach „später": `erneut`)."""
     jetzt = jetzt or datetime.now().astimezone()
+    stempel = jetzt.isoformat(timespec="seconds")
     zugestellt: list[dict[str, Any]] = []
     try:
         ordner = [d for d in Path(root).iterdir() if d.is_dir() and (d / DATEI).is_file()]
@@ -165,6 +197,18 @@ def stelle_faellige_zu(root: str | os.PathLike, automatik_an: Callable[[str], bo
             eintraege = _lade(box)
             geaendert = False
             for e in eintraege:
+                # „später" beim Menschen: zum neuen Termin wieder fällig
+                if e.get("mensch") == M_SPAETER:
+                    try:
+                        wieder = datetime.fromisoformat(str(e.get("mensch_wieder"))).astimezone()
+                    except ValueError:
+                        wieder = jetzt
+                    if wieder <= jetzt:
+                        e.update(mensch=M_FAELLIG, mensch_seit=stempel)
+                        e.pop("mensch_wieder", None)
+                        geaendert = True
+                        zugestellt.append({**e, "erneut": True})
+                    continue
                 if e.get("status") != "offen":
                     continue
                 try:
@@ -172,27 +216,34 @@ def stelle_faellige_zu(root: str | os.PathLike, automatik_an: Callable[[str], bo
                         continue
                 except (ValueError, KeyError):
                     continue
-                art = e.get("als") or ("task" if automatik_an(d.name) else "message")
-                if art == "task":
-                    task = Task(task_id=new_id("task"), agent=d.name, sender=ORCHESTRATOR,
-                                instruction=_auftrag(e), project=e.get("project"),
-                                thread=e.get("thread"))
-                    box.put_task(task)
-                    e["zugestellt_als"] = task.task_id
+                if e.get("fuer") == MENSCH:
+                    art = MENSCH   # NICHT in die Inbox des Agenten (Issue #70)
+                    e.update(mensch=M_FAELLIG, mensch_seit=stempel)
                 else:
-                    env = box.post({"kind": "message", "sender": ORCHESTRATOR, "to": d.name,
-                                    "text": "⏰ " + _auftrag(e), "erinnerung": e["id"]})
-                    e["zugestellt_als"] = env.get("id")
-                e.update(status="zugestellt", art=art,
-                         erledigt=jetzt.isoformat(timespec="seconds"))
+                    art = e.get("als") or ("task" if automatik_an(d.name) else "message")
+                    if art == "task":
+                        task = Task(task_id=new_id("task"), agent=d.name, sender=ORCHESTRATOR,
+                                    instruction=_auftrag(e), project=e.get("project"),
+                                    thread=e.get("thread"))
+                        box.put_task(task)
+                        e["zugestellt_als"] = task.task_id
+                    else:
+                        env = box.post({"kind": "message", "sender": ORCHESTRATOR, "to": d.name,
+                                        "text": "⏰ " + _auftrag(e), "erinnerung": e["id"]})
+                        e["zugestellt_als"] = env.get("id")
+                    if d.name != ORCHESTRATOR and niemand_da is not None and niemand_da(d.name):
+                        e.update(mensch=M_FAELLIG, mensch_seit=stempel, niemand=True)
+                e.update(status="zugestellt", art=art, erledigt=stempel)
                 geaendert = True
                 zugestellt.append(dict(e))
-            # Erledigtes nach einer Weile vergessen
+            # Erledigtes nach einer Weile vergessen — aber nie, was beim
+            # Menschen noch fällig oder verschoben ist
             grenze = jetzt.timestamp() - ERLEDIGT_TAGE * 86400
             behalten = []
             for e in eintraege:
                 try:
                     alt = (e.get("status") != "offen" and e.get("erledigt")
+                           and e.get("mensch") not in (M_FAELLIG, M_SPAETER)
                            and datetime.fromisoformat(str(e["erledigt"])).timestamp() < grenze)
                 except ValueError:
                     alt = False
@@ -202,9 +253,159 @@ def stelle_faellige_zu(root: str | os.PathLike, automatik_an: Callable[[str], bo
                     behalten.append(e)
             if geaendert:
                 _speichere(box, behalten)
+    # Außerhalb des Agenten-Locks (nie zwei Mailbox-Locks verschachteln):
+    # Nachricht zum Nachlesen an den Orchestrator, Absender = der Agent.
     for e in zugestellt:
+        if e.get("erneut"):
+            continue
+        if e["art"] == MENSCH:
+            try:
+                Mailbox(root, ORCHESTRATOR).post({
+                    "kind": "message", "sender": e["agent"], "to": ORCHESTRATOR,
+                    "text": "⏰ " + _auftrag(e), "erinnerung_mensch": e["id"], "weckt": False})
+            except (ValueError, OSError):
+                pass
+            ereignisse.schreibe(root, e["agent"], "erinnerung",
+                                f"Erinnerung an den Menschen fällig: {e['text'][:120]}",
+                                erinnerung_id=e["id"], zustand="faellig")
+            continue
         ereignisse.schreibe(root, e["agent"], "erinnerung",
-                            f"Erinnerung zugestellt als {e['art']}: {e['text'][:120]}",
+                            f"Erinnerung zugestellt als {e['art']}"
+                            + (" — dort ist niemand, dem Menschen gezeigt" if e.get("niemand") else "")
+                            + f": {e['text'][:120]}",
                             task_id=e["zugestellt_als"] if e["art"] == "task" else None,
                             erinnerung_id=e["id"], zustand="zugestellt")
     return zugestellt
+
+
+# --- Erinnerungen beim Menschen (Issue #70) ---------------------------------
+
+def _zustand(e: dict[str, Any]) -> str | None:
+    """faellig | spaeter | offen | erledigt — oder None: geht den Menschen nichts an."""
+    if e.get("status") == "geloescht":
+        return None
+    if e.get("mensch") in (M_FAELLIG, M_SPAETER, M_ERLEDIGT):
+        return e["mensch"]
+    if e.get("fuer") == MENSCH and e.get("status") == "offen":
+        return "offen"
+    return None
+
+
+def fuer_mensch(root: str | os.PathLike, mit_erledigten: bool = False) -> list[dict[str, Any]]:
+    """Alles, was den Menschen betrifft, über ALLE Mailboxen: fällig zuerst,
+    dann verschoben/offen nach Termin, zuletzt (auf Wunsch) Erledigtes."""
+    aus: list[dict[str, Any]] = []
+    try:
+        ordner = [d for d in Path(root).iterdir() if d.is_dir() and (d / DATEI).is_file()]
+    except OSError:
+        return aus
+    for d in ordner:
+        try:
+            eintraege = _lade(Mailbox(root, d.name))
+        except ValueError:
+            continue
+        for e in eintraege:
+            zustand = _zustand(e)
+            if zustand is None or (zustand == M_ERLEDIGT and not mit_erledigten):
+                continue
+            aus.append({**e, "agent": d.name, "zustand": zustand})
+    rang = {M_FAELLIG: 0, M_SPAETER: 1, "offen": 1, M_ERLEDIGT: 2}
+    aus.sort(key=lambda e: (rang[e["zustand"]],
+                            str(e.get("mensch_wieder") or e.get("faellig") or "")))
+    return aus
+
+
+def ziel_fuer(aktion: str, when: Any = None, jetzt: datetime | None = None) -> datetime:
+    """Neuer Termin für „später": 1 h, morgen 08:00, nächster Montag 08:00
+    oder ein eigener Zeitpunkt (`wann` + when)."""
+    jetzt = jetzt or datetime.now().astimezone()
+    if aktion == "spaeter":
+        return jetzt + timedelta(minutes=SPAETER_MINUTEN)
+    if aktion in ("morgen", "montag"):
+        tage = 1 if aktion == "morgen" else ((7 - jetzt.weekday()) % 7 or 7)
+        tag = (jetzt + timedelta(days=tage)).date()
+        return datetime.combine(tag, STANDARD_UHRZEIT).astimezone()
+    if aktion == "wann":
+        return parse_wann(when)
+    raise ErinnerungFehler(f"unbekannte Aktion: {aktion!r}")
+
+
+def mensch_aktion(root: str | os.PathLike, agent: str, eid: str, aktion: str,
+                  when: Any = None, jetzt: datetime | None = None) -> dict[str, Any]:
+    """Der Mensch reagiert: `erledigt` schließt, `spaeter`/`morgen`/`montag`/
+    `wann` verschieben. Eine noch nicht fällige Erinnerung an den Menschen
+    bekommt dabei einfach einen neuen Termin."""
+    if not _ID_RE.fullmatch(eid or ""):
+        raise ErinnerungFehler(f"ungültige Erinnerungs-ID: {eid!r}")
+    jetzt = jetzt or datetime.now().astimezone()
+    stempel = jetzt.isoformat(timespec="seconds")
+    ziel = None if aktion == "erledigt" else ziel_fuer(aktion, when, jetzt)
+    box = Mailbox(root, agent)
+    with box._lock():
+        eintraege = _lade(box)
+        e = next((x for x in eintraege if x["id"] == eid), None)
+        zustand = _zustand(e) if e else None
+        if zustand not in (M_FAELLIG, M_SPAETER, "offen"):
+            raise ErinnerungFehler(f"keine offene Erinnerung {eid} für den Menschen bei {agent}")
+        if aktion == "erledigt":
+            if zustand == "offen":   # vor dem Termin abgehakt
+                e.update(status="zugestellt", art=MENSCH)
+            # `erledigt` neu stempeln: ab jetzt läuft die Aufbewahrungsfrist
+            e.update(mensch=M_ERLEDIGT, mensch_erledigt=stempel, erledigt=stempel)
+            e.pop("mensch_wieder", None)
+        elif zustand == "offen":
+            e["faellig"] = ziel.isoformat(timespec="minutes")
+        else:
+            e.update(mensch=M_SPAETER, mensch_wieder=ziel.isoformat(timespec="minutes"))
+        _speichere(box, eintraege)
+        ergebnis = {**e, "agent": agent, "zustand": _zustand(e)}
+    if aktion == "erledigt":
+        ereignisse.schreibe(root, agent, "erinnerung",
+                            f"Erinnerung vom Menschen erledigt: {e['text'][:120]}",
+                            erinnerung_id=eid, zustand="erledigt")
+    else:
+        ereignisse.schreibe(root, agent, "erinnerung",
+                            f"Erinnerung vom Menschen verschoben auf "
+                            f"{ziel.isoformat(timespec='minutes')[:16].replace('T', ' ')}: "
+                            f"{e['text'][:120]}", erinnerung_id=eid, zustand="verschoben")
+    return ergebnis
+
+
+def push_einstellung(settings: dict[str, Any] | None) -> dict[str, Any]:
+    roh = (settings or {}).get("erinnerung_push")
+    aus = dict(PUSH_STANDARD)
+    if isinstance(roh, dict):
+        aus.update({k: v for k, v in roh.items() if k in PUSH_STANDARD and v is not None})
+    return aus
+
+
+def push_erlaubt(settings: dict[str, Any] | None, agent: str,
+                 jetzt: datetime | None = None) -> bool:
+    """Push abschaltbar: global, je Agent und zeitweise (Urlaub). Die Anzeige
+    im Banner bleibt in jedem Fall."""
+    einst = push_einstellung(settings)
+    if not einst.get("an") or agent in (einst.get("ohne") or []):
+        return False
+    try:
+        bis = einst.get("pause_bis")
+        if bis and datetime.fromisoformat(str(bis)).astimezone() > (jetzt or datetime.now().astimezone()):
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def push_meldung(e: dict[str, Any]) -> dict[str, Any]:
+    """Titel, Text und Knöpfe der Push-Meldung zu einer beim Menschen
+    fälligen Erinnerung. Der Service Worker zeigt so viele Knöpfe, wie das
+    Gerät zulässt (meist zwei) — die wichtigsten stehen vorn."""
+    if e.get("niemand"):
+        titel = f"⏰ {e['agent']}: dort ist niemand"
+        text = f"{e['agent']} wollte sich erinnern: {e['text']}"
+    else:
+        titel = f"⏰ Erinnerung von {e.get('von') or e['agent']}"
+        text = e["text"]
+    return {"titel": titel, "text": text[:180], "tag": e["id"],
+            "url": "/?tab=agenten&zeige=erinnerungen",
+            "extra": {"art": "erinnerung", "agent": e["agent"], "eid": e["id"],
+                      "optionen": ["erledigt", "spaeter", "morgen", "stumm"]}}

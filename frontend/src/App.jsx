@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import TopBar from "./components/TopBar";
 import QuestionsBanner from "./components/QuestionsBanner";
 import FreigabenBanner from "./components/FreigabenBanner";
+import ErinnerungenBanner from "./components/MeineErinnerungen";
 import NeueFassung from "./components/NeueFassung";
 import Chat from "./components/Chat";
 import FilesPanel from "./components/FilesPanel";
@@ -330,6 +331,7 @@ export default function App() {
       />
 
       <FreigabenBanner onNew={() => flag("agenten")} />
+      <ErinnerungenBanner onNew={() => flag("agenten")} />
 
       <TerminalVorrat fenster={termFenster}>
       <Workspace

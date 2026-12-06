@@ -71,6 +71,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # {an, schwelle_min, still_min, von, bis, tage, ohne, agents, pause_bis}.
     # Fehlende Felder = Standard aus liegezeit.STANDARD.
     "liegezeit": {},
+    # Push für Erinnerungen an den Menschen (Issue #70, app/erinnerungen.py):
+    # {an, ohne: [Agenten], pause_bis}. Default AN; das Banner bleibt immer.
+    "erinnerung_push": {},
     # Einmal-Lauf (Issue #59): Automatik nur für die liegenden Tasks an —
     # der Manager schaltet sie wieder aus, sobald nichts mehr zu tun ist.
     "automatik_einmal": {},

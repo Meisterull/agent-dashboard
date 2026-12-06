@@ -10,6 +10,10 @@
   #71  Ereignis-Log: archivierte Einträge werden je TAG gezählt und erst am
        Folgetag als EIN Eintrag gemeldet; `lies(ohne_routine=True)` blendet
        die Pflege-Zeilen aus.
+  #70  Erinnerungen an den Menschen: `remind(fuer="mensch")` landet NICHT in
+       der Inbox des Agenten, wird beim Menschen fällig, lässt sich erledigen
+       und verschieben; eine eigene Erinnerung eines Agenten, bei dem niemand
+       ist, wird dem Menschen ebenfalls gezeigt; Push abschaltbar.
 """
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from app import ereignisse
+from app import erinnerungen, ereignisse, events
 from app.mailbox import (CLAIM_KANAL_MCP, CLAIM_SITZUNG, CLAIM_WATCHER, Mailbox, Task,
                          pflege)
 
@@ -255,6 +259,149 @@ def test_routine_ausblenden(root: Path) -> None:
     assert ereignisse.lies(root, "worker", limit=1)["mehr"] is True
 
 
+# --- #70 --------------------------------------------------------------------
+
+def _zeit(text: str) -> datetime:
+    return datetime.fromisoformat(text).astimezone()
+
+
+def _inbox(root: Path, agent: str) -> list[dict]:
+    ordner = Path(root) / agent / "inbox"
+    return [_lies(p) for p in sorted(ordner.glob("*.json"))] if ordner.is_dir() else []
+
+
+def test_erinnerung_an_den_menschen(root: Path) -> None:
+    """Akzeptanz aus dem Issue: zum Termin beim Menschen fällig — und NICHT
+    in der Inbox des Agenten. „Morgen erneut" verschiebt, „Erledigt" schließt."""
+    Mailbox(root, "zabbix")
+    e = erinnerungen.lege_an(root, "zabbix", "2026-11-23T09:00", "Zählerstand ablesen",
+                             als="task", von="zabbix", fuer="mensch")
+    assert e["fuer"] == "mensch" and e["als"] is None, e
+    # vor dem Termin: steht schon in „Meine Erinnerungen" (offen), nichts fällig
+    assert erinnerungen.stelle_faellige_zu(root, lambda n: True, _zeit("2026-11-23T08:00")) == []
+    assert [x["zustand"] for x in erinnerungen.fuer_mensch(root)] == ["offen"]
+    zugestellt = erinnerungen.stelle_faellige_zu(root, lambda n: True, _zeit("2026-11-23T09:01"))
+    assert len(zugestellt) == 1 and zugestellt[0]["mensch"] == "faellig", zugestellt
+    assert zugestellt[0]["art"] == "mensch", zugestellt
+    assert _inbox(root, "zabbix") == [], "nichts in der Inbox des Agenten"
+    # zum Nachlesen beim Orchestrator, Absender = der Agent; ohne eigenen Push
+    post = _inbox(root, "orchestrator")
+    assert len(post) == 1 and post[0]["sender"] == "zabbix", post
+    assert post[0]["erinnerung_mensch"] == e["id"] and "Zählerstand ablesen" in post[0]["text"]
+    assert events.lies_snapshot(Path(root))["nachrichten"] == {}
+    meldung = erinnerungen.push_meldung(zugestellt[0])
+    assert meldung["extra"]["optionen"][:2] == ["erledigt", "spaeter"], meldung
+    assert meldung["extra"]["eid"] == e["id"] and "zabbix" in meldung["titel"], meldung
+    # ein zweiter Takt stellt nichts doppelt zu
+    assert erinnerungen.stelle_faellige_zu(root, lambda n: True, _zeit("2026-11-23T09:02")) == []
+    assert len(_inbox(root, "orchestrator")) == 1
+    # „Morgen erneut": weg aus dem Fälligen, morgen 08:00 wieder da
+    jetzt = _zeit("2026-11-23T10:00")
+    v = erinnerungen.mensch_aktion(root, "zabbix", e["id"], "morgen", jetzt=jetzt)
+    assert v["zustand"] == "spaeter" and v["mensch_wieder"].startswith("2026-11-24T08:00"), v
+    assert erinnerungen.stelle_faellige_zu(root, lambda n: True, _zeit("2026-11-23T18:00")) == []
+    wieder = erinnerungen.stelle_faellige_zu(root, lambda n: True, _zeit("2026-11-24T08:00"))
+    assert len(wieder) == 1 and wieder[0]["erneut"] and wieder[0]["mensch"] == "faellig", wieder
+    assert len(_inbox(root, "orchestrator")) == 1, "die Nachricht kommt nur einmal"
+    # „Erledigt" schließt sie
+    fertig = erinnerungen.mensch_aktion(root, "zabbix", e["id"], "erledigt")
+    assert fertig["zustand"] == "erledigt", fertig
+    assert erinnerungen.fuer_mensch(root) == []
+    assert [x["id"] for x in erinnerungen.fuer_mensch(root, mit_erledigten=True)] == [e["id"]]
+    try:
+        erinnerungen.mensch_aktion(root, "zabbix", e["id"], "erledigt")
+        raise AssertionError("zweimal erledigen muss scheitern")
+    except erinnerungen.ErinnerungFehler:
+        pass
+
+
+def test_niemand_da_zeigt_es_dem_menschen(root: Path) -> None:
+    """Eigene Erinnerung des Agenten, aber dort liest niemand: sie liegt wie
+    bisher in seiner Inbox — und wird zusätzlich beim Menschen fällig."""
+    Mailbox(root, "zabbix")
+    Mailbox(root, "erp")
+    a = erinnerungen.lege_an(root, "zabbix", "2026-11-23T09:00", "Backup prüfen", von="zabbix")
+    b = erinnerungen.lege_an(root, "erp", "2026-11-23T09:00", "Lauf prüfen", von="erp")
+    zugestellt = erinnerungen.stelle_faellige_zu(
+        root, lambda n: False, _zeit("2026-11-23T09:01"), niemand_da=lambda n: n == "zabbix")
+    nach = {e["agent"]: e for e in zugestellt}
+    assert nach["zabbix"]["niemand"] is True and nach["zabbix"]["mensch"] == "faellig", nach
+    assert "mensch" not in nach["erp"], nach
+    assert len(_inbox(root, "zabbix")) == 1 and len(_inbox(root, "erp")) == 1
+    beim_menschen = erinnerungen.fuer_mensch(root)
+    assert [(e["agent"], e["id"], e["zustand"]) for e in beim_menschen] == [("zabbix", a["id"], "faellig")]
+    assert "dort ist niemand" in erinnerungen.push_meldung(nach["zabbix"])["titel"]
+    # „1 h später" und der neue Fälligkeits-Takt
+    jetzt = _zeit("2026-11-23T09:30")
+    erinnerungen.mensch_aktion(root, "zabbix", a["id"], "spaeter", jetzt=jetzt)
+    assert erinnerungen.stelle_faellige_zu(root, lambda n: False, _zeit("2026-11-23T10:00")) == []
+    wieder = erinnerungen.stelle_faellige_zu(root, lambda n: False, _zeit("2026-11-23T10:31"))
+    assert [e["id"] for e in wieder] == [a["id"]] and len(_inbox(root, "zabbix")) == 1
+    assert b["id"] not in [e["id"] for e in erinnerungen.fuer_mensch(root, True)]
+
+
+def test_faelliges_ueberlebt_die_aufbewahrungsfrist(root: Path) -> None:
+    """Was beim Menschen noch fällig ist, wird nie weggeräumt — genau das
+    unbemerkte Verschwinden war der Fehler aus dem Issue."""
+    Mailbox(root, "zabbix")
+    e = erinnerungen.lege_an(root, "zabbix", "2026-01-05T09:00", "ablesen", fuer="mensch")
+    erinnerungen.stelle_faellige_zu(root, lambda n: False, _zeit("2026-01-05T09:01"))
+    erinnerungen.stelle_faellige_zu(root, lambda n: False, _zeit("2026-06-01T09:00"))
+    assert [x["id"] for x in erinnerungen.fuer_mensch(root)] == [e["id"]]
+    erinnerungen.mensch_aktion(root, "zabbix", e["id"], "erledigt", jetzt=_zeit("2026-06-01T10:00"))
+    erinnerungen.stelle_faellige_zu(root, lambda n: False, _zeit("2026-08-01T09:00"))
+    assert erinnerungen.fuer_mensch(root, mit_erledigten=True) == [], "erledigt + 30 Tage: weg"
+
+
+def test_verschieben_per_auswahl(root: Path) -> None:
+    sa = _zeit("2026-12-05T15:30")     # ein Samstag
+    assert erinnerungen.ziel_fuer("spaeter", jetzt=sa) == sa + timedelta(hours=1)
+    assert erinnerungen.ziel_fuer("morgen", jetzt=sa).isoformat()[:16] == "2026-12-06T08:00"
+    assert erinnerungen.ziel_fuer("montag", jetzt=sa).isoformat()[:16] == "2026-12-07T08:00"
+    mo = _zeit("2026-12-07T07:00")     # am Montag selbst: der NÄCHSTE Montag
+    assert erinnerungen.ziel_fuer("montag", jetzt=mo).isoformat()[:16] == "2026-12-14T08:00"
+    assert erinnerungen.ziel_fuer("wann", "2026-12-24").isoformat()[:16] == "2026-12-24T08:00"
+    # eine noch nicht fällige Erinnerung an den Menschen bekommt nur einen neuen Termin
+    Mailbox(root, "zabbix")
+    e = erinnerungen.lege_an(root, "zabbix", "2026-12-10T09:00", "ablesen", fuer="mensch")
+    v = erinnerungen.mensch_aktion(root, "zabbix", e["id"], "wann", "2026-12-20T10:00")
+    assert v["zustand"] == "offen" and v["faellig"].startswith("2026-12-20T10:00"), v
+    for unsinn in ("uebermorgen", ""):
+        try:
+            erinnerungen.mensch_aktion(root, "zabbix", e["id"], unsinn)
+            raise AssertionError("unbekannte Aktion muss scheitern")
+        except erinnerungen.ErinnerungFehler:
+            pass
+
+
+def test_push_abschaltbar(root: Path) -> None:
+    jetzt = _zeit("2026-12-06T12:00")
+    assert erinnerungen.push_erlaubt({}, "zabbix", jetzt) is True, "Default an"
+    assert erinnerungen.push_erlaubt({"erinnerung_push": {"an": False}}, "zabbix", jetzt) is False
+    je_agent = {"erinnerung_push": {"ohne": ["zabbix"]}}
+    assert erinnerungen.push_erlaubt(je_agent, "zabbix", jetzt) is False
+    assert erinnerungen.push_erlaubt(je_agent, "erp", jetzt) is True
+    urlaub = {"erinnerung_push": {"pause_bis": "2026-12-20T00:00"}}
+    assert erinnerungen.push_erlaubt(urlaub, "erp", jetzt) is False
+    assert erinnerungen.push_erlaubt(urlaub, "erp", _zeit("2026-12-21T08:00")) is True
+
+
+def test_remind_tool_fuer_mensch(ws: Path) -> None:
+    from tests.test_mcp_tools import _mcp_server_laden, _tools
+    ms = _mcp_server_laden(ws)
+    root = ws / "mailboxes"
+    (root / "zabbix").mkdir(parents=True, exist_ok=True)
+    gebunden = _tools(ms, identity="zabbix")
+    e = gebunden["remind"](when="2026-11-23", text="Zähler ablesen", fuer="mensch")
+    assert e.get("fuer") == "mensch" and e["agent"] == "zabbix" and e["von"] == "zabbix", e
+    assert "error" in gebunden["remind"](when="2026-11-23", text="x", fuer="chef")
+    # freier Kanal ohne agent: hängt am Orchestrator
+    frei = _tools(ms)
+    o = frei["remind"](when="2026-11-23", text="Urlaub eintragen", fuer="mensch")
+    assert o.get("agent") == "orchestrator" and o.get("fuer") == "mensch", o
+    assert "error" in frei["remind"](when="2026-11-23", text="ohne agent")
+
+
 TESTS = [test_watcher_anspruch_trotz_frischer_mailbox_marke,
          test_watcher_herzschlag_schuetzt_weiter,
          test_automatik_aus_kurze_frist_ohne_zaehler,
@@ -265,7 +412,13 @@ TESTS = [test_watcher_anspruch_trotz_frischer_mailbox_marke,
          test_sitzungs_zustellung_verliert_die_watcher_marke,
          test_pflege_meldet_einmal_je_tag,
          test_pflege_schreibt_das_tagesereignis,
-         test_routine_ausblenden]
+         test_routine_ausblenden,
+         test_erinnerung_an_den_menschen,
+         test_niemand_da_zeigt_es_dem_menschen,
+         test_faelliges_ueberlebt_die_aufbewahrungsfrist,
+         test_verschieben_per_auswahl,
+         test_push_abschaltbar,
+         test_remind_tool_fuer_mensch]
 
 
 def main() -> None:

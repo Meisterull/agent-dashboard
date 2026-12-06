@@ -60,6 +60,7 @@ from app.mailbox import (
     CLAIM_WATCHER,
     AlreadyClaimed,
     Mailbox,
+    ORCHESTRATOR,
     Task,
     ZuFrueh,
     merged_instruction,
@@ -1143,9 +1144,16 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
     if on("remind"):
         @werkzeug
         def remind(when: str, text: str, project: str | None = None,
-                   als: str | None = None, agent: str | None = None) -> dict:
+                   als: str | None = None, agent: str | None = None,
+                   fuer: str | None = None) -> dict:
             """Dir selbst eine Wiedervorlage setzen: zum Termin landet `text`
             wieder in deiner Inbox — ohne dass ein Mensch daran denken muss.
+
+            Erinnerungen für den MENSCHEN mit `fuer="mensch"`, nie als Task
+            an dich selbst: sie erscheinen zum Termin bei ihm (Push, Banner,
+            Liste „Meine Erinnerungen") statt in deiner Inbox, mit dir als
+            Absender. `text` dann so schreiben, dass ER ihn ohne Kontext
+            versteht (was ablesen/prüfen, wo, warum).
 
             `when` = ISO-Datum oder Datum mit Uhrzeit in Serverzeit
             ("2026-11-26" = 08:00 Uhr, oder "2026-11-26T14:30"). `text` so
@@ -1156,17 +1164,21 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             `project` = Verzeichnis für den späteren Lauf. `agent` auf einem
             gebundenen Kanal weglassen. Rückgabe: die Erinnerung samt `id`.
             """
+            fuer_mensch = str(fuer or "").strip().lower() == erinnerungen.MENSCH
             try:
-                wer = ident(agent, "agent")
+                # freier Kanal: eine Erinnerung an den Menschen braucht keinen
+                # Agenten — sie hängt dann am Orchestrator
+                wer = ident(agent or (ORCHESTRATOR if fuer_mensch and identity is None else None),
+                            "agent")
             except ScopeError as exc:
                 return {"error": str(exc)}
             unbekannt = _pruefe_empfaenger(wer)
             if unbekannt:
                 return unbekannt
-            _log(kanal, "remind", agent=wer, when=when)
+            _log(kanal, "remind", agent=wer, when=when, fuer=fuer)
             try:
                 return erinnerungen.lege_an(MAILBOX_ROOT, wer, when, text, project, als,
-                                            von=identity or "orchestrator")
+                                            von=identity or "orchestrator", fuer=fuer)
             except (erinnerungen.ErinnerungFehler, ValueError) as exc:
                 return {"error": str(exc)}
 

@@ -133,11 +133,55 @@ export function Tagesbericht({ settings, update }) {
   );
 }
 
+// Push für Erinnerungen an den Menschen (Issue #70). Default AN — bewusste
+// Ausnahme von „Meldungen Default aus": eine ausdrücklich angelegte
+// Erinnerung, die niemand bekommt, ist genau der Fehler. Aus = nur Banner.
+const ERINNERUNG_STANDARD = { an: true, ohne: [], pause_bis: null };
+
+export function ErinnerungPush({ settings, update }) {
+  const e = { ...ERINNERUNG_STANDARD, ...(settings.erinnerung_push || {}) };
+  const setze = (feld, wert) => update("erinnerung_push", { ...e, [feld]: wert });
+  const pausiert = e.pause_bis && new Date(e.pause_bis) > new Date();
+  return (
+    <div>
+      <label className="flex items-start gap-2">
+        <input type="checkbox" checked={!!e.an} onChange={(ev) => setze("an", ev.target.checked)} className="mt-0.5" />
+        <span>
+          <span className="font-medium text-slate-600 dark:text-slate-300">{t("Erinnerungen an mich per Push")}</span>
+          <span className="block text-xs text-slate-400">
+            {t("Was Agenten dir hinterlegen (und was bei einem Agenten fällig wird, bei dem niemand ist): Push mit „Erledigt“ und „1 h später“. Ausgeschaltet stehen sie weiter im Banner und unter 🔔 im Agenten-Panel.")}
+          </span>
+        </span>
+      </label>
+      {e.an && (
+        <div className="mt-2 space-y-2 pl-6 text-xs text-slate-600 dark:text-slate-300">
+          <label className="block">
+            {t("nie für diese Agenten (durch Komma getrennt)")}
+            <input
+              // key: „Agent stumm" aus dem Push ändert die Liste von außen
+              key={(e.ohne || []).join(",")}
+              defaultValue={(e.ohne || []).join(", ")}
+              onBlur={(ev) => setze("ohne", ev.target.value.split(",").map((x) => x.trim()).filter(Boolean))}
+              className="mt-1 w-full rounded border border-slate-300 px-2 py-1 dark:border-slate-600 dark:bg-slate-800"
+            />
+          </label>
+          <label className="flex flex-wrap items-center gap-2">
+            {t("Pause bis (Urlaub)")}
+            <input type="date" value={(e.pause_bis || "").slice(0, 10)} onChange={(ev) => setze("pause_bis", ev.target.value ? ev.target.value + "T23:59" : null)} className={zahl + " w-36"} />
+            {pausiert && <span className="text-amber-600 dark:text-amber-400">{t("pausiert")}</span>}
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function MeldungenEinstellungen({ settings, update, children }) {
   return (
     <div className="space-y-3 text-sm">
       <Liegezeit settings={settings} update={update} />
       <Tagesbericht settings={settings} update={update} />
+      <ErinnerungPush settings={settings} update={update} />
       {children}
     </div>
   );

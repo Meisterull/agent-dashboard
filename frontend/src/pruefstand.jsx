@@ -3,6 +3,7 @@
 //
 //   ?panel=workspace  (Default)  Fensteranordnung  -> tests/test_workspace_browser.cjs
 //   ?panel=agenten               Agenten-Panel     -> tests/test_agents_browser.cjs
+//   ?panel=erinnerungen          Erinnerungen an den Menschen (#70) -> tests/test_erinnerungen_browser.cjs
 //   ?panel=keybar                Tastenleiste      -> tests/test_keybar_browser.cjs
 //   ?panel=terminal              xterm + Leiste    -> tests/test_terminal_browser.cjs
 //   ?panel=dateien               Datei-Panel       -> tests/test_dateien_browser.cjs
@@ -35,6 +36,7 @@ import { panelId } from "./terminalFenster";
 import FensterMenue from "./components/FensterAuswahl";
 import ContainerPanel from "./components/ContainerPanel";
 import { DialogHost } from "./components/Dialog";
+import ErinnerungenBanner from "./components/MeineErinnerungen";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
 import { useEffect as useEffectP, useState as useStateP } from "react";
 import "./index.css";
@@ -603,6 +605,42 @@ if (welches === "terminal") {
   createRoot(document.getElementById("root")).render(
     <div className="flex h-dvh flex-col">
       <ContainerPanel />
+    </div>,
+  );
+} else if (welches === "erinnerungen") {
+  // Erinnerungen an den Menschen (Issue #70): Banner + Liste, Backend als Doppel
+  window.__posts = [];
+  const jetztIso = (minuten) => new Date(Date.now() + minuten * 60000).toISOString().slice(0, 16);
+  const eintraege = [
+    { id: "erin-0000000001", agent: "zabbix", von: "zabbix", fuer: "mensch", zustand: "faellig",
+      faellig: jetztIso(-30), text: "Zählerstand im Serverraum ablesen" },
+    { id: "erin-0000000002", agent: "erp", von: "erp", zustand: "faellig", niemand: true,
+      faellig: jetztIso(-10), text: "Nachtlauf nachkontrollieren" },
+    { id: "erin-0000000003", agent: "zabbix", von: "zabbix", fuer: "mensch", zustand: "offen",
+      faellig: jetztIso(3 * 1440), text: "Zertifikat läuft ab — verlängern" },
+  ];
+  window.fetch = (url, opt = {}) => {
+    const json = (data) => Promise.resolve({ ok: true, status: 200, json: async () => data });
+    if (opt.method === "POST") {
+      const aktion = JSON.parse(opt.body || "{}").aktion;
+      window.__posts.push(`${url} ${aktion}`);
+      const e = eintraege.find((x) => url.endsWith(`/${x.agent}/${x.id}`));
+      if (e && aktion === "erledigt") e.zustand = "erledigt";
+      else if (e && e.zustand === "faellig") Object.assign(e, { zustand: "spaeter", mensch_wieder: jetztIso(60) });
+      return json(e || {});
+    }
+    if (url.startsWith("/api/erinnerungen/mensch")) {
+      const mit = url.includes("erledigte=1");
+      const liste = eintraege.filter((e) => mit || e.zustand !== "erledigt");
+      return json({ erinnerungen: liste.map((e) => ({ ...e })), push: { an: true, ohne: ["erp"] } });
+    }
+    return json({});
+  };
+  createRoot(document.getElementById("root")).render(
+    <div className="flex h-dvh flex-col">
+      <ErinnerungenBanner onNew={() => (window.__neu = (window.__neu || 0) + 1)} />
+      <div className="flex-1 p-4 text-sm text-slate-400">Arbeitsfläche</div>
+      <DialogHost />
     </div>,
   );
 } else if (welches === "agenten") {

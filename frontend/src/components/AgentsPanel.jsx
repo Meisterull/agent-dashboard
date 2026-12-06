@@ -564,6 +564,15 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
           📋
         </button>
         <button
+          // Issue #70: die Liste gehört dem Banner (MeineErinnerungen.jsx) —
+          // dasselbe Ereignis wie der Push-Tipp öffnet sie.
+          onClick={() => window.dispatchEvent(new CustomEvent("dashboard:zeige", { detail: "erinnerungen" }))}
+          title={t("Meine Erinnerungen — was Agenten mir hinterlegt haben")}
+          className="rounded px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800"
+        >
+          🔔
+        </button>
+        <button
           onClick={() => setPaketeOffen(true)}
           title={t("Deploy-Pakete — was steht an, was ist live")}
           className="rounded px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800"

@@ -71,6 +71,36 @@ export default {
 
   // AgentsPanel.jsx — Dialoge (bestaetigen/melden)
   "Task schließen": "Close task",
+  // Issue #70 — Erinnerungen an den Menschen (Banner, Liste, Einstellung)
+  "{0} wollte sich erinnern — dort liest gerade niemand: {1}":
+    "{0} wanted to remind itself — nobody is reading there right now: {1}",
+  "verschieben …": "postpone …",
+  "in 1 Stunde": "in 1 hour",
+  "morgen 8 Uhr": "tomorrow 8 am",
+  "nächsten Montag 8 Uhr": "next Monday 8 am",
+  "eigener Termin …": "custom date …",
+  "Fällig": "Due",
+  "Kommend": "Upcoming",
+  "Erledigt": "Done",
+  "Meine Erinnerungen": "My reminders",
+  "Keine Erinnerungen für dich.": "No reminders for you.",
+  "verschoben auf {0}": "postponed to {0}",
+  "erledigt {0}": "done {0}",
+  "dort ist niemand": "nobody is there",
+  "auch Erledigte zeigen (30 Tage)": "also show done ones (30 days)",
+  "Push für Erinnerungen ist aus — sie erscheinen nur hier und im Banner.":
+    "Push for reminders is off — they only appear here and in the banner.",
+  "Kein Push für: {0}.": "No push for: {0}.",
+  "Fälliges kommt als Push aufs Handy.": "Due reminders arrive as a push on your phone.",
+  "Einstellen unter Einstellungen → Benachrichtigungen.": "Configure under Settings → Notifications.",
+  "Erinnerungen für dich ({0})": "Reminders for you ({0})",
+  "alle anzeigen": "show all",
+  "1 h später": "1 h later",
+  "Morgen erneut": "Again tomorrow",
+  "Meine Erinnerungen — was Agenten mir hinterlegt haben": "My reminders — what agents left for me",
+  "Erinnerungen an mich per Push": "Reminders for me via push",
+  "Was Agenten dir hinterlegen (und was bei einem Agenten fällig wird, bei dem niemand ist): Push mit „Erledigt“ und „1 h später“. Ausgeschaltet stehen sie weiter im Banner und unter 🔔 im Agenten-Panel.":
+    "What agents leave for you (and what becomes due at an agent where nobody is present): push with “Done” and “1 h later”. Switched off, they still appear in the banner and under 🔔 in the agents panel.",
   // Issue #71 — Ereignis-Log: Routine ausblenden
   "Routine zeigen": "Show routine",
   "Pflege-Einträge (alte Einträge archiviert) einblenden": "Show maintenance entries (old entries archived)",

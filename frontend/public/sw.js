@@ -27,6 +27,9 @@ self.addEventListener("push", (event) => {
   const TITEL = {
     automatik: "Per Automatik", pause: "24 h Ruhe",
     pause7: "1 Woche Pause", abbestellen: "Abbestellen",
+    // Erinnerungen an den Menschen (Issue #70)
+    erledigt: "✓ Erledigt", spaeter: "1 h später", morgen: "Morgen erneut",
+    stumm: "Agent stumm",
   };
   const actions = optionen.map((o) => ({
     action: `antwort:${o}`,
@@ -116,6 +119,27 @@ self.addEventListener("notificationclick", (event) => {
         body: JSON.stringify({ tage: aktion.endsWith("pause7") ? 7 : 0 }),
         credentials: "same-origin",
       })
+        .then((r) => {
+          if (!r.ok) throw new Error(String(r.status));
+        })
+        .catch(() => fensterOeffnen(ziel)),
+    );
+    return;
+  }
+
+  // Erinnerung an den Menschen (Issue #70): erledigt / 1 h später / morgen
+  // erneut direkt aus der Meldung; „stumm" bestellt den Push dieses Agenten ab.
+  if (aktion.startsWith("antwort:") && d.art === "erinnerung" && d.agent && d.eid) {
+    event.waitUntil(
+      fetch(
+        `/api/erinnerungen/mensch/${encodeURIComponent(d.agent)}/${encodeURIComponent(d.eid)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ aktion: aktion.slice("antwort:".length) }),
+          credentials: "same-origin",
+        },
+      )
         .then((r) => {
           if (!r.ok) throw new Error(String(r.status));
         })
