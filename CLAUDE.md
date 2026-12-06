@@ -203,6 +203,8 @@ cd frontend && node tests/test_schrift.mjs     # Terminal-Schrift: Mindestspalte
 cd frontend && node tests/test_tastatur.mjs    # Tastatur ohne Größenänderung: Versatz-Rechnung
 cd frontend && node tests/test_absatz.mjs      # Langer Druck: Zeile/Absatz unter dem Finger
 cd frontend && node tests/test_fenstersichtbar.mjs  # Fenster ein-/ausblenden (#50): Sichtbarkeit, Ersatz-Tab, letztes bleibt
+cd frontend && node tests/test_maus.mjs            # Terminal-Maus (#68): Abfänger gegen ein nachgebautes xterm
+cd frontend && node tests/test_rollentext.mjs      # Rollen-Dialog (#72): effort-Zeile im Frontmatter lesen/setzen
 # Im echten Browser (Prüfstand ohne Backend/Login, ?panel=… wählt den Teil) —
 # Aufruf steht im Kopf der Testdatei; Handy-Format + Touch-Emulation:
 #   tests/test_workspace_browser.cjs  Fensteranordnung (#24)
@@ -216,6 +218,8 @@ cd frontend && node tests/test_fenstersichtbar.mjs  # Fenster ein-/ausblenden (#
 #   tests/test_langdruck_browser.cjs  Langer Druck → Zeile/Absatz, Tipp/Wisch lösen nicht aus (?panel=langdruck)
 #   tests/test_fenster_browser.cjs    Fenster ein-/ausblenden (#50): Platz frei, kein Remount, Neuladen, Ansicht (?panel=fenster)
 #   tests/test_container_browser.cjs  Container-Fenster (#49): Karten, Knöpfe je Zustand, Shell-Ereignis, Logs, Dateien (?panel=container)
+#   tests/test_maus_browser.cjs       Maus für App/Markieren (#68) gegen echtes xterm, Hinweis-Stufen, Finger (?panel=maus)
+#   tests/test_erinnerungen_browser.cjs  Erinnerungen an den Menschen (#70): Banner, Liste, Verschieben (?panel=erinnerungen)
 
 # Backend (braucht: pip install -r backend/requirements.txt + ANTHROPIC_API_KEY)
 cd backend && python -m mcp_server             # Tools, :9000
@@ -233,6 +237,7 @@ cd backend && python -m tests.test_container       # Container-Fenster: Parser, 
 cd backend && python -m tests.test_issues_52_65    # Issues #52–#65 (Freigaben, Geheimnisse, Vorgänge, Kosten …)
 cd backend && python -m tests.test_issue_67        # Zustellung in die Terminal-Sitzung (echte Bildschirm-Aufnahmen)
 cd backend && python -m tests.test_issue_67_tmux   # dasselbe im Prüfstand: echtes tmux + nachgebautes Claude Code
+cd backend && python -m tests.test_issues_69_76    # Issues #69–#76 (Pflege, Tagesbilanz, Erinnerungen an den Menschen, Effort, Kostendeckel)
 
 # Ganzer Stack
 docker compose up --build                      # nginx+api+mcp(+tunnel) via supervisord
@@ -654,8 +659,8 @@ Je Issue ein Commit. Kurzfassung, was wo wohnt (Details stehen in den Modul-Docs
 Offen nach dem Deploy (nicht live geprüft): Freigabe-Tool gegen den echten MCP-Kanal einer
 Maschine, Geheimnis-Übergabe an einen echten Watcher, Abhol-/Upload-URL von einer echten
 Token-Maschine, Terminal-Upload gegen echtes SFTP, Push-Knöpfe am Handy. Nicht gebaut:
-Aufwandsstufe je Rolle (#62, Claude Code bietet headless keinen sicheren Schalter),
-harter Kostenabbruch mitten im Lauf (#55 — Kosten stehen erst im result-Event),
+Aufwandsstufe je Rolle (#62 — kam mit #72: `--effort`),
+harter Kostenabbruch mitten im Lauf (#55 — kam mit #76: `--max-budget-usd`),
 „Sitzung anstupsen" (#59 — kam mit #67), Prüfung auf Klartext-Geheimnisse in ~/.claude/settings*.json (#64,
 optional), Meldung der Pakete direkt aus Shell-Skripten (#61 — heute über den Agenten).
 
@@ -693,6 +698,66 @@ Ablauf im Watcher (`in_sitzung_bearbeiten`, nur MCP-Transport, nur mit tmux):
 Echt geprüft 25.11.2026 auf dem Server: Claude Code (Haiku) in tmux, Hooks frisch eingetragen,
 mehrzeiliger Task zugestellt, Abschluss erkannt, Verbrauch aus dem Transkript. Nicht geprüft:
 gegen ein deploytes Dashboard (Ereignisse/Push/Dialog live), Windows (dort bleibt es headless).
+
+## Issues #68–#72, #76 (06.12.2026) — Tests `tests/test_issues_69_76.py`
+
+Je Issue ein Commit; aus der Auswertung des Echtbetriebs (Automatik überall aus, gearbeitet
+wird in interaktiven Sitzungen mit Inbox-Wache).
+
+- **#69 Watcher-Anspruch hing ewig in `.processing`** (`Mailbox.requeue_stale`): die Marke
+  `.aktiv` gilt für die GANZE Mailbox — pollte dort eine Sitzung ihre Inbox, brach die Pflege
+  für alle Tasks ab. Jetzt: **Watcher-Anspruch = nur der Stempel am Task** (`zuletzt_aktiv`),
+  Sitzungs-Anspruch wie bisher zusätzlich `.aktiv`. MCP-Watcher-Ansprüche tragen
+  `claim_kanal: "mcp"`; hält der Manager für den Agenten gar keinen Watcher mehr
+  (`AutoWatcherManager.laufende()` = IST-Zustand, im Event-Loop gelesen), gehen sie nach
+  `MAILBOX_STALE_WATCHER_WEG` (1800 s = drei Herzschläge) OHNE Versuchszähler zurück. Der
+  Datei-Watcher stempelt nicht nach → für ihn bleibt es bei 3 h. Beim Ausschalten der Automatik
+  (sanft/hart) reiht `watcher_ansprueche_zurueck` sofort zurück — **nicht** beim Herunterfahren
+  des Dashboards (`stopp_alle_hart(rueckreihen=False)`, sonst liefe nach jedem Deploy alles neu).
+  Panel: Bearbeiter + Stille am beanspruchten Task, Knopf ↩ (`POST /api/tasks/{a}/{id}/requeue`).
+- **#71 Ereignis-Log**: `Mailbox.pflege_tagesbilanz` sammelt je Tag in `.pflege_heute.json`,
+  EIN Eintrag am Folgetag. `ereignisse.ROUTINE` + `lies(ohne_routine=True)` (serverseitig, damit
+  „mehr laden" stimmt); Filter-Zustand im localStorage `ereignisse.filter`.
+- **#70 Erinnerungen an den Menschen** (`app/erinnerungen.py`): `remind(fuer="mensch")` → zum
+  Termin nichts in die Agenten-Inbox, sondern Feld `mensch: faellig` (→ `spaeter` mit
+  `mensch_wieder` → `erledigt`). `fuer_mensch` sammelt über alle Mailboxen, `mensch_aktion`
+  (erledigt | spaeter | morgen | montag | wann); Routen `/api/erinnerungen/mensch[/{agent}/{id}]`.
+  „Dort ist niemand" (`_niemand_da` in main.py: kein Watcher UND `.aktiv` älter als
+  `ERINNERUNG_NIEMAND_MIN`) zeigt auch eigene Erinnerungen eines Agenten dem Menschen. Push kommt
+  aus der Erinnerungs-Schleife (eigene Meldung mit Knöpfen; die Nachricht „zum Nachlesen" an den
+  Orchestrator trägt `erinnerung_mensch` und pusht deshalb nicht noch einmal). Settings
+  `erinnerung_push` {an, ohne, pause_bis}, Default AN. **Push-Knöpfe: Android zeigt nur zwei**
+  (Erledigt, 1 h später) — der Rest steht im Banner. UI `components/MeineErinnerungen.jsx`
+  (Banner + Liste; 🔔 im Agenten-Panel und `?zeige=erinnerungen` öffnen sie).
+- **#68 Terminal-Maus** (`frontend/src/termMaus.js`, `components/MausHinweis.jsx`): Schalter je
+  Terminal 🖱 App ⇄ ✂ Markieren. Abgefangen werden am Parser NUR die Protokolle
+  (?9/1000/1002/1003); die Kodierungen (1006 …) bleiben bei xterm. **Gemischte Folgen**
+  (`?1000;1049h`) führt xterm selbst in ihrer Reihenfolge aus, danach schaltet eine eigene Folge
+  die Maus wieder ab — eigene Folgen tragen die Kennzahl 31337, an der der Abfänger sie erkennt
+  (ein `term.write` aus dem Handler heraus käme zu spät für den Alternativpuffer). Mausrad/Wisch
+  im Alternativpuffer: `attachCustomWheelEventHandler` verhindert Pfeiltasten in die App
+  (PC: Hinweis, Finger: Kopier-Modus). Hinweis-Stufe `term.mausHinweis` (aus | kurz | immer),
+  Standard neuer Terminals `term.mausStandard`; Änderungen melden sich über das Window-Ereignis
+  `term:maus-einstellung`. Nicht gebaut: `tmux set-option mouse off` beim Umschalten (brächte
+  gegenüber dem Abfangen nichts).
+- **#72 Reasoning-Stufe**: Watcher `wirksamer_effort` (Task nur aus `effort_erlaubt` > Rolle >
+  `effort_nachlauf` > Agent), `--effort` nur aus `EFFORT_STUFEN`. **Fähigkeitsprüfung**
+  `claude_kann(bin)`: einmal je Binary `claude --help` lesen (`NEUE_SCHALTER`); fehlt ein
+  Schalter, läuft der Task ohne ihn (`lauf.effort_ignoriert`). Rollen-Frontmatter `effort:`,
+  `rollen.VORLAGEN` (vier Vorschläge, nie von selbst aktiv), `send_task(effort=…)`;
+  `frontend/src/rollenText.js` ändert im Dialog nur die effort-Zeile. Verbrauch je Stufe:
+  `verbrauch.aggregiere()["stufen"]`. Nicht gebaut: Auswertung je Stufe im Tagesbericht.
+- **#76 harter Kostendeckel**: agents.yaml `max_kosten_lauf_modus: stoppen` → Watcher
+  `--max-budget` → `claude --max-budget-usd`; `send_task(max_kosten=…)` senkt nur
+  (`wirksamer_deckel`). **Gemessen (Claude Code 2.1.337):** result-Event `subtype:
+  error_max_budget_usd`, `terminal_reason: budget_exhausted`, KEIN `result`-Feld, Exit 1;
+  geprüft wird zwischen den Anfragen (eine kann überschießen). → `lauf.budget_erreicht` +
+  `fortsetzbar`, Sitzung bleibt im Buch, kein Rückfall „frisch", zählt nicht zur Fehlerserie;
+  Ereignis `budget`, `hinweis` an den Auftraggeber (`_budget_hinweis`).
+
+Offen nach dem Deploy (nicht live geprüft): Push-Knöpfe der Erinnerung am Handy, Maus-Schalter
+mit echtem tmux/Claude Code im Projekt-Terminal, Effort/Kostendeckel über einen echten
+Automatik-Lauf (gemessen ist nur der direkte Aufruf auf dem Server).
 
 ## Bug-Hunt 22.10.2026 (Stand 268e28e)
 
