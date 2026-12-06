@@ -150,6 +150,10 @@ export const pruefeAgentWorkdir = (name, pfad) =>
 export const schreibeAgentProfil = (name) =>
   jsend(`/api/agents/${encodeURIComponent(name)}/profil/schreiben`, "POST");
 export const getSitzungen = () => jget("/api/sitzungen");
+// Gesundheit je Maschine (Issue #77): frisch = die Maschinen per SSH fragen
+export const getGesundheit = (frisch = false) => jget(`/api/gesundheit${frisch ? "?frisch=1" : ""}`);
+export const claudeUpdate = (name) =>
+  jsend(`/api/gesundheit/${encodeURIComponent(name)}/claude-update`, "POST");
 export const getAutomatik = () => jget("/api/automatik");
 // `weckt` (Issue #65): beim Einschalten gleich festlegen, was außer Tasks weckt.
 export const setAutomatik = (name, an, weckt) =>

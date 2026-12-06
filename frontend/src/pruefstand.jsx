@@ -226,6 +226,38 @@ function fetchDoppel(url, opt = {}) {
     }
     return json(einstStand());
   }
+  // Gesundheit der Maschinen (Issue #77): drei Zeilen — eine gesunde Maschine,
+  // eine, bei der niemand liest und ein Watcher-Task seit elf Tagen hängt,
+  // und ein reines Postfach. `frisch=1` ist die Abfrage per SSH.
+  if (url.startsWith("/api/gesundheit")) {
+    window.__gesundheit = window.__gesundheit || [];
+    window.__gesundheit.push(`${opt.method || "GET"} ${url}`);
+    if (url.endsWith("/claude-update"))
+      return json({ ok: true, ausgabe: "Claude Code ist aktuell (2.1.337)" });
+    if (url.includes("frisch=1")) window.__gesundheitGeprueft = true;
+    const frisch = !!window.__gesundheitGeprueft;
+    const gesund = { erreichbar: true, geprueft: new Date().toISOString(), claude: { pfad: "/home/dev/.local/bin/claude", version: "2.1.337" },
+      auth: { angemeldet: true, art: "claude.ai", abo: "max", gilt_bis: "2099-01-01T00:00:00Z" }, tunnel: "ok", mcp_registriert: true };
+    const alt = { ...gesund, claude: { pfad: "/usr/local/bin/claude", version: "2.1.300" } };
+    return json({
+      hinweis: { an: false, stunden: 4 },
+      agents: [
+        { agent: "PMNB029", typ: "ssh", mcp_port: 9100, fern: frisch ? gesund : null,
+          post: { arten: {}, offen: 0, aeltestes_min: null, in_arbeit: [] }, liest: { wer: "sitzung", aktiv_min: 2 },
+          ampel: frisch ? { erreichbar: "gruen", claude: "gruen", angemeldet: "gruen", mcp: "gruen", liest: "gruen", aktivitaet: "grau", post: "gruen" }
+            : { erreichbar: "grau", claude: "grau", angemeldet: "grau", mcp: "grau", liest: "gruen", aktivitaet: "grau", post: "gruen" } },
+        { agent: "zabbix", typ: "ssh", mcp_port: 9101, fern: frisch ? alt : null,
+          post: { arten: { task: 5, message: 2 }, offen: 7, aeltestes_min: 16 * 1440,
+                  in_arbeit: [{ id: "task-haengt", von: "watcher", minuten: 11 * 1440, wartet_auf_antwort: false }] },
+          liest: { wer: "niemand", aktiv_min: null },
+          ampel: { erreichbar: frisch ? "gruen" : "grau", claude: frisch ? "gelb" : "grau", angemeldet: frisch ? "gruen" : "grau",
+                   mcp: frisch ? "gruen" : "grau", liest: "rot", aktivitaet: "grau", post: "rot" } },
+        { agent: "orchestrator", typ: "postfach", mcp_port: null, fern: null,
+          post: { arten: { message: 5 }, offen: 5, aeltestes_min: 100 * 1440, in_arbeit: [] }, liest: { wer: "niemand", aktiv_min: null },
+          ampel: { erreichbar: "grau", claude: "grau", angemeldet: "grau", mcp: "grau", liest: "rot", aktivitaet: "grau", post: "rot" } },
+      ],
+    });
+  }
   if (opt.method === "POST") {
     window.__posts.push(url);
     if (url.endsWith("/requeue")) {

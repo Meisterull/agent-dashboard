@@ -23,6 +23,7 @@ import VorgaengeDialog from "./VorgaengeDialog";
 import PaketeDialog from "./PaketeDialog";
 import TagesberichtDialog from "./TagesberichtDialog";
 import AgentEinstellungen from "./AgentEinstellungen";
+import GesundheitDialog from "./GesundheitDialog";
 import { kennung } from "../sitzungKennung";
 import RollenDialog from "./RollenDialog";
 import ZeitplaeneDialog from "./ZeitplaeneDialog";
@@ -269,6 +270,15 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
   const [paketeOffen, setPaketeOffen] = useState(false); // Deploy-Panel (Issue #61)
   const [einstellungenOffen, setEinstellungenOffen] = useState(false); // Agent bearbeiten (#73)
   const [sitzOffen, setSitzOffen] = useState(false); // Einzelheiten „was läuft" (#75)
+  // Gesundheit der Maschinen (Issue #77) — auch per Push-Tipp (?zeige=gesundheit)
+  const [gesundheitOffen, setGesundheitOffen] = useState(
+    () => new URLSearchParams(window.location.search).get("zeige") === "gesundheit",
+  );
+  useEffect(() => {
+    const zeige = (e) => e.detail === "gesundheit" && setGesundheitOffen(true);
+    window.addEventListener("dashboard:zeige", zeige);
+    return () => window.removeEventListener("dashboard:zeige", zeige);
+  }, []);
   // Tagesbericht (Issue #63) — auch per Push-Tipp: /?zeige=bericht beim Start
   // bzw. das Ereignis dashboard:zeige in der schon laufenden App.
   const [berichtOffen, setBerichtOffen] = useState(
@@ -614,6 +624,13 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
           className="rounded px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800"
         >
           📋
+        </button>
+        <button
+          onClick={() => setGesundheitOffen(true)}
+          title={t("Gesundheit — Claude Code, Anmeldung, MCP-Kanal, wer das Postfach liest, offene Post")}
+          className="rounded px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800"
+        >
+          🩺
         </button>
         <button
           // Issue #70: die Liste gehört dem Banner (MeineErinnerungen.jsx) —
@@ -1323,6 +1340,9 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
       )}
       {plaeneOffen && (
         <ZeitplaeneDialog agents={agents} onClose={() => setPlaeneOffen(false)} />
+      )}
+      {gesundheitOffen && (
+        <GesundheitDialog onClose={() => setGesundheitOffen(false)} onAgent={(a) => setSelected(a)} />
       )}
       {einstellungenOffen && selected && (
         <AgentEinstellungen agent={selected} onClose={() => setEinstellungenOffen(false)} />

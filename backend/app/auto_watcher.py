@@ -43,6 +43,7 @@ from app import ereignisse, freigaben, geheimnisse, kosten, liegezeit, weckruf, 
 from app.config import load_agents_full, load_settings, save_settings
 from app.mailbox import Mailbox
 from app import subagenten
+from app import gesundheit
 
 RECONCILE_INTERVAL = 15   # Sekunden, bis settings-/agents-Änderungen greifen
 RECONNECT_DELAY = 30      # Sekunden zwischen Startversuchen nach Fehler
@@ -613,6 +614,11 @@ class AutoWatcherManager:
                 liegezeit.pruefe(MAILBOX_ROOT, name, settings, bool(gewuenscht.get(name)))
             except Exception as exc:  # noqa: BLE001 — nur ein Hinweis
                 print(f"{_zeit()} [automatik] {name}: Liegezeit-Prüfung: {exc}", flush=True)
+            # Niemand liest (Issue #77): Default aus; höchstens einmal je Tag
+            try:
+                gesundheit.pruefe_hinweis(MAILBOX_ROOT, name, settings, self.laufende())
+            except Exception as exc:  # noqa: BLE001 — nur ein Hinweis
+                print(f"{_zeit()} [automatik] {name}: Niemand-liest-Prüfung: {exc}", flush=True)
             if not gewuenscht.get(name):
                 continue
             # Einmal-Lauf (Issue #59): Arbeit erledigt → Automatik wieder aus

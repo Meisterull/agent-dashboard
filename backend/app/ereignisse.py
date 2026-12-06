@@ -60,6 +60,8 @@ ARTEN = frozenset({
     "erinnerung",
     # Tasks liegen unberührt bzw. beansprucht ohne Lebenszeichen (Issue #59)
     "liegt",
+    # Offene Post, aber das Postfach liest seit Stunden niemand (Issue #77)
+    "niemand",
     # Deploy-Pakete (Issue #61): Phasenwechsel eines gemeldeten Pakets
     "paket",
     # Zustellung in die Terminal-Sitzung (Issue #67): wartet/zugestellt/

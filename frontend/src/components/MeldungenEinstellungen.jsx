@@ -176,12 +176,52 @@ export function ErinnerungPush({ settings, update }) {
   );
 }
 
+// Hinweis „niemand liest" (Issue #77) — Default AUS; in der Übersicht 🩺
+// steht es immer, hier geht es nur um die Meldung aufs Handy.
+const NIEMAND_STANDARD = { an: false, stunden: 4, ohne: [], pause_bis: {} };
+
+export function NiemandLiest({ settings, update }) {
+  const n = { ...NIEMAND_STANDARD, ...(settings.niemand_liest || {}) };
+  const setze = (feld, wert) => update("niemand_liest", { ...n, [feld]: wert });
+  return (
+    <div>
+      <label className="flex items-start gap-2">
+        <input type="checkbox" checked={!!n.an} onChange={(e) => setze("an", e.target.checked)} className="mt-0.5" />
+        <span>
+          <span className="font-medium text-slate-600 dark:text-slate-300">{t("Hinweis, wenn niemand ein Postfach liest")}</span>
+          <span className="block text-xs text-slate-400">
+            {t("Ein Agent hat offene Post, aber weder Automatik noch eine Sitzung fragt sein Postfach ab: höchstens eine Meldung je Agent und Tag. Die Übersicht 🩺 im Agenten-Panel zeigt es auch ohne diese Meldung.")}
+          </span>
+        </span>
+      </label>
+      {n.an && (
+        <div className="mt-2 space-y-2 pl-6 text-xs text-slate-600 dark:text-slate-300">
+          <label className="flex flex-wrap items-center gap-2">
+            {t("niemand liest seit (Stunden)")}
+            <input type="number" min="1" value={n.stunden} onChange={(e) => setze("stunden", Math.max(1, Number(e.target.value) || 4))} className={zahl} />
+          </label>
+          <label className="block">
+            {t("nie für diese Agenten (durch Komma getrennt)")}
+            <input
+              key={(n.ohne || []).join(",")}
+              defaultValue={(n.ohne || []).join(", ")}
+              onBlur={(e) => setze("ohne", e.target.value.split(",").map((x) => x.trim()).filter(Boolean))}
+              className="mt-1 w-full rounded border border-slate-300 px-2 py-1 dark:border-slate-600 dark:bg-slate-800"
+            />
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function MeldungenEinstellungen({ settings, update, children }) {
   return (
     <div className="space-y-3 text-sm">
       <Liegezeit settings={settings} update={update} />
       <Tagesbericht settings={settings} update={update} />
       <ErinnerungPush settings={settings} update={update} />
+      <NiemandLiest settings={settings} update={update} />
       {children}
     </div>
   );

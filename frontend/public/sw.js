@@ -148,6 +148,23 @@ self.addEventListener("notificationclick", (event) => {
     return;
   }
 
+  // Niemand liest das Postfach (Issue #77): eine Woche Pause bzw. abbestellen
+  if (aktion.startsWith("antwort:") && d.art === "niemand" && d.agent) {
+    event.waitUntil(
+      fetch(`/api/gesundheit/${encodeURIComponent(d.agent)}/hinweis`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aktion: aktion.slice("antwort:".length) }),
+        credentials: "same-origin",
+      })
+        .then((r) => {
+          if (!r.ok) throw new Error(String(r.status));
+        })
+        .catch(() => fensterOeffnen(ziel)),
+    );
+    return;
+  }
+
   // Liegende Tasks (Issue #59): per Automatik abarbeiten bzw. 24 h Ruhe
   if (aktion.startsWith("antwort:") && d.art === "liegt" && d.agent) {
     event.waitUntil(

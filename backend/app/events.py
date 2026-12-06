@@ -273,6 +273,15 @@ class EreignisPush:
                         "tag": f"liegt-{agent}", "art": "liegt", "agent": agent,
                         "optionen": ["automatik", "pause"], "url": "/?tab=agenten",
                     })
+                # Niemand liest (Issue #77): eigener Push, abbestellbar
+                if e.get("art") == "niemand":
+                    meldungen.append({
+                        "titel": f"📭 {agent}: niemand liest das Postfach",
+                        "text": str(e.get("text") or "")[:180],
+                        "tag": f"niemand-{agent}", "art": "niemand", "agent": agent,
+                        "optionen": ["pause7", "abbestellen"],
+                        "url": "/?tab=agenten&zeige=gesundheit",
+                    })
                 # Zustellung in die Terminal-Sitzung (Issue #67): eigener Push
                 # nur mit Schalter (`push` steht dann im Ereignis), Tipp öffnet
                 # das Projekt-Terminal.
@@ -286,7 +295,7 @@ class EreignisPush:
                         "url": _terminal_url(d.get("sitzung")),
                     })
             probleme = [e for e in neue if e.get("schwere") in ("warnung", "fehler")
-                        and e.get("art") not in ("freigabe", "liegt")]
+                        and e.get("art") not in ("freigabe", "liegt", "niemand")]
             m = self.entscheide(agent, probleme, jetzt)
             if m:
                 meldungen.append(m)

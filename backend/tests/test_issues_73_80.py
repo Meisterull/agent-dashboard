@@ -14,6 +14,10 @@
        aus agents/) | frei, dazu ein festes Modell für alle Subagenten — in
        der Automatik als Watcher-Flags, im Handbetrieb in den Einstellungen
        der Maschine (permissions.deny, env), der Rest byte-gleich.
+  #77  Gesundheit je Maschine: wer liest das Postfach (Automatik / Sitzung /
+       niemand), offene Post mit Alter, hängende Ansprüche; Fern-Befunde
+       (Claude-Code-Version, Anmeldung, Tunnel) ohne Mail-Adresse; Hinweis
+       „niemand liest" (Default aus, einmal je Tag).
 """
 from __future__ import annotations
 
@@ -601,6 +605,138 @@ def test_subagenten_regeln_auf_die_maschine(ws: Path) -> None:
         '  "permissions": {\n    "deny": [\n      "Agent",\n      "Task"\n    ]\n  }\n}\n'), datei.read_text()
 
 
+# --- #77 --------------------------------------------------------------------
+
+def _post(root: Path, agent: str, env: dict, vor_min: float = 0, ordner: str = "inbox") -> None:
+    from datetime import datetime, timedelta
+    ziel = root / agent / ordner
+    ziel.mkdir(parents=True, exist_ok=True)
+    zeit = (datetime.now().astimezone() - timedelta(minutes=vor_min)).isoformat(timespec="seconds")
+    daten = {"id": env.get("id"), "kind": "task", "created_at": zeit, **env}
+    (ziel / f"{daten['id']}.json").write_text(json.dumps(daten), encoding="utf-8")
+
+
+def test_gesundheit_postfach_und_wer_liest(ws: Path) -> None:
+    """Akzeptanz: eine Maschine ohne Automatik und ohne Wache zeigt „liest:
+    niemand" und das Alter der ältesten offenen Post; der hängende
+    Watcher-Task aus #69 fällt als „Watcher · 11 Tage" sofort auf."""
+    import os
+    import time
+    from datetime import datetime, timedelta
+    _ms, config, _ae = _frisch(ws)
+    from app import gesundheit as g
+    root = ws / "mailboxes"
+    _post(root, "werkstatt", {"id": "task-alt"}, vor_min=16 * 1440)
+    _post(root, "werkstatt", {"id": "msg-1", "kind": "message"}, vor_min=30)
+    _post(root, "werkstatt", {"id": "task-geplant",
+                              "nicht_vor": (datetime.now().astimezone() + timedelta(days=1)).isoformat()})
+    elf_tage = (datetime.now().astimezone() - timedelta(days=11)).isoformat(timespec="seconds")
+    _post(root, "werkstatt", {"id": "task-haengt", "claim_von": "watcher", "claimed_at": elf_tage,
+                              "zuletzt_aktiv": elf_tage}, ordner="inbox/.processing")
+    _post(root, "werkstatt", {"id": "task-frage", "status": "needs_confirm", "claimed_at": elf_tage},
+          ordner="inbox/.processing")
+    (root / "orchestrator" / "inbox").mkdir(parents=True)
+    p = g.postfach(root, "werkstatt")
+    assert p["arten"] == {"task": 1, "message": 1} and p["offen"] == 2, p
+    assert p["aeltestes_min"] >= 16 * 1440 - 1, "geplante Tasks zählen nicht als liegende Post"
+    haengt = next(t for t in p["in_arbeit"] if t["id"] == "task-haengt")
+    assert haengt["von"] == "watcher" and haengt["minuten"] // 1440 == 11, haengt
+    assert g.wer_liest(root, "werkstatt", set()) == {"wer": "niemand", "aktiv_min": None}
+    assert g.wer_liest(root, "werkstatt", {"werkstatt"})["wer"] == "automatik", "IST-Zustand des Managers"
+    marke = root / "werkstatt" / ".aktiv"
+    marke.touch()
+    assert g.wer_liest(root, "werkstatt", set())["wer"] == "sitzung", "MCP-Aktivität < 5 min"
+    os.utime(marke, (time.time() - 3600, time.time() - 3600))
+    liest = g.wer_liest(root, "werkstatt", set())
+    assert liest["wer"] == "niemand" and liest["aktiv_min"] == 60, liest
+    # die Zeilen der Übersicht: konfigurierte Agenten + reine Postfächer
+    z = {x["agent"]: x for x in g.zeilen(root, set(), {"werkstatt": 9100, "notebook": 9101})}
+    assert set(z) == {"werkstatt", "notebook", "orchestrator"}, set(z)
+    w = z["werkstatt"]
+    assert w["typ"] == "ssh" and w["ampel"]["liest"] == "rot" and w["ampel"]["post"] == "rot", w["ampel"]
+    assert w["ampel"]["erreichbar"] == "grau", "noch nie per SSH geprüft: unbekannt, nicht grün"
+    assert z["notebook"]["typ"] == "token" and z["notebook"]["ampel"]["mcp"] == "gruen"
+    assert z["notebook"]["ampel"]["liest"] == "gelb", "niemand, aber auch keine Post"
+    assert z["orchestrator"]["typ"] == "postfach" and z["orchestrator"]["ampel"]["post"] == "gruen"
+
+
+def test_gesundheit_fern_befunde_ohne_persoenliches(ws: Path) -> None:
+    """Akzeptanz: Version und Anmeldung werden ohne Nebenwirkung ermittelt —
+    und von der Anmeldung bleibt nichts Persönliches hängen."""
+    _ms, _config, _ae = _frisch(ws)
+    from app import gesundheit as g
+    ausgabe = "\n".join([
+        "@@os=Linux", "@@claude=/home/dev/.local/bin/claude", "@@version=2.1.300 (Claude Code)",
+        '@@auth={"loggedIn":true,"authMethod":"claude.ai","email":"jemand@example.org",'
+        '"orgName":"Firma GmbH","orgId":"abc","subscriptionType":"max","loginExpiresAt":"2099-01-01T00:00:00Z"}',
+        "@@tunnel=ok", "@@mcp=ja", "@@tmux=nein", "Willkommensgruß der Shell ohne Markierung"])
+    w = g.werte_aus(ausgabe)
+    assert w["claude"] == {"pfad": "/home/dev/.local/bin/claude", "version": "2.1.300"}, w
+    assert w["auth"] == {"angemeldet": True, "art": "claude.ai", "abo": "max",
+                         "gilt_bis": "2099-01-01T00:00:00Z"}, w["auth"]
+    assert "example.org" not in json.dumps(w) and "Firma" not in json.dumps(w), "keine Mail, keine Organisation"
+    assert (w["tunnel"], w["mcp_registriert"], w["tmux"], w["os"]) == ("ok", True, False, "Linux")
+    leer = g.werte_aus("irgendwas\n@@claude=\n@@auth=kaputt{")
+    assert leer["claude"] == {"pfad": None, "version": None} and leer["auth"] is None, leer
+    # der Prüfbefehl liest nur — keine schreibenden Befehle, der Port ist eine Zahl
+    befehl = g.pruef_befehl(9100)
+    assert "/dev/tcp/127.0.0.1/9100" in befehl and "auth status --json" in befehl
+    for verboten in ("claude update", " rm ", "login", "logout", " > ", "mcp add"):
+        assert verboten not in befehl, verboten
+    assert "/dev/tcp" not in g.pruef_befehl(None)
+    # Ampeln aus den Befunden: zwei Maschinen, eine mit älterer Version
+    g.merke("werkstatt", {**w, "erreichbar": True})
+    (ws / "config" / "agents_ui.yaml").write_text(
+        "agents:\n  - name: neu\n    connection: {type: ssh, host: 192.0.2.11, key_file: " + str(ws / "key") + "}\n")
+    g.merke("neu", {"erreichbar": True, "claude": {"pfad": "/x/claude", "version": "2.1.337"},
+                    "auth": {"angemeldet": False, "art": None, "abo": None, "gilt_bis": None},
+                    "tunnel": "zu", "mcp_registriert": False})
+    z = {x["agent"]: x for x in g.zeilen(ws / "mailboxes", set(), {})}
+    assert z["werkstatt"]["ampel"]["claude"] == "gelb", "älter als die neueste bekannte Version"
+    assert z["neu"]["ampel"]["claude"] == "gruen" and z["neu"]["ampel"]["angemeldet"] == "rot"
+    assert z["werkstatt"]["ampel"]["mcp"] == "gruen" and z["neu"]["ampel"]["mcp"] == "rot"
+    g.merke("neu", {"erreichbar": False, "fehler": "Connection refused"})
+    z = {x["agent"]: x for x in g.zeilen(ws / "mailboxes", set(), {})}
+    assert z["neu"]["ampel"]["erreichbar"] == "rot" and z["neu"]["ampel"]["claude"] == "grau"
+    assert g.versions_text("v2.1.5-beta") == "2.1.5" and g.versions_text("") is None
+
+
+def test_niemand_liest_hinweis(ws: Path) -> None:
+    from datetime import datetime, timedelta
+    _ms, _config, _ae = _frisch(ws)
+    from app import ereignisse, gesundheit as g
+    root = ws / "mailboxes"
+    _post(root, "werkstatt", {"id": "task-alt"}, vor_min=6 * 60)
+    an = {"niemand_liest": {"an": True, "stunden": 4}}
+    assert g.pruefe_hinweis(root, "werkstatt", {}, set()) is None, "Default aus"
+    assert g.pruefe_hinweis(root, "werkstatt", an, {"werkstatt"}) is None, "die Automatik liest"
+    e = g.pruefe_hinweis(root, "werkstatt", an, set())
+    assert e and e["art"] == "niemand" and "1 offene Einträge (1× task)" in e["text"] and "seit 6 h" in e["text"], e
+    assert g.pruefe_hinweis(root, "werkstatt", an, set()) is None, "höchstens einmal je Agent und Tag"
+    morgen = datetime.now().astimezone() + timedelta(days=1)
+    assert g.pruefe_hinweis(root, "werkstatt", an, set(), jetzt=morgen), "am nächsten Tag wieder"
+    assert len([x for x in ereignisse.lies(root, "werkstatt")["eintraege"] if x["art"] == "niemand"]) == 2
+    # abbestellt bzw. pausiert
+    uebermorgen = morgen + timedelta(days=1)
+    assert g.pruefe_hinweis(root, "werkstatt", {"niemand_liest": {"an": True, "ohne": ["werkstatt"]}},
+                            set(), jetzt=uebermorgen) is None
+    pause = {"niemand_liest": {"an": True, "pause_bis": {"werkstatt": (uebermorgen + timedelta(days=3)).isoformat()}}}
+    assert g.pruefe_hinweis(root, "werkstatt", pause, set(), jetzt=uebermorgen) is None
+    # junge Post oder gar keine: kein Hinweis
+    _post(root, "notebook", {"id": "task-neu"}, vor_min=10)
+    assert g.pruefe_hinweis(root, "notebook", an, set()) is None
+    (root / "leer" / "inbox").mkdir(parents=True)
+    assert g.pruefe_hinweis(root, "leer", an, set()) is None
+    # der Push dazu trägt die Knöpfe „1 Woche Pause" / „Abbestellen"
+    from app import events
+    bündler = events.EreignisPush(sperre_s=0)
+    bündler.baseline(root)
+    _post(root, "erp", {"id": "task-alt"}, vor_min=6 * 60)
+    g.pruefe_hinweis(root, "erp", an, set())
+    meldungen = [m for m in bündler.verarbeite(root, {"erp"}) if m.get("art") == "niemand"]
+    assert len(meldungen) == 1 and meldungen[0]["optionen"] == ["pause7", "abbestellen"], meldungen
+
+
 TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_herkunft_leeren_und_zuruecksetzen,
          test_pruefung_ist_streng_und_ganz_oder_gar_nicht,
@@ -613,7 +749,10 @@ TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_subagenten_regeln_im_watcher,
          test_subagenten_aus_bibliothek_und_festes_modell,
          test_subagenten_einstellung_und_flags,
-         test_subagenten_regeln_auf_die_maschine]
+         test_subagenten_regeln_auf_die_maschine,
+         test_gesundheit_postfach_und_wer_liest,
+         test_gesundheit_fern_befunde_ohne_persoenliches,
+         test_niemand_liest_hinweis]
 
 
 def main() -> None:

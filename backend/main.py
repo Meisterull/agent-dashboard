@@ -103,6 +103,7 @@ from app import mcp_scope, mcp_token, rollen, verbrauch, zeitplaene
 from app.config import (
     KEYS_DIR,
     add_ui_connection,
+    agent_connection,
     ist_erlaubtes_ext_ziel,
     load_agents_full,
     load_connections,
@@ -124,6 +125,7 @@ from app import pakete, tagesbericht, vorgaenge
 from app import container
 from app import agent_einstellungen
 from app import profil
+from app import gesundheit
 from app import upload
 from app.austausch import AustauschError
 from app.integrations import list_integrations
@@ -483,6 +485,8 @@ class SettingsIn(BaseModel):
     tagesbericht: dict | None = None
     # Push für Erinnerungen an den Menschen (Issue #70): {an, ohne, pause_bis}
     erinnerung_push: dict | None = None
+    # Hinweis „niemand liest" (Issue #77): {an, stunden, ohne, pause_bis}
+    niemand_liest: dict | None = None
 
 
 # --- Health / Agenten / Tasks ---------------------------------------------
@@ -743,6 +747,64 @@ async def erinnerung_loeschen(name: str, eid: str) -> dict:
         return await asyncio.to_thread(erinnerungen.loesche, MAILBOXES, name, eid)
     except erinnerungen.ErinnerungFehler as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+# --- Gesundheit je Maschine (Issue #77) -----------------------------------
+
+class GesundheitHinweisIn(BaseModel):
+    aktion: str
+
+
+def _gesundheit_zeilen() -> list[dict]:
+    return gesundheit.zeilen(MAILBOXES, auto_watcher.manager.laufende(),
+                             mcp_scope.read_port_map())
+
+
+@app.get("/api/gesundheit")
+async def gesundheit_uebersicht(frisch: bool = False) -> dict:
+    """Eine Zeile je Agent mit Ampeln. Der Postfach-Teil ist immer aktuell;
+    `frisch=1` fragt zusätzlich die Maschinen per SSH ab (Claude-Code-Version,
+    Anmeldung, Tunnel) — nur beim Öffnen der Übersicht und auf Knopfdruck."""
+    if frisch:
+        port_fuer = {a["name"]: (a.get("connection") or {}).get("mcp_port")
+                     for a in load_agents_full()
+                     if a.get("name") and (a.get("connection") or {}).get("type") == "ssh"
+                     and (a.get("connection") or {}).get("host")}
+        await gesundheit.pruefe_fern(list(port_fuer), port_fuer)
+    return {"agents": await asyncio.to_thread(_gesundheit_zeilen),
+            "hinweis": gesundheit.hinweis_einstellung(load_settings())}
+
+
+@app.post("/api/gesundheit/{name}/claude-update")
+async def gesundheit_claude_update(name: str) -> dict:
+    """`claude update` auf der Maschine — nur auf Knopfdruck; danach wird die
+    Maschine neu geprüft."""
+    _einstellungen_name(name)
+    conn = agent_connection(name)
+    if not conn or conn.get("type") != "ssh":
+        raise HTTPException(400, f"'{name}' ist keine SSH-Maschine.")
+    ergebnis = await gesundheit.claude_update(name)
+    await gesundheit.pruefe_fern([name], {name: conn.get("mcp_port")})
+    return ergebnis
+
+
+@app.post("/api/gesundheit/{name}/hinweis")
+async def gesundheit_hinweis(name: str, body: GesundheitHinweisIn) -> dict:
+    """Aus dem Push „niemand liest": `pause7` = eine Woche Ruhe für diesen
+    Agenten, `abbestellen` = für ihn nie mehr."""
+    _einstellungen_name(name)
+    einst = gesundheit.hinweis_einstellung(load_settings())
+    if body.aktion == "abbestellen":
+        einst["ohne"] = sorted({*(einst.get("ohne") or []), name})
+    elif body.aktion == "pause7":
+        from datetime import datetime as _dt, timedelta as _td
+        pausen = dict(einst.get("pause_bis") or {})
+        pausen[name] = (_dt.now().astimezone() + _td(days=7)).isoformat(timespec="minutes")
+        einst["pause_bis"] = pausen
+    else:
+        raise HTTPException(400, "aktion: pause7 | abbestellen")
+    save_settings({"niemand_liest": einst})
+    return {"agent": name, "aktion": body.aktion}
 
 
 # --- Agenten-Einstellungen (Issue #73) ------------------------------------

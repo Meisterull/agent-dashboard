@@ -1,0 +1,371 @@
+"""Agenten-Übersicht „Gesundheit" (Issue #77).
+
+Wer kümmert sich um welches Postfach, und läuft dort alles? Das war nicht
+sichtbar: eine Maschine ohne Automatik und ohne Inbox-Wache sammelte wochenlang
+Post, ein Watcher-Task hing elf Tage in Arbeit (#69), und ob Claude Code auf
+einer Maschine aktuell und angemeldet ist, erfuhr man nur per SSH von Hand.
+
+Je Agent eine Zeile, jede Spalte mit Ampel:
+
+  erreichbar   kurzer SSH-Connect (derselbe Weg wie Datei-Panel und Terminal)
+  claude       `claude --version` — gesucht wie `finde_claude` im Watcher,
+               verglichen mit der neuesten Version, die das Dashboard kennt
+  angemeldet   `claude auth status --json` (nur lesend, mit 2.1.337 geprüft);
+               übernommen werden NUR loggedIn/authMethod/subscriptionType/
+               loginExpiresAt — keine Mail-Adresse, kein Organisationsname
+  mcp          steht der Tunnel (Port auf der Maschine offen), ist der
+               Dashboard-MCP in Claude Code registriert
+  liest        Automatik (IST-Zustand) / Sitzung (MCP-Aktivität < 5 min) / niemand
+  aktivitaet   letzte MCP-Aktivität des Kanals (`.aktiv`)
+  post         Inbox je Art + Alter des ältesten Eintrags; `.processing` mit
+               Alter und Bearbeiter
+
+Die Fern-Abfrage läuft NUR beim Öffnen der Übersicht und auf Knopfdruck
+(kein Dauer-Poll, vgl. #41); ihr letzter Stand liegt in config/gesundheit.json.
+Der Postfach-Teil ist lokal und immer frisch.
+
+Hinweis „niemand liest" (Default AUS): offene Post und seit X Stunden liest
+niemand → höchstens ein Hinweis je Agent und Tag.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from app import config, ereignisse
+from app.mailbox import (AGENT_NAME_RE, CLAIM_WATCHER, Mailbox, _lese_ordner,
+                         alle_mailboxen, atomic_write_json, zu_frueh)
+
+CACHE = config.DATA_CONFIG_DIR / "gesundheit.json"
+SITZUNG_MIN = float(os.environ.get("GESUNDHEIT_SITZUNG_MIN", "5"))
+FERN_FRIST = float(os.environ.get("GESUNDHEIT_FERN_FRIST", "25"))
+UPDATE_FRIST = 300.0
+# ab hier ist „in Arbeit ohne Lebenszeichen" auffällig (wie im Panel, #69)
+STILL_AUFFAELLIG_MIN = {"watcher": 30, "sitzung": 24 * 60}
+POST_ALT_MIN = 24 * 60
+
+HINWEIS_STANDARD: dict[str, Any] = {"an": False, "stunden": 4, "ohne": [], "pause_bis": {}}
+
+# Claude-Binary finden wie `finde_claude` im Watcher: die nicht-interaktive
+# SSH-Shell hat ~/.local/bin meist nicht im PATH.
+_FINDE = ('CL=""; for c in "$(command -v claude 2>/dev/null)" "$HOME/.local/bin/claude" '
+          '"$HOME/.npm-global/bin/claude" "$HOME/bin/claude" /usr/local/bin/claude '
+          '/opt/homebrew/bin/claude; do if [ -n "$c" ] && [ -x "$c" ]; then CL="$c"; break; fi; done; ')
+
+
+def pruef_befehl(mcp_port: int | None) -> str:
+    """EINE Shell-Zeile, die alles Nötige liest und nichts ändert. Jede
+    Antwort steht in einer eigenen Zeile `@@name=wert`."""
+    tunnel = ""
+    if mcp_port:
+        tunnel = (f'if command -v bash >/dev/null 2>&1; then '
+                  f'if bash -c "exec 3<>/dev/tcp/127.0.0.1/{int(mcp_port)}" 2>/dev/null; '
+                  f'then echo "@@tunnel=ok"; else echo "@@tunnel=zu"; fi; fi; ')
+    return (_FINDE
+            + 'echo "@@os=$(uname -s 2>/dev/null)"; echo "@@claude=$CL"; '
+            + 'if [ -n "$CL" ]; then echo "@@version=$("$CL" --version 2>/dev/null | head -1)"; '
+            + 'echo "@@auth=$("$CL" auth status --json 2>/dev/null | tr -d "\\n\\r")"; fi; '
+            + tunnel
+            + 'if grep -q "\\"dashboard\\"" "$HOME/.claude.json" 2>/dev/null; then echo "@@mcp=ja"; '
+            + 'else echo "@@mcp=nein"; fi; '
+            + 'if command -v tmux >/dev/null 2>&1; then echo "@@tmux=ja"; else echo "@@tmux=nein"; fi')
+
+
+def werte_aus(ausgabe: str) -> dict[str, Any]:
+    """Die `@@name=wert`-Zeilen der Prüfung auswerten. Von der Anmeldung
+    bleiben nur die vier unverfänglichen Felder — nie Mail oder Organisation."""
+    roh = {}
+    for zeile in ausgabe.splitlines():
+        m = re.match(r"@@([a-z]+)=(.*)$", zeile.strip())
+        if m:
+            roh[m.group(1)] = m.group(2).strip()
+    aus: dict[str, Any] = {"os": roh.get("os") or None,
+                           "tmux": {"ja": True, "nein": False}.get(roh.get("tmux")),
+                           "mcp_registriert": {"ja": True, "nein": False}.get(roh.get("mcp")),
+                           "tunnel": roh.get("tunnel") or None}
+    aus["claude"] = {"pfad": roh.get("claude") or None,
+                     "version": versions_text(roh.get("version"))}
+    auth = None
+    if roh.get("auth"):
+        try:
+            d = json.loads(roh["auth"])
+            if isinstance(d, dict):
+                auth = {"angemeldet": bool(d.get("loggedIn")),
+                        "art": str(d.get("authMethod") or "")[:40] or None,
+                        "abo": str(d.get("subscriptionType") or "")[:40] or None,
+                        "gilt_bis": str(d.get("loginExpiresAt") or "")[:40] or None}
+        except json.JSONDecodeError:
+            auth = None
+    aus["auth"] = auth
+    return aus
+
+
+def versions_text(roh: Any) -> str | None:
+    """„2.1.337 (Claude Code)" → „2.1.337"."""
+    m = re.search(r"\d+(?:\.\d+){1,3}", str(roh or ""))
+    return m.group(0) if m else None
+
+
+def _version_tupel(v: str | None) -> tuple[int, ...]:
+    return tuple(int(t) for t in v.split(".")) if v else ()
+
+
+# --- lokal: Postfach und wer es liest ---------------------------------------
+
+def _alter_min(env: dict[str, Any], pfad: Path, felder: tuple[str, ...], jetzt: float) -> int:
+    for feld in felder:
+        try:
+            return int((jetzt - datetime.fromisoformat(str(env[feld])).astimezone().timestamp()) // 60)
+        except (KeyError, ValueError, TypeError):
+            continue
+    try:
+        return int((jetzt - pfad.stat().st_mtime) // 60)
+    except OSError:
+        return 0
+
+
+def postfach(root: str | os.PathLike, name: str, jetzt: float | None = None) -> dict[str, Any]:
+    """Offene Post einer Mailbox: je Art gezählt, Alter des Ältesten, und was
+    beansprucht „in Arbeit" liegt (mit Bearbeiter und Stille)."""
+    jetzt = time.time() if jetzt is None else jetzt
+    basis = Path(root) / name / "inbox"
+    arten: dict[str, int] = {}
+    aeltestes = None
+    for pfad, env in (_lese_ordner(basis) if basis.is_dir() else []):
+        art = str(env.get("kind", "task"))
+        if art == "task" and zu_frueh(env, jetzt):
+            continue   # geplant — liegt mit Absicht
+        arten[art] = arten.get(art, 0) + 1
+        alter = max(0, _alter_min(env, pfad, ("created_at",), jetzt))
+        aeltestes = alter if aeltestes is None else max(aeltestes, alter)
+    in_arbeit = []
+    for pfad, env in (_lese_ordner(basis / ".processing") if basis.is_dir() else []):
+        if env.get("kind", "task") != "task":
+            continue
+        von = "watcher" if env.get("claim_von") == CLAIM_WATCHER else "sitzung"
+        in_arbeit.append({
+            "id": env.get("id") or env.get("task_id") or pfad.stem, "von": von,
+            "wartet_auf_antwort": env.get("status") == "needs_confirm",
+            "minuten": max(0, _alter_min(env, pfad, ("zuletzt_aktiv", "claimed_at"), jetzt))})
+    return {"arten": arten, "offen": sum(arten.values()),
+            "aeltestes_min": aeltestes, "in_arbeit": in_arbeit}
+
+
+def wer_liest(root: str | os.PathLike, name: str, laufend: set[str]) -> dict[str, Any]:
+    """automatik (es läuft wirklich ein Watcher) | sitzung (MCP-Aktivität des
+    Kanals in den letzten Minuten — auch die Inbox-Wache zählt) | niemand."""
+    try:
+        seit = Mailbox(root, name).sekunden_seit_lebenszeichen()
+    except (ValueError, OSError):
+        seit = None
+    aktiv_min = None if seit is None else int(seit // 60)
+    if name in laufend:
+        wer = "automatik"
+    elif seit is not None and seit <= SITZUNG_MIN * 60:
+        wer = "sitzung"
+    else:
+        wer = "niemand"
+    return {"wer": wer, "aktiv_min": aktiv_min}
+
+
+# --- fern: per SSH auf der Maschine nachsehen -------------------------------
+
+async def fern(name: str, mcp_port: int | None) -> dict[str, Any]:
+    """Die Maschine fragen — nur lesend. Fehler werden zum Befund, nie zur
+    Ausnahme: die Übersicht soll auch zeigen, WAS nicht geht."""
+    from app import remote_files
+    stempel = datetime.now().astimezone().isoformat(timespec="seconds")
+    try:
+        async with remote_files._nutze(name) as v:
+            aus, abgebrochen, _fehler = await remote_files._fuehre_aus(
+                v.conn, pruef_befehl(mcp_port), FERN_FRIST)
+    except Exception as exc:  # noqa: BLE001 — Verbindung weg, Schlüssel, Host-Key …
+        return {"erreichbar": False, "fehler": str(exc)[:300], "geprueft": stempel}
+    befund = werte_aus(aus)
+    befund.update(erreichbar=True, geprueft=stempel)
+    if abgebrochen:
+        befund["fehler"] = f"Prüfung nach {FERN_FRIST:.0f} s abgebrochen"
+    if not befund.get("os") and "@@" not in aus:
+        befund["fehler"] = "keine POSIX-Shell (z. B. Windows) — Einzelheiten nicht prüfbar"
+    return befund
+
+
+async def claude_update(name: str) -> dict[str, Any]:
+    """`claude update` auf der Maschine — nur auf Knopfdruck."""
+    from app import remote_files
+    befehl = _FINDE + 'if [ -z "$CL" ]; then echo "claude nicht gefunden"; exit 3; fi; "$CL" update 2>&1'
+    try:
+        async with remote_files._nutze(name) as v:
+            ergebnis = await v.conn.run(befehl, check=False, timeout=UPDATE_FRIST)
+    except asyncio.TimeoutError:
+        return {"ok": False, "ausgabe": f"nach {UPDATE_FRIST:.0f} s abgebrochen"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "ausgabe": f"Maschine nicht erreichbar: {exc}"[:500]}
+    text = str(ergebnis.stdout or "") + str(ergebnis.stderr or "")
+    return {"ok": ergebnis.exit_status == 0, "ausgabe": text.strip()[-4000:]}
+
+
+# --- Stand der letzten Fern-Abfrage -----------------------------------------
+
+def _lade_cache() -> dict[str, Any]:
+    try:
+        daten = json.loads(CACHE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    return daten if isinstance(daten, dict) else {}
+
+
+def merke(name: str, befund: dict[str, Any]) -> None:
+    daten = _lade_cache()
+    daten[name] = befund
+    try:
+        config.DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(CACHE, daten)
+    except OSError:
+        pass
+
+
+# --- Ampeln und Zeilen ------------------------------------------------------
+
+def _ampeln(zeile: dict[str, Any], neueste: str | None) -> dict[str, str]:
+    f = zeile.get("fern") or {}
+    ssh = zeile["typ"] == "ssh"
+    a: dict[str, str] = {}
+    a["erreichbar"] = ("grau" if not ssh or not f else "gruen" if f.get("erreichbar") else "rot")
+    version = (f.get("claude") or {}).get("version")
+    if not ssh or not f.get("erreichbar"):
+        a["claude"] = a["angemeldet"] = "grau"
+    else:
+        a["claude"] = ("rot" if not (f.get("claude") or {}).get("pfad") else
+                       "grau" if not version else
+                       "gruen" if _version_tupel(version) >= _version_tupel(neueste) else "gelb")
+        auth = f.get("auth")
+        if not auth:
+            a["angemeldet"] = "grau"
+        elif not auth["angemeldet"]:
+            a["angemeldet"] = "rot"
+        else:
+            a["angemeldet"] = "gruen"
+            try:
+                bis = datetime.fromisoformat(str(auth["gilt_bis"]).replace("Z", "+00:00"))
+                if bis - datetime.now(bis.tzinfo) < timedelta(days=3):
+                    a["angemeldet"] = "gelb"
+            except (ValueError, TypeError):
+                pass
+    if zeile["typ"] == "token":
+        a["mcp"] = "gruen" if zeile.get("mcp_port") else "rot"
+    elif not ssh or not f.get("erreichbar"):
+        a["mcp"] = "grau"
+    else:
+        a["mcp"] = ("rot" if f.get("tunnel") == "zu" else
+                    "gelb" if f.get("mcp_registriert") is False or not f.get("tunnel") else "gruen")
+    post = zeile["post"]
+    liest = zeile["liest"]["wer"]
+    a["liest"] = "gruen" if liest != "niemand" else ("rot" if post["offen"] else "gelb")
+    a["aktivitaet"] = "grau"
+    haengt = any(not t["wartet_auf_antwort"]
+                 and t["minuten"] >= STILL_AUFFAELLIG_MIN.get(t["von"], POST_ALT_MIN)
+                 for t in post["in_arbeit"])
+    a["post"] = ("rot" if haengt or (post["aeltestes_min"] or 0) >= POST_ALT_MIN else
+                 "gelb" if post["offen"] or post["in_arbeit"] else "gruen")
+    return a
+
+
+def zeilen(root: str | os.PathLike, laufend: set[str],
+           port_map: dict[str, int] | None = None) -> list[dict[str, Any]]:
+    """Eine Zeile je Agent: konfigurierte Agenten und reine Postfächer (z. B.
+    orchestrator). Fern-Befunde kommen aus dem letzten Stand."""
+    port_map = port_map or {}
+    cache = _lade_cache()
+    agenten = {a["name"]: a for a in config.load_agents_full() if a.get("name")}
+    namen = list(agenten) + [b.agent for b in alle_mailboxen(root) if b.agent not in agenten]
+    aus = []
+    for name in namen:
+        if not AGENT_NAME_RE.fullmatch(name):
+            continue
+        agent = agenten.get(name)
+        conn = (agent or {}).get("connection") or {}
+        typ = conn.get("type") if agent else "postfach"
+        zeile = {"agent": name, "typ": typ or "postfach",
+                 "mcp_port": port_map.get(name),
+                 "remote_port": conn.get("mcp_port") if typ == "ssh" else None,
+                 "post": postfach(root, name), "liest": wer_liest(root, name, laufend),
+                 "fern": cache.get(name) if typ == "ssh" else None}
+        aus.append(zeile)
+    versionen = [((z.get("fern") or {}).get("claude") or {}).get("version") for z in aus]
+    neueste = max((v for v in versionen if v), key=_version_tupel, default=None)
+    for z in aus:
+        z["ampel"] = _ampeln(z, neueste)
+    return aus
+
+
+async def pruefe_fern(namen: list[str], port_fuer: dict[str, int | None]) -> None:
+    """Die genannten SSH-Maschinen nebeneinander abfragen und merken."""
+    async def eine(name: str) -> None:
+        merke(name, await fern(name, port_fuer.get(name)))
+    await asyncio.gather(*(eine(n) for n in namen), return_exceptions=True)
+
+
+# --- Hinweis „niemand liest" ------------------------------------------------
+
+def hinweis_einstellung(settings: dict[str, Any] | None) -> dict[str, Any]:
+    roh = (settings or {}).get("niemand_liest")
+    aus = dict(HINWEIS_STANDARD)
+    if isinstance(roh, dict):
+        aus.update({k: v for k, v in roh.items() if k in HINWEIS_STANDARD and v is not None})
+    return aus
+
+
+def pruefe_hinweis(root: str | os.PathLike, name: str, settings: dict[str, Any] | None,
+                   laufend: set[str], jetzt: datetime | None = None) -> dict[str, Any] | None:
+    """Offene Post, und seit `stunden` liest niemand → EIN Ereignis `niemand`
+    je Agent und Tag (sonst None). Default aus."""
+    einst = hinweis_einstellung(settings)
+    jetzt = jetzt or datetime.now().astimezone()
+    if not einst.get("an") or name in (einst.get("ohne") or []):
+        return None
+    for schluessel in (name, "*"):
+        try:
+            bis = (einst.get("pause_bis") or {}).get(schluessel)
+            if bis and datetime.fromisoformat(str(bis)).astimezone() > jetzt:
+                return None
+        except ValueError:
+            continue
+    if not (Path(root) / name / "inbox").is_dir():
+        return None
+    liest = wer_liest(root, name, laufend)
+    if liest["wer"] != "niemand":
+        return None
+    post = postfach(root, name, jetzt.timestamp())
+    grenze = max(1.0, float(einst.get("stunden") or 4)) * 60
+    still = liest["aktiv_min"]
+    if not post["offen"] or (post["aeltestes_min"] or 0) < grenze \
+            or (still is not None and still < grenze):
+        return None
+    box = Mailbox(root, name)
+    marke = box.base / ".niemand.json"
+    heute = jetzt.date().isoformat()
+    with box._lock():
+        try:
+            if json.loads(marke.read_text(encoding="utf-8")).get("tag") == heute:
+                return None
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+        try:
+            atomic_write_json(marke, {"tag": heute})
+        except OSError:
+            pass
+    arten = ", ".join(f"{n}× {art}" for art, n in sorted(post["arten"].items()))
+    tage = (post["aeltestes_min"] or 0) // 1440
+    alt = f"{tage} Tage" if tage >= 2 else f"{(post['aeltestes_min'] or 0) // 60} h"
+    return ereignisse.schreibe(
+        root, name, "niemand",
+        f"{post['offen']} offene Einträge ({arten}), der älteste seit {alt} — "
+        f"das Postfach liest gerade niemand",
+        schwere="warnung", offen=post["offen"], aeltestes_min=post["aeltestes_min"])

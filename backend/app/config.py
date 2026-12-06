@@ -71,6 +71,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # {an, schwelle_min, still_min, von, bis, tage, ohne, agents, pause_bis}.
     # Fehlende Felder = Standard aus liegezeit.STANDARD.
     "liegezeit": {},
+    # Hinweis „niemand liest" (Issue #77, app/gesundheit.py): {an, stunden,
+    # ohne, pause_bis} — Default AUS, dann nur Anzeige in der Übersicht.
+    "niemand_liest": {},
     # Push für Erinnerungen an den Menschen (Issue #70, app/erinnerungen.py):
     # {an, ohne: [Agenten], pause_bis}. Default AN; das Banner bleibt immer.
     "erinnerung_push": {},
