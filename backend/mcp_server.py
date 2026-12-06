@@ -48,6 +48,7 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 
 from app import austausch, erinnerungen, freigaben, geheimnisse, integrations, kosten, vorgaenge, pakete, mcp_scope, rollen, weckruf, zwischenspeicher
+from app import profil
 from app.config import load_agents_full, load_settings
 from app.files import decode_text
 from datetime import datetime
@@ -391,6 +392,40 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             """
             _log(kanal, "list_agents")
             return _bekannte_agenten()
+
+    if on("session_status"):
+        @werkzeug
+        def session_status(model: str | None = None, effort: str | None = None,
+                           project: str | None = None, agent: str | None = None) -> dict:
+            """Dem Dashboard melden, womit diese Sitzung läuft (Issue #75).
+
+            Einmal beim Start einer interaktiven Sitzung aufrufen (die
+            Inbox-Wache tut das von selbst): `model` = dein Modell (Alias wie
+            "opus" oder die volle ID), `effort` = deine Reasoning-Stufe (low |
+            medium | high | xhigh | max), `project` = das Projekt bzw.
+            Verzeichnis, in dem du arbeitest. Was du nicht sicher weißt,
+            weglassen — das Dashboard zeigt dann „unbekannt" statt einer
+            Vermutung. `agent` auf einem gebundenen Kanal weglassen.
+            Rückgabe: das eingestellte Profil des Agenten zum Vergleich.
+            """
+            try:
+                wer = ident(agent, "agent")
+            except ScopeError as exc:
+                return {"error": str(exc)}
+            unbekannt = _pruefe_empfaenger(wer)
+            if unbekannt:
+                return unbekannt
+            if effort and not rollen.effort_ok(effort):
+                return {"error": f"effort {effort!r} gibt es nicht — Stufen: "
+                                 f"{', '.join(rollen.EFFORT_STUFEN)}"}
+            _log(kanal, "session_status", agent=wer, model=model, effort=effort)
+            try:
+                gemeldet = profil.melde_sitzung(MAILBOX_ROOT, wer, model, effort, project)
+                soll = profil.profil(wer)
+            except (ValueError, OSError) as exc:
+                return {"error": str(exc)}
+            return {"gemeldet": gemeldet,
+                    "profil": {"model": soll["model"], "effort": soll["effort"]}}
 
     if on("agent_events"):
         @werkzeug

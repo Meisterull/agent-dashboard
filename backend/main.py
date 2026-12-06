@@ -123,6 +123,7 @@ from app import austausch, erinnerungen, freigaben, geheimnisse, liegezeit, zust
 from app import pakete, tagesbericht, vorgaenge
 from app import container
 from app import agent_einstellungen
+from app import profil
 from app import upload
 from app.austausch import AustauschError
 from app.integrations import list_integrations
@@ -671,6 +672,9 @@ def _agent_tasks_sync(name: str, base: Path) -> dict:
         "messages": messages,
         # Dateien, die noch auf Abholung durch diese Maschine warten (#57)
         "abzuholen": zwischenspeicher.liste(name),
+        # Was läuft (Issue #75): von der Sitzung selbst gemeldet; leer = unbekannt
+        "sitzungen": profil.sitzungen(MAILBOXES, name),
+        "profil": {k: v for k, v in profil.profil(name).items() if k in ("model", "effort")},
         # Schwelle fürs Panel (Issue #59): ab so vielen Minuten ist „wartet
         # seit …" gelb. 0 = Hinweis aus.
         "liegezeit_schwelle": (
@@ -780,6 +784,26 @@ async def agent_einstellungen_lesen(name: str) -> dict:
     return await asyncio.to_thread(_einstellungen_antwort, _einstellungen_name(name))
 
 
+_PROFIL_FELDER = {"model", "effort", "profil_auf_maschine"}
+
+
+async def _profil_auf_maschine(name: str) -> dict:
+    """Profil in ~/.claude/settings.json der Maschine schreiben (Issue #75).
+    Scheitert es (Maschine aus, Datei kaputt), steht der Grund in `fehler` —
+    die gespeicherte Einstellung bleibt davon unberührt."""
+    p = await asyncio.to_thread(profil.profil, name)
+    if not p["ssh"]:
+        return {"fehler": "Diese Maschine erreicht das Dashboard nicht per SSH — "
+                          "dort lässt sich nichts schreiben."}
+    try:
+        async with remote_files.sftp_client(name) as sftp:
+            return await profil.schreibe_auf_maschine(sftp, p)
+    except profil.ProfilFehler as exc:
+        return {"fehler": str(exc)}
+    except Exception as exc:  # noqa: BLE001 — Verbindung, Rechte: Klartext statt 500
+        return {"fehler": f"Maschine nicht erreichbar: {exc}"}
+
+
 @app.put("/api/agents/{name}/einstellungen")
 async def agent_einstellungen_speichern(name: str, body: AgentEinstellungenIn) -> dict:
     """Schreibt in die Überlagerungsdatei — agents.yaml bleibt unberührt.
@@ -791,7 +815,40 @@ async def agent_einstellungen_speichern(name: str, body: AgentEinstellungenIn) -
     except agent_einstellungen.EinstellungFehler as exc:
         raise HTTPException(400, str(exc)) from exc
     auto_watcher.manager.anstossen()   # geänderte Flags gleich bemerken
-    return await asyncio.to_thread(_einstellungen_antwort, name)
+    antwort = await asyncio.to_thread(_einstellungen_antwort, name)
+    # Issue #75: ist „auf die Maschine schreiben" an und hat sich am Profil
+    # etwas geändert, gleich nachziehen — und sagen, was dabei herauskam.
+    beruehrt = (set(body.setzen or {}) | set(body.zuruecksetzen or [])) & _PROFIL_FELDER
+    if beruehrt and antwort["felder"]["profil_auf_maschine"]["wert"] is True:
+        antwort["maschine"] = await _profil_auf_maschine(name)
+    return antwort
+
+
+@app.post("/api/agents/{name}/profil/schreiben")
+async def agent_profil_schreiben(name: str) -> dict:
+    """Knopf „jetzt schreiben": Modell und Reasoning-Stufe des Agenten in
+    ~/.claude/settings.json der Maschine setzen — nur diese zwei Schlüssel."""
+    _einstellungen_name(name)
+    if await asyncio.to_thread(agent_einstellungen.stand, name) is None:
+        raise HTTPException(404, f"Agent '{name}' steht in keiner Konfigurationsdatei.")
+    return await _profil_auf_maschine(name)
+
+
+@app.get("/api/sitzungen")
+async def sitzungen_alle() -> dict:
+    """Was läuft wo (Issue #75): je Agent die gemeldeten Sitzungen und sein
+    eingestelltes Profil — für die Kennung an Terminal-Tab und Agenten-Kopf."""
+    def sammeln() -> dict:
+        aus = {}
+        for agent in load_agents_full():
+            name = agent.get("name")
+            if not name:
+                continue
+            p = profil.profil(name)
+            aus[name] = {"profil": {"model": p["model"], "effort": p["effort"]},
+                         "sitzungen": profil.sitzungen(MAILBOXES, name)}
+        return aus
+    return {"agents": await asyncio.to_thread(sammeln)}
 
 
 @app.post("/api/agents/{name}/einstellungen/zurueckrollen")

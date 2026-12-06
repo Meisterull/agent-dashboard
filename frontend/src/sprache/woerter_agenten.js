@@ -71,6 +71,17 @@ export default {
 
   // AgentsPanel.jsx — Dialoge (bestaetigen/melden)
   "Task schließen": "Close task",
+  // Issue #75 — Profil auf der Maschine, „was läuft“
+  "Modell und Reasoning auch auf die Maschine schreiben": "Also write model and reasoning to the machine",
+  "Setzt beide zusätzlich in ~/.claude/settings.json der Maschine — dann gelten sie auch für Sitzungen, die du selbst startest. Nur diese zwei Einträge, alles andere bleibt; eine Sicherung liegt daneben. Projekt-Terminals bekommen Modell und Stufe ohnehin.": "Additionally sets both in ~/.claude/settings.json on the machine — they then also apply to sessions you start yourself. Only these two entries, everything else stays; a backup is placed next to it. Project terminals get model and level anyway.",
+  "jetzt schreiben": "write now",
+  "steht dort schon so": "already set there",
+  "geschrieben: {0}": "written: {0}",
+  "Sitzung:": "Session:",
+  "eingestellt: {0}": "configured: {0}",
+  "Keine Sitzung hat sich gemeldet. Eine Sitzung meldet Modell und Reasoning-Stufe mit dem Tool session_status (die Inbox-Wache tut das beim Start).": "No session has reported in. A session reports its model and reasoning level with the session_status tool (the inbox watch does so at start).",
+  "gemeldet vor {0}": "reported {0} ago",
+  "aus der Verbrauchsmeldung": "from the usage report",
   // Issue #73 — Dialog „Agent bearbeiten“
   "Grundmenge (Mailbox-Tools) — Standard für Token-Maschinen": "Basic set (mailbox tools) — default for token machines",
   "Agent bearbeiten — Modell, Rechte, Automatik, Kosten": "Edit agent — model, permissions, automation, costs",

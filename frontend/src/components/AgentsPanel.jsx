@@ -23,6 +23,7 @@ import VorgaengeDialog from "./VorgaengeDialog";
 import PaketeDialog from "./PaketeDialog";
 import TagesberichtDialog from "./TagesberichtDialog";
 import AgentEinstellungen from "./AgentEinstellungen";
+import { kennung } from "../sitzungKennung";
 import RollenDialog from "./RollenDialog";
 import ZeitplaeneDialog from "./ZeitplaeneDialog";
 import { t } from "../sprache";
@@ -251,6 +252,7 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
   const [vorgaengeOffen, setVorgaengeOffen] = useState(null); // null | {start} (Issue #58)
   const [paketeOffen, setPaketeOffen] = useState(false); // Deploy-Panel (Issue #61)
   const [einstellungenOffen, setEinstellungenOffen] = useState(false); // Agent bearbeiten (#73)
+  const [sitzOffen, setSitzOffen] = useState(false); // Einzelheiten „was läuft" (#75)
   // Tagesbericht (Issue #63) — auch per Push-Tipp: /?zeige=bericht beim Start
   // bzw. das Ereignis dashboard:zeige in der schon laufenden App.
   const [berichtOffen, setBerichtOffen] = useState(
@@ -698,6 +700,50 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
         })}
       </div>
       <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+        {/* Was läuft (Issue #75): von der Sitzung selbst gemeldet — sonst
+            „unbekannt", nie eine Vermutung. Antippen zeigt die Einzelheiten. */}
+        {selected && tasks && (
+          <div data-sitzungen className="rounded bg-slate-50 px-1.5 py-1 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+            <button
+              onClick={() => setSitzOffen((v) => !v)}
+              className="flex w-full flex-wrap items-center gap-1 text-left"
+            >
+              <span>{t("Sitzung:")}</span>
+              {(tasks.sitzungen || []).filter(kennung).length === 0 ? (
+                <span className="text-slate-400">{t("unbekannt")}</span>
+              ) : (
+                (tasks.sitzungen || []).filter(kennung).slice(0, 3).map((s) => (
+                  <span
+                    key={s.projekt || "-"}
+                    className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"
+                  >
+                    {kennung(s)}
+                  </span>
+                ))
+              )}
+              {kennung({ modell: tasks.profil?.model, effort: tasks.profil?.effort }) && (
+                <span className="text-slate-400">
+                  · {t("eingestellt: {0}", kennung({ modell: tasks.profil?.model, effort: tasks.profil?.effort }))}
+                </span>
+              )}
+            </button>
+            {sitzOffen && (
+              <div className="mt-1 space-y-0.5 text-[11px]">
+                {(tasks.sitzungen || []).length === 0 && (
+                  <div>{t("Keine Sitzung hat sich gemeldet. Eine Sitzung meldet Modell und Reasoning-Stufe mit dem Tool session_status (die Inbox-Wache tut das beim Start).")}</div>
+                )}
+                {(tasks.sitzungen || []).map((s) => (
+                  <div key={s.projekt || "-"} className="break-words">
+                    <span className="font-mono">{s.modell || "?"}</span>
+                    {s.effort ? ` · ${s.effort}` : ""}
+                    {s.projekt ? ` · ${s.projekt}` : ""} · {t("gemeldet vor {0}", dauerKurz(s.minuten))}
+                    {s.quelle === "telemetrie" ? ` · ${t("aus der Verbrauchsmeldung")}` : ""}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {autoInfo && (
           <div className="rounded bg-slate-50 p-1.5 dark:bg-slate-800">
             <div className="flex items-center gap-2">

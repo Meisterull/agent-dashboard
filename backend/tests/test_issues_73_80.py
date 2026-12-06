@@ -6,6 +6,10 @@
        agents.yaml (die byte-gleich bleibt), Herkunft je Feld, strenge
        Prüfung, Verlauf mit Zurückrollen; die MCP-Allowlist greift ohne
        Neustart, der Watcher startet bei geänderten Einstellungen sanft neu.
+  #75  Profil (Modell + Reasoning) auch interaktiv: Projekt-Terminals starten
+       `claude --model … --effort …`; auf Wunsch stehen `model`/`effortLevel`
+       in ~/.claude/settings.json der Maschine — nur diese Schlüssel; was
+       läuft, meldet die Sitzung selbst (`session_status`), sonst „unbekannt".
 """
 from __future__ import annotations
 
@@ -239,12 +243,170 @@ def test_watcher_startet_bei_neuen_einstellungen_sanft_neu(ws: Path) -> None:
     assert auto_watcher._cfg_signatur(None) == ""
 
 
+# --- #75 --------------------------------------------------------------------
+
+def test_projekt_terminal_startet_mit_profil(ws: Path) -> None:
+    """Akzeptanz: Agent mit Profil sonnet/medium → `claude --model sonnet
+    --effort medium`; ohne Profil ändert sich nichts."""
+    _ms, config, ae = _frisch(ws)
+    from app import profil, ssh_bridge
+    p = {"model": "sonnet", "effort": "medium"}
+    f = profil.claude_mit_profil
+    assert f("claude", p) == "claude --model sonnet --effort medium"
+    assert f("claude --continue", p) == "claude --continue --model sonnet --effort medium"
+    assert f("/home/u/.local/bin/claude --continue", p).endswith("--continue --model sonnet --effort medium")
+    # wer selbst etwas angibt, behält seinen Willen
+    assert f("claude --model opus", p) == "claude --model opus --effort medium"
+    assert f("claude --model=opus --effort high", p) == "claude --model=opus --effort high"
+    # kein claude, verkettete Befehle, kaputte Anführungszeichen: unangetastet
+    for befehl in ("bash", "./start.sh", "claude || bash", "claude; ls", "claude && echo x",
+                   "claude $(id)", "claude 'unfertig", "claudette", ""):
+        assert f(befehl, p) == befehl, befehl
+    assert f("claude --continue", {"model": None, "effort": None}) == "claude --continue"
+    assert f("claude", {"model": "opus", "effort": None}) == "claude --model opus"
+    assert f("claude", None) == "claude"
+    # Ende zu Ende: Profil aus dem Dialog → Startzeile des Projekt-Terminals
+    ae.aendere("werkstatt", {"model": "sonnet", "effort": "medium"})
+    assert profil.profil("werkstatt") == {"model": "sonnet", "effort": "medium",
+                                          "auf_maschine": False, "ssh": True}
+
+    class Verbindung:
+        async def run(self, *_a, **_kw):
+            class Ergebnis:
+                exit_status = 0
+            return Ergebnis()
+
+    projekt = {"name": "zeitalter", "pfad": "/srv/arbeit/zeitalter", "befehl": "claude --continue"}
+    zeile, tmux = asyncio.run(ssh_bridge._projekt_start(Verbindung(), projekt, "werkstatt"))
+    assert tmux and "claude --continue --model sonnet --effort medium" in zeile, zeile
+    assert projekt["befehl"] == "claude --continue", "die Projektliste selbst bleibt unverändert"
+    ohne, _ = asyncio.run(ssh_bridge._projekt_start(Verbindung(), projekt, "notebook"))
+    assert "--model" not in ohne and "--effort" not in ohne, "ohne Profil ändert sich nichts"
+
+
+SETTINGS = """{
+  "permissions": {
+    "allow": ["Bash(git *)", "Read"],
+    "deny": []
+  },
+  "env": {"ÄÖÜ_HINWEIS": "bleibt — auch Umlaute"},
+  "model": "opus",
+  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo fertig"}]}]}
+}
+"""
+
+
+def test_profil_auf_die_maschine(ws: Path) -> None:
+    """Akzeptanz: geändert werden NUR `model` und `effortLevel`, alle anderen
+    Schlüssel bleiben byte-gleich."""
+    _ms, _config, _ae = _frisch(ws)
+    from app import profil
+    from tests.sftp_doppel import SftpDoppel
+    sftp = SftpDoppel(ws / "maschine")
+    heim = ws / "maschine" / "home"
+    (heim / ".claude").mkdir(parents=True)
+    datei = heim / ".claude" / "settings.json"
+    datei.write_text(SETTINGS, encoding="utf-8")
+    p = {"model": "sonnet", "effort": "medium"}
+    ergebnis = asyncio.run(profil.schreibe_auf_maschine(sftp, p))
+    assert ergebnis["geschrieben"] == {"model": "sonnet", "effortLevel": "medium"}, ergebnis
+    assert ergebnis["unveraendert"] is False and ergebnis["sicherung"], ergebnis
+    neu = datei.read_text(encoding="utf-8")
+    alt_zeilen, neu_zeilen = SETTINGS.splitlines(), neu.splitlines()
+    anders = [z for z in neu_zeilen if z not in alt_zeilen]
+    # genau drei Zeilen: der neue Modell-Wert, die angefügte Stufe — und die
+    # bisher letzte Zeile, die dafür ein Komma bekommt. Sonst NICHTS: die von
+    # Hand einzeilig geschriebenen Listen bleiben einzeilig.
+    assert anders == ['  "model": "sonnet",',
+                      '  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo fertig"}]}]},',
+                      '  "effortLevel": "medium"'], anders
+    assert len(neu_zeilen) == len(alt_zeilen) + 1
+    daten = json.loads(neu)
+    vorher = json.loads(SETTINGS)
+    assert {k: v for k, v in daten.items() if k not in ("model", "effortLevel")} == \
+        {k: v for k, v in vorher.items() if k != "model"}, "alle anderen Schlüssel unverändert"
+    assert list(daten)[:4] == list(vorher), "Reihenfolge bleibt, Neues kommt ans Ende"
+    assert "ÄÖÜ_HINWEIS" in neu and neu.endswith("}\n"), "Umlaute und Zeilenende bleiben"
+    assert (heim / ".claude" / "settings.json.dashboard-sicherung").read_text(encoding="utf-8") == SETTINGS
+    assert not (heim / ".claude" / "settings.json.dashboard-neu").exists()
+    # zweiter Lauf: nichts zu tun, nichts angefasst
+    stempel = datei.stat().st_mtime_ns
+    assert asyncio.run(profil.schreibe_auf_maschine(sftp, p))["unveraendert"] is True
+    assert datei.stat().st_mtime_ns == stempel
+    # leerer Profil-Wert lässt den Schlüssel auf der Maschine in Ruhe
+    asyncio.run(profil.schreibe_auf_maschine(sftp, {"model": None, "effort": "high"}))
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    assert (daten["model"], daten["effortLevel"]) == ("sonnet", "high"), daten
+    leer = asyncio.run(profil.schreibe_auf_maschine(sftp, {"model": None, "effort": None}))
+    assert leer["geschrieben"] == {} and "nichts zu schreiben" in leer["hinweis"], leer
+    # kaputtes JSON wird nicht angefasst
+    datei.write_text('{"model": "opus",', encoding="utf-8")
+    try:
+        asyncio.run(profil.schreibe_auf_maschine(sftp, p))
+        raise AssertionError("kaputtes JSON muss abgelehnt werden")
+    except profil.ProfilFehler as exc:
+        assert "nicht angefasst" in str(exc), exc
+    assert datei.read_text(encoding="utf-8") == '{"model": "opus",'
+    # noch keine Datei: sie entsteht mit genau diesen zwei Schlüsseln
+    datei.unlink()
+    frisch = asyncio.run(profil.schreibe_auf_maschine(sftp, p))
+    assert frisch["sicherung"] is None and json.loads(datei.read_text()) == {"model": "sonnet", "effortLevel": "medium"}
+    # Tabs als Einrückung bleiben Tabs
+    text, geaendert = profil.fuege_ein('{\n\t"a": 1\n}', {"model": "x"})
+    assert geaendert and text == '{\n\t"a": 1,\n\t"model": "x"\n}', repr(text)
+    # leeres Objekt, einzeilige Datei, Klammern und Anführungszeichen im Nachbarn
+    assert json.loads(profil.fuege_ein("{}", {"model": "x"})[0]) == {"model": "x"}
+    eng, _ = profil.fuege_ein('{"a":"}{\\"","model":"alt","z":[1,{"q":"]"}]}',
+                              {"model": "neu", "effortLevel": "low"})
+    assert eng == '{"a":"}{\\"","model":"neu","z":[1,{"q":"]"}],\n  "effortLevel": "low"}', eng
+
+
+def test_was_laeuft_meldet_die_sitzung(ws: Path) -> None:
+    ms, _config, ae = _frisch(ws)
+    from datetime import datetime, timedelta
+    from app import profil
+    root = ws / "mailboxes"
+    (root / "werkstatt").mkdir(parents=True, exist_ok=True)
+    assert profil.sitzungen(root, "werkstatt") == [], "ohne Meldung: unbekannt"
+    ae.aendere("werkstatt", {"model": "sonnet", "effort": "medium", "profil_auf_maschine": True})
+    assert profil.profil("werkstatt")["auf_maschine"] is True
+    t = _tools(ms, identity="werkstatt")
+    antwort = t["session_status"](model="claude-opus-5-5", effort="high", project="zeitalter")
+    assert antwort["gemeldet"]["modell"] == "claude-opus-5-5" and antwort["gemeldet"]["effort"] == "high", antwort
+    assert antwort["profil"] == {"model": "sonnet", "effort": "medium"}, "zum Vergleich: das Soll"
+    assert "error" in t["session_status"](model="opus", effort="ultra")
+    laeuft = profil.sitzungen(root, "werkstatt")
+    assert len(laeuft) == 1 and laeuft[0]["projekt"] == "zeitalter" and laeuft[0]["minuten"] == 0, laeuft
+    # die Verbrauchsmeldung kennt nur das Modell — die Stufe bleibt stehen
+    profil.melde_sitzung(root, "werkstatt", modell="claude-sonnet-5-5", projekt="zeitalter",
+                         quelle="telemetrie")
+    eintrag = profil.sitzungen(root, "werkstatt")[0]
+    assert (eintrag["modell"], eintrag["effort"], eintrag["quelle"]) == ("claude-sonnet-5-5", "high", "telemetrie")
+    # Unsinn als Modellname wird nicht gespeichert
+    profil.melde_sitzung(root, "werkstatt", modell="opus; rm -rf", projekt="anderes")
+    assert "modell" not in next(e for e in profil.sitzungen(root, "werkstatt") if e["projekt"] == "anderes")
+    # nach 12 h gilt die Meldung nicht mehr → wieder unbekannt
+    spaeter = datetime.now().astimezone() + timedelta(hours=13)
+    assert profil.sitzungen(root, "werkstatt", jetzt=spaeter) == []
+    # das neue Feld im Dialog: nur an/aus
+    assert ae.pruefe("profil_auf_maschine", True) is True
+    try:
+        ae.pruefe("profil_auf_maschine", "ja")
+        raise AssertionError("nur an/aus")
+    except ae.EinstellungFehler:
+        pass
+    assert "session_status" in ms.mcp_scope.TOKEN_GRUNDTOOLS, "auch Token-Maschinen melden sich"
+
+
 TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_herkunft_leeren_und_zuruecksetzen,
          test_pruefung_ist_streng_und_ganz_oder_gar_nicht,
          test_verlauf_und_zurueckrollen,
          test_mcp_allowlist_greift_ohne_neustart,
-         test_watcher_startet_bei_neuen_einstellungen_sanft_neu]
+         test_watcher_startet_bei_neuen_einstellungen_sanft_neu,
+         test_projekt_terminal_startet_mit_profil,
+         test_profil_auf_die_maschine,
+         test_was_laeuft_meldet_die_sitzung]
 
 
 def main() -> None:

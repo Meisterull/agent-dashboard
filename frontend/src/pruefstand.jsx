@@ -141,6 +141,7 @@ const einstSchema = {
   workdir: { gruppe: "allgemein", art: "pfad" },
   model: { gruppe: "modell", art: "modell" },
   effort: { gruppe: "modell", art: "wahl", optionen: ["low", "medium", "high", "xhigh", "max"] },
+  profil_auf_maschine: { gruppe: "modell", art: "bool", standard: false },
   modelle_erlaubt: { gruppe: "modell", art: "modell_liste" },
   permission_mode: { gruppe: "rechte", art: "wahl", optionen: ["plan", "default", "acceptEdits", "bypassPermissions"] },
   allowed_tools: { gruppe: "rechte", art: "tool_liste" },
@@ -195,10 +196,13 @@ function fetchDoppel(url, opt = {}) {
     Promise.resolve({ ok: true, status: 200, json: async () => data });
   const abgelehnt = (detail) =>
     Promise.resolve({ ok: false, status: 400, json: async () => ({ detail }) });
-  if (url.includes("/einstellungen")) {
+  if (url.includes("/einstellungen") || url.endsWith("/profil/schreiben")) {
     window.__einst = window.__einst || [];
     const body = opt.body ? JSON.parse(opt.body) : null;
     if (opt.method) window.__einst.push({ url, methode: opt.method, body });
+    if (url.endsWith("/profil/schreiben"))
+      return json({ pfad: "~/.claude/settings.json", geschrieben: { model: "sonnet", effortLevel: "high" },
+                    unveraendert: false, sicherung: "~/.claude/settings.json.dashboard-sicherung" });
     if (url.endsWith("/pruefe-workdir"))
       return json(body.pfad === "/srv/arbeit" ? { pfad: body.pfad, vorhanden: true, hinweis: "" }
         : { pfad: body.pfad, vorhanden: false, hinweis: "Das Verzeichnis gibt es auf der Maschine nicht." });
@@ -288,6 +292,9 @@ function fetchDoppel(url, opt = {}) {
     return json({
       agent: "PMNB029",
       inbox: inboxPMNB.map((x) => ({ ...x })),
+      // Was läuft (Issue #75): eine Sitzung hat sich gemeldet
+      sitzungen: [{ projekt: "zeitalter", modell: "claude-opus-5-5", effort: "high", minuten: 5, quelle: "sitzung" }],
+      profil: { model: "sonnet", effort: "medium" },
       outbox: [antwortMitLauf, antwortBudget],
       messages: nachrichten,
     });

@@ -211,6 +211,22 @@ const text = (page) => page.$eval("body", (b) => b.innerText);
   const danach = await karte("task-haengt");
   pruefe("↩ reiht zurück, der Task wartet wieder", /pending/.test(danach?.text || "") && !/Watcher ·/.test(danach?.text || ""), danach?.text);
 
+  // Issue #75: was läuft, meldet die Sitzung selbst — daneben das Soll
+  console.log("Sitzung:");
+  const kopf75 = await page.$eval("[data-sitzungen]", (d) => d.innerText.replace(/\s+/g, " "));
+  pruefe("Kennung der gemeldeten Sitzung + eingestelltes Profil",
+    kopf75.includes("opus·high") && kopf75.includes("eingestellt: sonnet·medium"), kopf75);
+  await page.$eval("[data-sitzungen] button", (b) => b.click());
+  await page.waitForFunction(() => document.querySelector("[data-sitzungen]").innerText.includes("gemeldet vor"), { timeout: 5000 });
+  pruefe("Antippen zeigt Modell, Projekt und Alter",
+    /claude-opus-5-5 · high · zeitalter · gemeldet vor 5 min/.test(await page.$eval("[data-sitzungen]", (d) => d.innerText.replace(/\s+/g, " "))));
+  // erp hat nichts gemeldet → „unbekannt", keine Vermutung
+  await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim().startsWith("erp")).click());
+  await page.waitForFunction(() => document.querySelector("[data-sitzungen]")?.innerText.includes("unbekannt"), { timeout: 8000 });
+  pruefe("ohne Meldung: „unbekannt“", true);
+  await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim().startsWith("PMNB029")).click());
+  await page.waitForFunction(() => document.querySelector("[data-sitzungen]")?.innerText.includes("opus·high"), { timeout: 8000 });
+
   // Issue #76: am Kostendeckel angehalten — eigenes Abzeichen, nicht „Fehler"
   console.log("Kostendeckel:");
   pruefe("Abzeichen „angehalten · fortsetzbar“", (await text(page)).includes("angehalten · fortsetzbar"));

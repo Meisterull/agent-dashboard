@@ -5,6 +5,7 @@ import {
   pruefeAgentWorkdir,
   rolleAgentEinstellungenZurueck,
   saveAgentEinstellungen,
+  schreibeAgentProfil,
   setAutomatikWeckt,
 } from "../api";
 import { bestaetigen, melden } from "./Dialog";
@@ -38,6 +39,7 @@ const TEXT = {
   effort: ["Reasoning-Stufe", "Höher = gründlicher, kostet aber mehr Tokens."],
   effort_nachlauf: ["Reasoning für Nachläufe", "Für Fortsetzungen nach einer Rückfrage und für Weckrufe."],
   effort_erlaubt: ["Stufen, die ein Task bestellen darf", "Was ein Auftraggeber per send_task(effort=…) wählen kann."],
+  profil_auf_maschine: ["Modell und Reasoning auch auf die Maschine schreiben", "Setzt beide zusätzlich in ~/.claude/settings.json der Maschine — dann gelten sie auch für Sitzungen, die du selbst startest. Nur diese zwei Einträge, alles andere bleibt; eine Sicherung liegt daneben. Projekt-Terminals bekommen Modell und Stufe ohnehin."],
   permission_mode: ["Berechtigungs-Modus", ""],
   allowed_tools: ["Erlaubte Werkzeuge", "Ein Muster je Zeile, z. B. Edit oder Bash(git *). Headless fragt niemand nach — was der Lauf dürfen soll, muss hier stehen."],
   disallowed_tools: ["Verbotene Werkzeuge", "Ein Muster je Zeile. Ein Verbot geht jeder Erlaubnis vor."],
@@ -120,6 +122,7 @@ export default function AgentEinstellungen({ agent, onClose }) {
   const [runde, setRunde] = useState(0); // mountet die uncontrolled Inputs neu
   const [workdirOk, setWorkdirOk] = useState(null);
   const [weckt, setWeckt] = useState(null);
+  const [maschine, setMaschine] = useState(null); // Ergebnis des Schreibens auf die Maschine (#75)
 
   const uebernehme = (d) => {
     setDaten(d);
@@ -159,7 +162,9 @@ export default function AgentEinstellungen({ agent, onClose }) {
     setSpeichert(true);
     setFehler("");
     try {
-      uebernehme(await saveAgentEinstellungen(agent, offen, zurueck));
+      const antwort = await saveAgentEinstellungen(agent, offen, zurueck);
+      uebernehme(antwort);
+      setMaschine(antwort.maschine || null);
     } catch (e) {
       // Klartext vom Server; die Eingaben bleiben stehen
       setFehler(String(e.message || e));
@@ -190,6 +195,15 @@ export default function AgentEinstellungen({ agent, onClose }) {
       setWorkdirOk(await pruefeAgentWorkdir(agent, wert("workdir") || ""));
     } catch (e) {
       setWorkdirOk({ vorhanden: false, hinweis: String(e.message || e) });
+    }
+  };
+
+  const schreibeMaschine = async () => {
+    setMaschine({ laeuft: true });
+    try {
+      setMaschine(await schreibeAgentProfil(agent));
+    } catch (e) {
+      setMaschine({ fehler: String(e.message || e) });
     }
   };
 
@@ -340,6 +354,29 @@ export default function AgentEinstellungen({ agent, onClose }) {
             {workdirOk.vorhanden ? `✓ ${t("Verzeichnis gefunden")}` : `✗ ${workdirOk.hinweis}`}
           </span>
         )}
+        {feld === "profil_auf_maschine" && (
+          <span className="mt-1 flex flex-wrap items-center gap-2 text-xs" data-maschine>
+            {daten.felder[feld].wert === true && !(feld in offen) && (
+              <button
+                type="button"
+                onClick={schreibeMaschine}
+                disabled={maschine?.laeuft}
+                className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40 dark:border-slate-600"
+              >
+                {maschine?.laeuft ? "…" : t("jetzt schreiben")}
+              </button>
+            )}
+            {maschine && !maschine.laeuft && (
+              <span className={maschine.fehler ? "text-red-600 dark:text-red-400" : "text-green-600"}>
+                {maschine.fehler
+                  ? `✗ ${maschine.fehler}`
+                  : maschine.unveraendert
+                    ? `✓ ${maschine.hinweis || t("steht dort schon so")}`
+                    : `✓ ${t("geschrieben: {0}", Object.entries(maschine.geschrieben || {}).map(([k, v]) => `${k}=${v}`).join(", "))}`}
+              </span>
+            )}
+          </span>
+        )}
         {hilfe && <span className="mt-1 block text-xs text-slate-400">{t(hilfe)}</span>}
       </div>
     );
@@ -369,6 +406,8 @@ export default function AgentEinstellungen({ agent, onClose }) {
               <div className="pb-2">
                 {Object.keys(daten.schema)
                   .filter((f) => daten.schema[f].gruppe === gruppe)
+                  // auf eine Token-Maschine kann das Dashboard nichts schreiben
+                  .filter((f) => !(f === "profil_auf_maschine" && daten.typ !== "ssh"))
                   .map(feldZeile)}
                 {gruppe === "automatik" && weckt && (
                   <div className="py-2" data-feld="weckt">

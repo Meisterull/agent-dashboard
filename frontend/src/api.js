@@ -146,6 +146,10 @@ export const rolleAgentEinstellungenZurueck = (name, version) =>
   jsend(einstellungenUrl(name, "/zurueckrollen"), "POST", { version });
 export const pruefeAgentWorkdir = (name, pfad) =>
   jsend(einstellungenUrl(name, "/pruefe-workdir"), "POST", { pfad });
+// Profil auf die Maschine schreiben + „was läuft" (Issue #75)
+export const schreibeAgentProfil = (name) =>
+  jsend(`/api/agents/${encodeURIComponent(name)}/profil/schreiben`, "POST");
+export const getSitzungen = () => jget("/api/sitzungen");
 export const getAutomatik = () => jget("/api/automatik");
 // `weckt` (Issue #65): beim Einschalten gleich festlegen, was außer Tasks weckt.
 export const setAutomatik = (name, an, weckt) =>

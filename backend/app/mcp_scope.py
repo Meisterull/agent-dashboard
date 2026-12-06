@@ -47,6 +47,7 @@ KNOWN_TOOLS = frozenset({
     "list_integrations", "call_integration",
     "list_rollen",
     "agent_events",
+    "session_status",
 })
 
 
@@ -69,6 +70,8 @@ TOKEN_GRUNDTOOLS = [
     "fetch_file", "upload_url",
     # Erinnerungen (Issue #52): wirken nur auf das eigene Postfach
     "remind", "reminders", "cancel_reminder", "snooze_reminder",
+    # Was läuft (Issue #75): die Sitzung meldet Modell und Reasoning-Stufe
+    "session_status",
 ]
 
 

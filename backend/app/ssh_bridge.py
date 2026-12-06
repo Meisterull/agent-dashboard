@@ -250,11 +250,22 @@ async def _wackler(sess: _Session, cols: int, rows: int) -> None:
         pass
 
 
-async def _projekt_start(conn, projekt: dict) -> tuple[str, bool]:
+async def _projekt_start(conn, projekt: dict, agent_name: str = "") -> tuple[str, bool]:
     """Startkommando für ein Projekt-Terminal bestimmen: POSIX mit tmux (oder
     dem tmux-losen Rückfall in derselben Zeile) bzw. Windows ohne tmux.
     Rückgabe (befehl, tmux_erwartet) — ob tmux wirklich da ist, entscheidet
     die Shell-Zeile selbst; `tmux_erwartet` steuert nur kill/Verlauf."""
+    # Profil des Agenten (Issue #75): Modell und Reasoning-Stufe an den
+    # Startbefehl hängen, wenn er `claude` ist und selbst nichts dazu sagt.
+    # Wirkt nur beim Anlegen einer NEUEN tmux-Sitzung — die Zeile tippt den
+    # Befehl nur dann.
+    if agent_name:
+        try:
+            from app import profil
+            projekt = {**projekt, "befehl": profil.claude_mit_profil(
+                projekt["befehl"], profil.profil(agent_name))}
+        except Exception as exc:  # noqa: BLE001 — Komfort, nie ein Grund für kein Terminal
+            print(f"[ssh] {agent_name}: Profil nicht angewandt ({exc})", flush=True)
     windows = False
     try:
         ergebnis = await conn.run("uname -s", check=False, timeout=10)
@@ -346,7 +357,7 @@ async def bridge(websocket, agent_name: str) -> None:
             elif projekt is None:
                 proc = await conn.create_process(term_type="xterm-256color", term_size=(80, 24))
             else:
-                befehl, tmux = await _projekt_start(conn, projekt)
+                befehl, tmux = await _projekt_start(conn, projekt, agent_name)
                 proc = await conn.create_process(
                     befehl, term_type="xterm-256color", term_size=(80, 24)
                 )

@@ -50,6 +50,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "effort": {"gruppe": "modell", "art": "wahl", "optionen": list(EFFORT_STUFEN)},
     "effort_nachlauf": {"gruppe": "modell", "art": "wahl", "optionen": list(EFFORT_STUFEN)},
     "effort_erlaubt": {"gruppe": "modell", "art": "wahl_liste", "optionen": list(EFFORT_STUFEN)},
+    # Issue #75: Modell + Stufe auch in ~/.claude/settings.json der Maschine
+    # schreiben — gilt dann für Sitzungen, die der Mensch selbst startet.
+    "profil_auf_maschine": {"gruppe": "modell", "art": "bool", "standard": False},
     "permission_mode": {"gruppe": "rechte", "art": "wahl", "optionen": list(PERMISSION_MODI)},
     "allowed_tools": {"gruppe": "rechte", "art": "tool_liste"},
     "disallowed_tools": {"gruppe": "rechte", "art": "tool_liste"},
@@ -75,7 +78,8 @@ assert set(SCHEMA) <= config.OVERLAY_FELDER, "SCHEMA-Feld fehlt in config.OVERLA
 #   anzeige  nur Beschriftung
 WIRKT = {feld: "lauf" for feld in SCHEMA}
 WIRKT.update(tools="sofort", description="anzeige",
-             max_kosten_tag="sofort", max_kosten_lauf="sofort")
+             max_kosten_tag="sofort", max_kosten_lauf="sofort",
+             profil_auf_maschine="maschine")
 
 
 class EinstellungFehler(ValueError):

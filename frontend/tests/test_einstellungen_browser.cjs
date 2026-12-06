@@ -70,6 +70,16 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   pruefe("nach dem Speichern: Dashboard, Wert steht", (await quelle("model")) === "dashboard"
     && (await page.$eval("[data-feld=model] input", (i) => i.value)) === "sonnet");
 
+  // Issue #75: Profil auch auf die Maschine schreiben
+  await page.select("[data-feld=profil_auf_maschine] select", "an");
+  await speichern();
+  await page.waitForFunction(() => document.querySelector("[data-speicherleiste]").innerText.includes("keine Änderungen"), { timeout: 5000 });
+  await page.$$eval("[data-maschine] button", (bs) => bs.find((b) => b.textContent.trim() === "jetzt schreiben").click());
+  await page.waitForFunction(() => document.querySelector("[data-maschine]").innerText.includes("geschrieben:"), { timeout: 5000 });
+  pruefe("„jetzt schreiben“ setzt Modell und Stufe auf der Maschine",
+    (await page.$eval("[data-maschine]", (d) => d.innerText)).includes("model=sonnet, effortLevel=high")
+      && (await aufrufe()).some((a) => a.url.endsWith("/profil/schreiben")));
+
   console.log("Ungültige Eingabe:");
   await tippe("model", "opus; rm -rf");
   await speichern();
@@ -107,13 +117,13 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log("Verlauf:");
   await oeffne("verlauf");
   const verlauf = await page.$eval("[data-gruppe=verlauf]", (d) => d.innerText);
-  pruefe("drei Versionen mit alt → neu", /Verlauf \(3\)/.test(verlauf) && verlauf.includes("opus") && verlauf.includes("sonnet"), verlauf.slice(0, 200));
+  pruefe("vier Versionen mit alt → neu", /Verlauf \(4\)/.test(verlauf) && verlauf.includes("opus") && verlauf.includes("sonnet"), verlauf.slice(0, 200));
   pruefe("Zurücksetzen ist als solches erkennbar", verlauf.includes("wieder aus der Datei"));
   await page.$$eval("[data-gruppe=verlauf] button", (bs) => bs.find((b) => b.textContent.trim() === "zurückrollen").click());
-  await page.waitForFunction(() => document.body.innerText.includes("Den Stand vor Version 3 wiederherstellen?"), { timeout: 5000 });
+  await page.waitForFunction(() => document.body.innerText.includes("Den Stand vor Version 4 wiederherstellen?"), { timeout: 5000 });
   await page.$$eval("button", (bs) => bs.filter((b) => b.textContent.trim() === "Zurückrollen").pop().click());
   await page.waitForFunction(() => (window.__einst || []).some((a) => a.url.endsWith("/zurueckrollen")), { timeout: 5000 });
-  await page.waitForFunction(() => /Verlauf \(4\)/.test(document.body.innerText), { timeout: 5000 });
+  await page.waitForFunction(() => /Verlauf \(5\)/.test(document.body.innerText), { timeout: 5000 });
   pruefe("Zurückrollen ist selbst eine Version", true);
   await oeffne("rechte");
   pruefe("…und stellt den Stand davor her (Tools wieder aus yaml)", (await quelle("tools")) === "yaml");

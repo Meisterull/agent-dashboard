@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { getConnections, getProjekte, getSshSessions, deleteSshSession } from "../api";
+import { getConnections, getProjekte, getSitzungen, getSshSessions, deleteSshSession } from "../api";
+import { kennung, sitzungFuerProjekt } from "../sitzungKennung";
 import { bestaetigen, melden } from "./Dialog";
 import Terminal from "./Terminal";
 import ConnectionsModal from "./ConnectionsModal";
@@ -96,6 +97,19 @@ export function TerminalVorrat({ fenster, children }) {
   const [projekte, setProjekte] = useState({}); // {verbindung: [{name, pfad, befehl}]}
   const [open, setOpen] = useState([]); // offene Terminal-Tabs: {name, sid, fenster}
   const [running, setRunning] = useState([]); // serverseitige Sessions: {name, sid}
+  // Was läuft wo (Issue #75): je Verbindung die gemeldeten Sitzungen — für
+  // die Kennung am Projekt-Tab. Selten nachfragen, es ist nur eine Anzeige.
+  const [sitzungen, setSitzungen] = useState({});
+  useEffect(() => {
+    const laden = () =>
+      !document.hidden &&
+      getSitzungen()
+        .then((d) => setSitzungen(d.agents || {}))
+        .catch(() => {});
+    laden();
+    const takt = setInterval(laden, 60000);
+    return () => clearInterval(takt);
+  }, []);
   const [pendingOpen, setPendingOpen] = useState([]); // beim Mount gefundene Sessions
   const [active, setActive] = useState({}); // je Fenster: "name:sid"
 
@@ -424,6 +438,14 @@ export default function TerminalPanel({ n = 1 }) {
                   >
                     {running.some((r) => keyOf(r) === keyOf(tab)) && runningDot}
                     {tabLabel(c.name, tab.sid)}
+                    {/* Was läuft (Issue #75): Modell·Stufe der gemeldeten Sitzung
+                        dieses Projekts — nur wo Platz ist (nicht am Handy). */}
+                    {String(tab.sid).startsWith("p:") &&
+                      kennung(sitzungFuerProjekt(sitzungen[c.name]?.sitzungen, String(tab.sid).slice(2))) && (
+                        <span data-tab-kennung className="ml-1 hidden font-mono text-[10px] opacity-70 md:inline">
+                          {kennung(sitzungFuerProjekt(sitzungen[c.name]?.sitzungen, String(tab.sid).slice(2)))}
+                        </span>
+                      )}
                   </button>
                   {fenster.length > 1 && (
                     <button
