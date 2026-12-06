@@ -56,6 +56,11 @@ ORCHESTRATOR = "orchestrator"
 # Ohne das Feld (Anspruch vor dem Update) gilt der Task als Sitzungs-Anspruch.
 CLAIM_WATCHER = "watcher"
 CLAIM_SITZUNG = "sitzung"
+# Issue #69: Watcher-Ansprüche über den MCP-Kanal tragen diese Marke. Solche
+# Watcher melden sich alle paar Minuten am Task (`zuletzt_aktiv`) — nur für
+# sie darf die Pflege die kurze Frist „Automatik ist aus" anwenden. Der
+# Datei-Watcher stempelt nicht nach und läuft ohne den Manager.
+CLAIM_KANAL_MCP = "mcp"
 # Kennung im `log` einer von der Pflege geschriebenen Abbruch-Antwort.
 LOG_AUFGEGEBEN = "requeue-limit erreicht"
 
@@ -645,9 +650,11 @@ class Mailbox:
                 env["claimed_at"] = _now()
                 if von == CLAIM_WATCHER:
                     env["claim_von"] = CLAIM_WATCHER
+                    env["claim_kanal"] = CLAIM_KANAL_MCP  # Issue #69
                 else:
                     env["claim_von"] = CLAIM_SITZUNG
                     env.pop("requeues", None)
+                    env.pop("claim_kanal", None)
                 atomic_write_json(dst, env)
                 return env
             try:
@@ -667,6 +674,7 @@ class Mailbox:
                 laufend["claim_von"] = CLAIM_SITZUNG
                 laufend["zustellung"] = "sitzung"
                 laufend.pop("requeues", None)
+                laufend.pop("claim_kanal", None)
             try:
                 atomic_write_json(dst, laufend)
             except OSError:
@@ -686,7 +694,8 @@ class Mailbox:
                 return False
             if env.get("status") == "needs_confirm":
                 return False
-            for feld in ("claimed_at", "zuletzt_aktiv", "claim_von", "zustellung"):
+            for feld in ("claimed_at", "zuletzt_aktiv", "claim_von", "claim_kanal",
+                         "zustellung"):
                 env.pop(feld, None)
             env["status"] = "pending"
             atomic_write_json(src, env)
@@ -1188,6 +1197,8 @@ class Mailbox:
     def requeue_stale(
         self, max_alter: float, max_versuche: int = 3,
         max_alter_sitzung: float | None = None,
+        watcher_weg: float | None = None,
+        anlass: str | None = None,
     ) -> dict[str, list[str]]:
         """Verwaiste Tasks aus .processing/ zurück in die Warteschlange.
 
@@ -1205,15 +1216,29 @@ class Mailbox:
         Pflege dem Auftraggeber einen Fehlschlag, den es nie gab. Sitzungs-
         Ansprüche werden deshalb nur zurückgereiht (ohne Zähler, nie
         aufgegeben) und erst nach der längeren Frist `max_alter_sitzung`.
+
+        Issue #69 — welches Lebenszeichen zählt, hängt am Anspruch:
+          * WATCHER: nur der Stempel am Task selbst (`zuletzt_aktiv`, den der
+            Watcher alle paar Minuten setzt). Die Marke `.aktiv` gilt für die
+            ganze Mailbox — pollt dort eine interaktive Sitzung ihre Inbox,
+            hielt sie den Task eines längst beendeten Watchers für immer am
+            Leben (im Echtbetrieb 11 Tage, ohne jede Meldung).
+          * SITZUNG: wie bisher zusätzlich die Mailbox-Marke (#42).
+        `watcher_weg` (Sekunden): es läuft KEIN Watcher mehr für diesen
+        Agenten (Automatik aus) — MCP-Watcher-Ansprüche gehen dann schon nach
+        dieser kurzen Frist zurück, und zwar ohne den Versuchszähler: nicht
+        der Task ist giftig, sein Bearbeiter wurde abgeschaltet. `anlass`
+        ersetzt dabei den Text der Meldung (Ausschalten der Automatik).
         """
         grenze_sitzung = max_alter if max_alter_sitzung is None else max_alter_sitzung
-        requeued: dict[str, tuple[str, float]] = {}   # task_id -> (Zählerstand, Frist)
+        # task_id -> (Zählerstand, Frist, "aus" = Automatik-aus-Regel,
+        #             Zeitpunkt des letzten Lebenszeichens)
+        requeued: dict[str, tuple[str, float, bool, float]] = {}
         aufgegeben: dict[str, int] = {}               # task_id -> Ruhephasen
         # Issue #42: meldet sich der Agent noch (interaktive Sitzung arbeitet,
-        # fragt nach, schreibt Nachrichten), ist KEIN Task von ihm verwaist.
+        # fragt nach, schreibt Nachrichten), ist kein SITZUNGS-Task von ihm
+        # verwaist. Für Watcher-Ansprüche zählt das nicht (Issue #69).
         seit = self.sekunden_seit_lebenszeichen()
-        if seit is not None and seit < min(max_alter, grenze_sitzung):
-            return {"requeued": [], "aufgegeben": []}
         with self._lock():
             for p, env in _lese_ordner(self.processing):
                 if env.get("kind", "task") != "task":
@@ -1221,13 +1246,26 @@ class Mailbox:
                 if env.get("status") == "needs_confirm":
                     continue  # wartet auf eine Antwort, nicht verwaist
                 watcher = env.get("claim_von") == CLAIM_WATCHER
-                grenze = max_alter if watcher else grenze_sitzung
-                if seit is not None and seit < grenze:
-                    continue
-                if _alter_sekunden(env, p) < grenze:
-                    continue
-                task_id = env.get("task_id") or p.stem
+                ohne_watcher = False
                 if watcher:
+                    grenze = max_alter
+                    if (watcher_weg is not None and watcher_weg < grenze
+                            and env.get("claim_kanal") == CLAIM_KANAL_MCP):
+                        grenze, ohne_watcher = watcher_weg, True
+                else:
+                    grenze = grenze_sitzung
+                    if seit is not None and seit < grenze:
+                        continue
+                alter = _alter_sekunden(env, p)
+                if alter < grenze:
+                    continue
+                # Letztes Lebenszeichen: beim Watcher der Stempel am Task, bei
+                # einer Sitzung zählt auch die Marke der Mailbox.
+                still = alter if watcher or seit is None else min(alter, seit)
+                task_id = env.get("task_id") or p.stem
+                if ohne_watcher:
+                    stand = "automatik aus"
+                elif watcher:
                     versuche = int(env.get("requeues") or 0) + 1
                     if versuche > max_versuche:
                         aufgegeben[task_id] = versuche
@@ -1240,19 +1278,26 @@ class Mailbox:
                 env.pop("claimed_at", None)
                 env.pop("zuletzt_aktiv", None)
                 env.pop("claim_von", None)
+                env.pop("claim_kanal", None)
                 atomic_write_json(p, env)
                 try:
                     os.replace(p, self.inbox / p.name)
                 except FileNotFoundError:
                     continue
-                requeued[task_id] = (stand, grenze)
+                requeued[task_id] = (stand, grenze, ohne_watcher, time.time() - still)
         # Aufgeben heißt abschließen — außerhalb der Schleife, weil
         # write_response denselben Lock nimmt (bei uns re-entrant, aber die
         # Ordner-Iteration soll nicht unter der Hand verändert werden).
         # Nicht mehr lautlos (Issue #42): der Agent erfährt, dass sein Task
         # wieder in der Warteschlange liegt. `weckt: False` — die Notiz selbst
         # darf keinen Automatik-Lauf auslösen (Issue #36).
-        for task_id, (_stand, grenze) in requeued.items():
+        for task_id, (_stand, grenze, aus, _zuletzt) in requeued.items():
+            if aus:
+                self._pflege_notiz(
+                    f"[Pflege] Dein Task {task_id} war vom Automatik-Watcher "
+                    f"beansprucht, {anlass or 'die Automatik ist aber aus'} — er "
+                    f"liegt wieder in deiner Inbox.")
+                continue
             self._pflege_notiz(
                 f"[Pflege] Dein Task {task_id} lag {grenze / 3600:.0f} h "
                 f"ohne Lebenszeichen in Arbeit und wurde zurück in deine "
@@ -1261,17 +1306,19 @@ class Mailbox:
         if requeued:
             # Issue #47: EIN gebündelter Eintrag je Runde — die Vorwarnung
             # stand bisher nur als [pflege]-Zeile im Container-Log.
-            fristen = sorted({g for _s, g in requeued.values()})
-            letztes = ""
-            if seit is not None:
-                letztes = datetime.fromtimestamp(time.time() - seit).strftime("%H:%M")
+            menge = f"{len(requeued)} Task{'s' if len(requeued) != 1 else ''} zurückgereiht: "
+            juengstes = datetime.fromtimestamp(max(z for *_r, z in requeued.values()))
+            letztes = juengstes.strftime(
+                "%H:%M" if juengstes.date() == datetime.now().date() else "%d.%m. %H:%M")
+            if all(aus for _s, _g, aus, _z in requeued.values()):
+                text = menge + (anlass or "Automatik ist aus, es läuft kein Watcher mehr")
+            else:
+                fristen = sorted({g for _s, g, aus, _z in requeued.values() if not aus})
+                text = menge + f"{fristen[0] / 3600:.0f} h ohne Lebenszeichen"
             ereignisse.schreibe(
-                self.root, self.agent, "rueckreihung",
-                (f"{len(requeued)} Task{'s' if len(requeued) != 1 else ''} zurückgereiht: "
-                 f"{fristen[0] / 3600:.0f} h ohne Lebenszeichen"
-                 + (f" (letztes {letztes})" if letztes else "")),
+                self.root, self.agent, "rueckreihung", f"{text} (letztes {letztes})",
                 schwere="warnung",
-                tasks={t: s for t, (s, _g) in requeued.items()},
+                tasks={t: stand for t, (stand, *_r) in requeued.items()},
                 anzahl=len(requeued))
         for task_id, versuche in aufgegeben.items():
             grund = (f"{versuche}× länger als {max_alter / 3600:.0f} h ohne "
@@ -1292,6 +1339,31 @@ class Mailbox:
                 f"noch daran: complete_task('{task_id}', …) ersetzt sie durch "
                 f"dein Ergebnis.")
         return {"requeued": list(requeued), "aufgegeben": list(aufgegeben)}
+
+    def watcher_ansprueche_zurueck(self, anlass: str) -> list[str]:
+        """Issue #69: die Automatik wurde ausgeschaltet und ihr Watcher ist
+        beendet — was er noch beansprucht hält, bearbeitet niemand mehr.
+        Sofort zurück in die Inbox, ohne Versuchszähler. Sitzungs-Ansprüche
+        und geparkte Tasks (Rückfrage offen) bleiben unberührt."""
+        unendlich = float("inf")
+        return self.requeue_stale(unendlich, max_alter_sitzung=unendlich,
+                                  watcher_weg=0.0, anlass=anlass)["requeued"]
+
+    def zurueck_von_hand(self, task_id: str) -> bool:
+        """Knopf „↩ zurück in die Inbox" im Agenten-Panel (Issue #69): einen
+        beanspruchten Task von Hand zurückreihen — mit Notiz an den Agenten
+        und Eintrag im Ereignis-Log, damit es nicht lautlos geschieht."""
+        if not self.zurueckgeben(task_id):
+            return False
+        self._pflege_notiz(
+            f"[Dashboard] Dein Task {task_id} wurde von Hand zurück in deine "
+            f"Inbox gereiht. Arbeitest du noch daran: claim_task('{task_id}') "
+            f"erneut aufrufen.")
+        ereignisse.schreibe(
+            self.root, self.agent, "rueckreihung",
+            "1 Task zurückgereiht: von Hand im Dashboard",
+            schwere="info", tasks={task_id: "von hand"}, anzahl=1)
+        return True
 
     def _pflege_notiz(self, text: str) -> None:
         """Notiz der Pflege in die eigene Inbox — `weckt: False`, sie darf
@@ -1450,6 +1522,8 @@ def pflege(
     root: str | os.PathLike, stale_alter: float, archiv_tage: float,
     inbox_tage: float = 0, stale_alter_sitzung: float | None = None,
     failed_tage: float = 0,
+    watcher_weg: float | None = None,
+    watcher_laeuft: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Periodische Mailbox-Pflege: verwaiste Tasks + alte Ablagen.
 
@@ -1460,12 +1534,20 @@ def pflege(
     response/answer, siehe `Mailbox.aufraeumen`). `stale_alter_sitzung` ist
     die längere Frist für Tasks, die eine interaktive Sitzung beansprucht hat
     (Issue #46, siehe `Mailbox.requeue_stale`).
+
+    Issue #69: `watcher_laeuft` sind die Agenten, für die der Manager gerade
+    wirklich einen Watcher hält (IST-Zustand, nicht der Wunsch in
+    settings.json). Für alle anderen gilt bei MCP-Watcher-Ansprüchen die kurze
+    Frist `watcher_weg`. Ohne die Liste (None) bleibt die Regel aus.
     """
     bericht: dict[str, Any] = {"requeued": [], "aufgegeben": [], "geloescht": 0}
+    laufend = None if watcher_laeuft is None else set(watcher_laeuft)
     for box in alle_mailboxen(root):
         try:
+            ohne_watcher = laufend is not None and box.agent not in laufend
             ergebnis = box.requeue_stale(
-                stale_alter, max_alter_sitzung=stale_alter_sitzung)
+                stale_alter, max_alter_sitzung=stale_alter_sitzung,
+                watcher_weg=watcher_weg if ohne_watcher else None)
             bericht["requeued"] += [f"{box.agent}/{t}" for t in ergebnis["requeued"]]
             bericht["aufgegeben"] += [f"{box.agent}/{t}" for t in ergebnis["aufgegeben"]]
             archiviert = box.aufraeumen(archiv_tage, inbox_tage, failed_tage)

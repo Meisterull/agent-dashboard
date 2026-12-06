@@ -71,6 +71,16 @@ export default {
 
   // AgentsPanel.jsx — Dialoge (bestaetigen/melden)
   "Task schließen": "Close task",
+  // Issue #69 — beanspruchte Tasks: Alter, Bearbeiter, zurück in die Inbox
+  "Zurück in die Inbox": "Back to the inbox",
+  "Task {0} zurück in die Inbox reihen?\nArbeitet doch noch jemand daran, läuft er womöglich doppelt.":
+    "Put task {0} back into the inbox?\nIf someone is still working on it, it may run twice.",
+  "Zurückreihen": "Put back",
+  "Zurückreihen fehlgeschlagen: {0}": "Putting back failed: {0}",
+  "Beansprucht von {0} — letztes Lebenszeichen vor {1}": "Claimed by {0} — last sign of life {1} ago",
+  "Zurück in die Inbox reihen (Bearbeiter ist weg)": "Put back into the inbox (worker is gone)",
+  "Watcher": "Watcher",
+  "Sitzung": "Session",
   "Task {0} ohne Ergebnis schließen?": "Close task {0} without a result?",
   "Schließen": "Close",
   "Fehler": "Error",

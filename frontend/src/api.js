@@ -61,6 +61,12 @@ export const closeTask = (agent, taskId, status = "done", result = "") =>
     "POST",
     { status, result },
   );
+// Beanspruchten Task von Hand zurück in die Inbox reihen (Issue #69)
+export const requeueTask = (agent, taskId) =>
+  jsend(
+    `/api/tasks/${encodeURIComponent(agent)}/${encodeURIComponent(taskId)}/requeue`,
+    "POST",
+  );
 export const markInboxRead = (name) =>
   jsend(`/api/agents/${encodeURIComponent(name)}/inbox/read-all`, "POST");
 // Eine einzelne Nachricht wegräumen (Issue #33) — "alles gelesen" quittiert

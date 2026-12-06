@@ -34,6 +34,7 @@ import TerminalPanel, { TerminalVorrat, useTerminalFenster } from "./components/
 import { panelId } from "./terminalFenster";
 import FensterMenue from "./components/FensterAuswahl";
 import ContainerPanel from "./components/ContainerPanel";
+import { DialogHost } from "./components/Dialog";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
 import { useEffect as useEffectP, useState as useStateP } from "react";
 import "./index.css";
@@ -104,11 +105,27 @@ const antwortMitLauf = {
   },
 };
 
+// Inbox von PMNB029: ein wartender Task und einer, den ein Watcher vor elf
+// Tagen beansprucht hat und der seither „in Arbeit" hängt (Issue #69).
+const vorTagen = (n) => new Date(Date.now() - n * 86400000).toISOString();
+const inboxPMNB = [
+  // requeues: zwei verstummte Watcher-Läufe → Abzeichen „↩ 2/3" (#47)
+  { task_id: "task-1", status: "pending", instruction: "bau das", requeues: 2 },
+  { task_id: "task-haengt", status: "running", instruction: "seit Tagen in Arbeit",
+    claim_von: "watcher", claimed_at: vorTagen(11.02), zuletzt_aktiv: vorTagen(11) },
+];
+
 function fetchDoppel(url, opt = {}) {
   const json = (data) =>
     Promise.resolve({ ok: true, status: 200, json: async () => data });
   if (opt.method === "POST") {
     window.__posts.push(url);
+    if (url.endsWith("/requeue")) {
+      const id = url.split("/").slice(-2)[0];
+      const tk = inboxPMNB.find((x) => x.task_id === id);
+      if (tk) Object.assign(tk, { status: "pending", claim_von: undefined, claimed_at: undefined, zuletzt_aktiv: undefined });
+      return json({ requeued: id });
+    }
     if (url.includes("/read")) {
       const id = url.split("/inbox/")[1].split("/")[0];
       const weg = nachrichten.findIndex((m) => m.id === id);
@@ -156,8 +173,7 @@ function fetchDoppel(url, opt = {}) {
   if (url.startsWith("/api/agents/PMNB029/tasks"))
     return json({
       agent: "PMNB029",
-      // requeues: zwei verstummte Watcher-Läufe → Abzeichen „↩ 2/3" (#47)
-      inbox: [{ task_id: "task-1", status: "pending", instruction: "bau das", requeues: 2 }],
+      inbox: inboxPMNB.map((x) => ({ ...x })),
       outbox: [antwortMitLauf],
       messages: nachrichten,
     });
@@ -588,6 +604,9 @@ if (welches === "terminal") {
   createRoot(document.getElementById("root")).render(
     <div className="flex h-dvh flex-col">
       <AgentsPanel refreshKey={0} sichtbar={true} />
+      {/* wie in App.jsx als LETZTES Kind — ohne ihn fiele `bestaetigen` auf
+          window.confirm zurück und der Browser-Test bliebe daran hängen */}
+      <DialogHost />
     </div>,
   );
 } else {

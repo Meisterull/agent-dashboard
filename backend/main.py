@@ -165,6 +165,12 @@ STALE_TASK_ALTER = float(os.environ.get("MAILBOX_STALE_ALTER", "10800"))  # 3 h
 # und baut dann stundenlang ohne Dashboard-Kontakt, nachts arbeitet niemand) —
 # und werden nie aufgegeben. Die 3 h oben gelten für Watcher-Ansprüche.
 STALE_SITZUNG_ALTER = float(os.environ.get("MAILBOX_STALE_ALTER_SITZUNG", "86400"))  # 24 h
+# Issue #69: hält der Manager für einen Agenten gar keinen Watcher mehr
+# (Automatik aus), gehen dessen Watcher-Ansprüche schon nach dieser Frist
+# zurück in die Inbox. Drei Herzschläge des Watchers (alle 10 min) — ein von
+# Hand gestarteter Watcher darf einen davon verpassen, ohne dass sein Task
+# doppelt läuft. 0 schaltet die Regel ab.
+STALE_WATCHER_WEG = float(os.environ.get("MAILBOX_STALE_WATCHER_WEG", "1800"))  # 30 min
 # Aufbewahrungsfrist des aktiven Bereichs (Issue #60): Älteres wandert ins
 # Monatsarchiv <mailbox>/.archiv/<JJJJ-MM>.jsonl.gz statt gelöscht zu werden.
 # MAILBOX_ARCHIV_TAGE ist der ältere Name derselben Einstellung.
@@ -190,9 +196,13 @@ async def _mailbox_pflege_schleife() -> None:
     while True:
         await asyncio.sleep(PFLEGE_INTERVALL)
         try:
+            # IST-Zustand der Automatik HIER im Event-Loop lesen (Issue #69),
+            # nicht im Pflege-Thread — der Manager gehört dem Loop.
+            laufend = auto_watcher.manager.laufende() if STALE_WATCHER_WEG > 0 else None
             bericht = await asyncio.to_thread(
                 mailbox_pflege, MAILBOXES, STALE_TASK_ALTER, ARCHIV_TAGE,
-                INBOX_TAGE, STALE_SITZUNG_ALTER, FAILED_TAGE
+                INBOX_TAGE, STALE_SITZUNG_ALTER, FAILED_TAGE,
+                STALE_WATCHER_WEG if laufend is not None else None, laufend,
             )
         except Exception as exc:  # noqa: BLE001 — Pflege darf die API nie killen
             print(f"{_log_zeit()} [pflege] Fehler: {exc}", flush=True)
@@ -293,7 +303,7 @@ async def _automatik_stop() -> None:
     # Reconcile ZUERST beenden (Review P1-9) — sonst startet er die gerade
     # hart gestoppten Watcher ≤15 s später wieder, mitten im Herunterfahren.
     auto_watcher.manager.stop()
-    await auto_watcher.manager.stopp_alle_hart()
+    await auto_watcher.manager.stopp_alle_hart(rueckreihen=False)
 
 # --- Auth ---------------------------------------------------------------
 # Alles unter /api ist geschützt außer Health (Docker-Healthcheck) und den
@@ -892,6 +902,21 @@ async def close_task(agent: str, task_id: str, body: CloseTaskIn) -> dict:
         log="closed via dashboard",
     )
     return {"closed": task_id, "agent": agent, "status": body.status}
+
+
+@app.post("/api/tasks/{agent}/{task_id}/requeue")
+async def requeue_task(agent: str, task_id: str) -> dict:
+    """Beanspruchten Task von Hand zurück in die Inbox reihen (Issue #69,
+    Knopf „↩" im Agenten-Panel) — für Ansprüche, deren Bearbeiter es nicht
+    mehr gibt. Geparkte Tasks (Rückfrage offen) bleiben, wo sie sind."""
+    _agent_base(agent)
+    _geprüfte_id(task_id, "Task-ID")
+    ok = await asyncio.to_thread(Mailbox(MAILBOXES, agent).zurueck_von_hand, task_id)
+    if not ok:
+        raise HTTPException(
+            404, f"Task '{task_id}' ist bei '{agent}' nicht (mehr) beansprucht "
+                 f"oder wartet auf eine Rückfrage.")
+    return {"requeued": task_id, "agent": agent}
 
 
 # --- Chat ------------------------------------------------------------------

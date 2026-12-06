@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   closeTask,
+  requeueTask,
   getAgents,
   getAutomatik,
   getTasks,
@@ -184,7 +185,19 @@ const wartetMin = (tk) => {
   const seit = Date.parse(tk.created_at || "");
   return Number.isFinite(seit) ? Math.max(0, Math.floor((Date.now() - seit) / 60000)) : 0;
 };
-const dauerKurz = (min) => (min >= 120 ? `${Math.round(min / 60)} h` : `${min} min`);
+const dauerKurz = (min) =>
+  min >= 2880 ? `${Math.round(min / 1440)} d` : min >= 120 ? `${Math.round(min / 60)} h` : `${min} min`;
+// Issue #69: wie lange hat sich der Bearbeiter eines beanspruchten Tasks nicht
+// mehr gemeldet? Maßgeblich ist der jüngere Stempel — wie in der Pflege.
+const stillMin = (tk) => {
+  const zeiten = [tk.zuletzt_aktiv, tk.claimed_at]
+    .map((z) => Date.parse(z || ""))
+    .filter(Number.isFinite);
+  return zeiten.length ? Math.max(0, Math.floor((Date.now() - Math.max(...zeiten)) / 60000)) : 0;
+};
+// Ab hier ist die Stille auffällig: ein Watcher meldet sich alle 10 min, eine
+// Sitzung baut auch mal zwei Stunden ohne Dashboard-Kontakt.
+const STILL_AUFFAELLIG = { watcher: 30, sitzung: 120 };
 
 const fmtBytes = (n) =>
   n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(0, Math.round((n || 0) / 1024))} KB`;
@@ -367,6 +380,28 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
       setLocalKey((k) => k + 1);
     } catch (e) {
       melden({ title: t("Fehler"), text: t("Schließen fehlgeschlagen: {0}", e.message) });
+    }
+  };
+
+  // Beanspruchten Task zurück in die Inbox (Issue #69): sein Bearbeiter ist
+  // weg (Watcher beendet, Sitzung geschlossen) — sonst hinge er ewig „in Arbeit".
+  const zurueckreihen = async (taskId) => {
+    if (
+      !(await bestaetigen({
+        title: t("Zurück in die Inbox"),
+        text: t(
+          "Task {0} zurück in die Inbox reihen?\nArbeitet doch noch jemand daran, läuft er womöglich doppelt.",
+          taskId,
+        ),
+        ok: t("Zurückreihen"),
+      }))
+    )
+      return;
+    try {
+      await requeueTask(selected, taskId);
+      setLocalKey((k) => k + 1);
+    } catch (e) {
+      melden({ title: t("Fehler"), text: t("Zurückreihen fehlgeschlagen: {0}", e.message) });
     }
   };
 
@@ -909,7 +944,34 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                           {t("wartet seit {0}", dauerKurz(wartetMin(tk)))}
                         </span>
                       )}
+                      {/* Issue #69: wer hat beansprucht, und seit wann ist es still? */}
+                      {tk.status === "running" && (
+                        <span
+                          title={t("Beansprucht von {0} — letztes Lebenszeichen vor {1}",
+                            tk.claim_von === "watcher" ? t("Watcher") : t("Sitzung"),
+                            dauerKurz(stillMin(tk)))}
+                          className={`rounded px-1 py-0.5 text-[10px] ${
+                            stillMin(tk) >= (STILL_AUFFAELLIG[tk.claim_von] || STILL_AUFFAELLIG.sitzung)
+                              ? "bg-amber-100 font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300"
+                              : "text-slate-400"
+                          }`}
+                        >
+                          {tk.claim_von === "watcher" ? t("Watcher") : t("Sitzung")} · {dauerKurz(stillMin(tk))}
+                        </span>
+                      )}
                       <StatusBadge status={tk.status} />
+                      {tk.status === "running" && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            zurueckreihen(tk.task_id);
+                          }}
+                          title={t("Zurück in die Inbox reihen (Bearbeiter ist weg)")}
+                          className="mr-2 rounded px-1 text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-300"
+                        >
+                          ↩
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation(); // Karte nicht zusätzlich auf-/zuklappen

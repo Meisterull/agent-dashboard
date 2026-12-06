@@ -54,7 +54,7 @@ const text = (page) => page.$eval("body", (b) => b.innerText);
   pruefe("Nachricht ist sichtbar", t.includes("Bericht liegt im Projektordner."));
   pruefe("Absender steht dabei", t.includes("deverp"));
   pruefe("Rückfrage erscheint als eigene Art", t.includes("Rückfrage"));
-  pruefe("Tasks bleiben eigener Abschnitt", /Inbox \(1\)/.test(t));
+  pruefe("Tasks bleiben eigener Abschnitt", /Inbox \(2\)/.test(t)); // wartend + beansprucht (#69)
   pruefe("Rückreih-Zähler steht am Task (#47)", t.includes("↩ 2/3"));
 
   // Lauf-Daten des Watchers (Issues #36–#39, #41): sichtbar OHNE das
@@ -155,6 +155,45 @@ const text = (page) => page.$eval("body", (b) => b.innerText);
     posts.join(" "),
   );
   pruefe("Zähler zählt runter", /Nachrichten \(1\)/.test(await text(page)));
+
+  // Issue #69: ein beanspruchter Task zeigt, WER ihn hält und wie lange es
+  // still ist — und lässt sich von Hand zurück in die Inbox reihen.
+  const karte = (id) =>
+    page.$$eval(
+      "div.cursor-pointer",
+      (ks, tid) => {
+        const k = ks.find((x) => x.querySelector("span.font-mono")?.textContent === tid);
+        return k ? { text: k.innerText, knoepfe: [...k.querySelectorAll("button")].map((b) => b.textContent.trim()) } : null;
+      },
+      id,
+    );
+  const haengt = await karte("task-haengt");
+  pruefe("beanspruchter Task nennt Bearbeiter und Stille", /Watcher · 11 d/.test(haengt?.text || ""), haengt?.text);
+  pruefe("↩ nur am beanspruchten Task", haengt?.knoepfe.includes("↩") && !(await karte("task-1")).knoepfe.includes("↩"));
+  // ↩ und ✕ liegen am Handy nicht aufeinander (Abstand ≥ 8 px)
+  const abstand = await page.$$eval("div.cursor-pointer", (ks) => {
+    const k = ks.find((x) => x.querySelector("span.font-mono")?.textContent === "task-haengt");
+    const bs = [...k.querySelectorAll("button")];
+    const a = bs.find((b) => b.textContent.trim() === "↩").getBoundingClientRect();
+    const z = bs.find((b) => b.textContent.trim() === "✕").getBoundingClientRect();
+    return z.left - a.right;
+  });
+  pruefe("Abstand zwischen ↩ und ✕", abstand >= 8, `${abstand}px`);
+  await page.$$eval("div.cursor-pointer", (ks) => {
+    const k = ks.find((x) => x.querySelector("span.font-mono")?.textContent === "task-haengt");
+    [...k.querySelectorAll("button")].find((b) => b.textContent.trim() === "↩").click();
+  });
+  // Rückfrage vor dem Zurückreihen, dann der POST
+  await page.waitForFunction(() => document.body.innerText.includes("läuft er womöglich doppelt"), { timeout: 5000 });
+  pruefe("vor der Bestätigung kein POST", !(await page.evaluate(() => window.__posts)).some((u) => u.endsWith("/requeue")));
+  await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim() === "Zurückreihen").click());
+  await page.waitForFunction(() => window.__posts.some((u) => u.endsWith("/api/tasks/PMNB029/task-haengt/requeue")), { timeout: 5000 });
+  await page.waitForFunction(
+    () => ![...document.querySelectorAll("div.cursor-pointer button")].some((b) => b.textContent.trim() === "↩"),
+    { timeout: 12000 },
+  );
+  const danach = await karte("task-haengt");
+  pruefe("↩ reiht zurück, der Task wartet wieder", /pending/.test(danach?.text || "") && !/Watcher ·/.test(danach?.text || ""), danach?.text);
 
   pruefe("keine Fehler in der Konsole", fehlerImLog.length === 0, fehlerImLog.join(" | "));
 

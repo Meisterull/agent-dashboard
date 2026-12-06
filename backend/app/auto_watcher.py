@@ -40,6 +40,7 @@ from typing import Any
 
 from app import ereignisse, freigaben, geheimnisse, kosten, liegezeit, weckruf, zustellung
 from app.config import load_agents_full, load_settings, save_settings
+from app.mailbox import Mailbox
 
 RECONCILE_INTERVAL = 15   # Sekunden, bis settings-/agents-Änderungen greifen
 RECONNECT_DELAY = 30      # Sekunden zwischen Startversuchen nach Fehler
@@ -354,6 +355,26 @@ class AutoWatcherManager:
             self._task.cancel()
             self._task = None
 
+    def laufende(self) -> set[str]:
+        """IST-Zustand (Issue #69): Agenten, für die gerade wirklich ein
+        Watcher gehalten wird — auch im Reconnect, solange der Halte-Task
+        lebt. Die Pflege wendet auf alle ANDEREN die kurze Frist an."""
+        return {name for name, w in self._watcher.items()
+                if w.task is not None and not w.task.done()}
+
+    async def _ansprueche_zurueck(self, name: str, anlass: str) -> None:
+        """Nach dem Ausschalten (Issue #69): was der beendete Watcher noch
+        beansprucht hält, bearbeitet niemand mehr → zurück in die Inbox."""
+        try:
+            zurueck = await asyncio.to_thread(
+                Mailbox(MAILBOX_ROOT, name).watcher_ansprueche_zurueck, anlass)
+        except Exception as exc:  # noqa: BLE001 — Aufräumen, kein Grund für einen Fehler
+            print(f"{_zeit()} [automatik] {name}: Rückreihen nach Stopp: {exc}", flush=True)
+            return
+        if zurueck:
+            print(f"{_zeit()} [automatik] {name}: {len(zurueck)} beanspruchte(r) Task(s) "
+                  f"zurück in die Inbox ({anlass})", flush=True)
+
     def status(self) -> dict[str, Any]:
         settings = load_settings()
         gewuenscht = settings.get("automatik") or {}
@@ -435,8 +456,12 @@ class AutoWatcherManager:
             await self.stopp_alle_hart()
         self._weck.set()
 
-    async def stopp_alle_hart(self) -> None:
-        await asyncio.gather(*(self._stopp_hart(w) for w in list(self._watcher.values())),
+    async def stopp_alle_hart(self, rueckreihen: bool = True) -> None:
+        """`rueckreihen=False` beim Herunterfahren des Dashboards: danach
+        startet die Automatik ohnehin wieder, und ein sofort zurückgereihter
+        Task liefe nach jedem Deploy ungefragt noch einmal von vorn."""
+        await asyncio.gather(*(self._stopp_hart(w, rueckreihen)
+                               for w in list(self._watcher.values())),
                              return_exceptions=True)
 
     # --- Reconcile ----------------------------------------------------------
@@ -708,6 +733,7 @@ class AutoWatcherManager:
         w.beenden = True
         if w.proc is None:
             w.setze("aus")
+            await self._ansprueche_zurueck(w.name, "die Automatik wurde ausgeschaltet")
             return
         w.setze("stoppt", "wartet auf laufenden Task")
         try:
@@ -721,8 +747,9 @@ class AutoWatcherManager:
             await self._stopp_hart(w)
             return
         w.setze("aus")
+        await self._ansprueche_zurueck(w.name, "die Automatik wurde ausgeschaltet")
 
-    async def _stopp_hart(self, w: _Watcher) -> None:
+    async def _stopp_hart(self, w: _Watcher, rueckreihen: bool = True) -> None:
         """Not-Aus: erst "kill" auf stdin, dann Verbindung schließen (H3).
 
         Das Schließen allein reicht nicht: ohne PTY bekommt der laufende
@@ -749,6 +776,8 @@ class AutoWatcherManager:
         if w.task is not None and not w.task.done():
             w.task.cancel()
         w.setze("aus")
+        if rueckreihen:
+            await self._ansprueche_zurueck(w.name, "die Automatik wurde hart gestoppt")
 
 
 manager = AutoWatcherManager()
