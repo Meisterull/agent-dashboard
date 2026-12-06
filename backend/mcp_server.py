@@ -49,6 +49,7 @@ from mcp.server.fastmcp import FastMCP
 
 from app import austausch, erinnerungen, freigaben, geheimnisse, integrations, kosten, vorgaenge, pakete, mcp_scope, rollen, weckruf, zwischenspeicher
 from app import profil
+from app import telemetrie
 from app.config import load_agents_full, load_settings
 from app.files import decode_text
 from datetime import datetime
@@ -1585,10 +1586,49 @@ def build_server(port: int, identity: str | None = None,
     if lebend and identity is not None:
         mcp = KanalMCP(name, identity=identity, host=MCP_HOST, port=port)
         register_tools(mcp, identity, None)
+        _verbrauchsmeldung_route(mcp, identity)
         return mcp
     mcp = FastMCP(name, host=MCP_HOST, port=port)
     register_tools(mcp, identity, allowed)
     return mcp
+
+
+def _verbrauchsmeldung_route(mcp: FastMCP, identity: str) -> None:
+    """OTLP/HTTP-JSON-Empfänger auf dem gebundenen Kanal (Issue #74): Claude
+    Code meldet hierhin seinen Verbrauch. Der Agent steht fest, bevor ein
+    Byte gelesen ist — er ist die Bindung dieses Kanals, nicht Teil der
+    Meldung; über den Kanal von A lässt sich nichts für B einspeisen."""
+    from starlette.responses import JSONResponse
+
+    @mcp.custom_route(telemetrie.ROUTE, methods=["POST"])
+    async def verbrauchsmeldung(request):
+        if "json" not in (request.headers.get("content-type") or "").lower():
+            return JSONResponse({"detail": "nur OTLP/HTTP-JSON (OTEL_EXPORTER_OTLP_METRICS_"
+                                           "PROTOCOL=http/json)"}, status_code=415)
+        try:
+            if int(request.headers.get("content-length") or 0) > telemetrie.MAX_BYTES:
+                return JSONResponse({"detail": "zu groß"}, status_code=413)
+            roh = await request.body()
+            if len(roh) > telemetrie.MAX_BYTES:
+                return JSONResponse({"detail": "zu groß"}, status_code=413)
+            if (request.headers.get("content-encoding") or "").lower() == "gzip":
+                import gzip
+                roh = gzip.decompress(roh)
+                if len(roh) > 4 * telemetrie.MAX_BYTES:
+                    return JSONResponse({"detail": "zu groß"}, status_code=413)
+            daten = json.loads(roh)
+        except (ValueError, OSError, EOFError):
+            return JSONResponse({"detail": "kein gültiges JSON"}, status_code=400)
+        try:
+            ergebnis = await asyncio.get_running_loop().run_in_executor(
+                None, telemetrie.nimm_an, MAILBOX_ROOT, identity, daten)
+        except Exception as exc:  # noqa: BLE001 — der Exporter soll nicht endlos wiederholen
+            print(f"{_zeit()} [mcp] {identity}: Verbrauchsmeldung nicht verbucht ({exc})", flush=True)
+            return JSONResponse({})
+        if ergebnis.get("verbucht"):
+            _lebenszeichen(identity)   # eine Sitzung arbeitet dort gerade
+        # leere Antwort = ExportMetricsServiceResponse ohne partialSuccess
+        return JSONResponse({})
 
 
 def _port_frei(port: int) -> bool:

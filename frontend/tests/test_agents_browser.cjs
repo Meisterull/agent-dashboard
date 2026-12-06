@@ -227,6 +227,21 @@ const text = (page) => page.$eval("body", (b) => b.innerText);
   await page.$$eval("button", (bs) => bs.find((b) => b.textContent.trim().startsWith("PMNB029")).click());
   await page.waitForFunction(() => document.querySelector("[data-sitzungen]")?.innerText.includes("opus·high"), { timeout: 8000 });
 
+  // Issue #74: Verbrauch der Sitzungen von Hand — kompakt mit Mini-Balken
+  console.log("Sitzungsverbrauch:");
+  const sv = await page.$eval("[data-sitzungsverbrauch]", (d) => d.innerText.replace(/\s+/g, " "));
+  pruefe("heute und 7 Tage in einer Zeile", sv.includes("Sitzungen heute: 245k Tok · 3.21 $") && sv.includes("7 Tage 13.31 $"), sv);
+  const balken = await page.$$eval("[data-sitzungsverbrauch] [data-balken]", (bs) => bs.map((b) => Math.round(b.getBoundingClientRect().height)));
+  pruefe("sieben Mini-Balken, der teuerste Tag am höchsten", balken.length === 7 && Math.max(...balken) === balken[3], balken.join("/"));
+  await page.$eval("[data-sitzungsverbrauch] button", (b) => b.click());
+  await page.waitForFunction(() => document.querySelector("[data-sitzungsverbrauch]").innerText.includes("claude-opus-5-5"), { timeout: 5000 });
+  const svOffen = await page.$eval("[data-sitzungsverbrauch]", (d) => d.innerText.replace(/\s+/g, " "));
+  pruefe("aufgeklappt: je Modell, je Stufe, Subagenten getrennt, ehrlicher Hinweis",
+    svOffen.includes("claude-opus-5-5: 900k Tok · 12.10 $") && svOffen.includes("high 12.10 $") && svOffen.includes("subagent 0.41 $")
+      && svOffen.includes("Schätzungen"), svOffen);
+  pruefe("erp meldet nichts: kein Block", true);
+  await page.$eval("[data-sitzungsverbrauch] button", (b) => b.click());
+
   // Issue #76: am Kostendeckel angehalten — eigenes Abzeichen, nicht „Fehler"
   console.log("Kostendeckel:");
   pruefe("Abzeichen „angehalten · fortsetzbar“", (await text(page)).includes("angehalten · fortsetzbar"));

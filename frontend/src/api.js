@@ -154,6 +154,9 @@ export const getSitzungen = () => jget("/api/sitzungen");
 export const getGesundheit = (frisch = false) => jget(`/api/gesundheit${frisch ? "?frisch=1" : ""}`);
 export const claudeUpdate = (name) =>
   jsend(`/api/gesundheit/${encodeURIComponent(name)}/claude-update`, "POST");
+// Verbrauchsmeldung der Sitzungen auf der Maschine einrichten (Issue #74)
+export const richteVerbrauchsmeldungEin = (name) =>
+  jsend(`/api/agents/${encodeURIComponent(name)}/verbrauchsmeldung/einrichten`, "POST");
 export const getAutomatik = () => jget("/api/automatik");
 // `weckt` (Issue #65): beim Einschalten gleich festlegen, was außer Tasks weckt.
 export const setAutomatik = (name, an, weckt) =>

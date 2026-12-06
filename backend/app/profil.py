@@ -379,6 +379,25 @@ async def schreibe_auf_maschine(sftp, p: dict[str, Any]) -> dict[str, Any]:
             "sicherung": f"~/{SICHERUNG}" if alt is not None else None}
 
 
+async def schreibe_werte(sftp, werte: dict[tuple[str, ...], Any]) -> dict[str, Any]:
+    """Beliebige Pfad-Werte in ~/.claude/settings.json der Maschine setzen —
+    derselbe gezielte Texteingriff mit Sicherung (z. B. die Variablen der
+    Verbrauchsmeldung, Issue #74)."""
+    alt = await _lies(sftp, SETTINGS_PFAD)
+    neu, geaendert = setze_pfade(alt, werte)
+    lesbar = {".".join(pfad): wert for pfad, wert in werte.items()}
+    if not geaendert:
+        return {"pfad": f"~/{SETTINGS_PFAD}", "geschrieben": lesbar, "unveraendert": True}
+    await sftp.makedirs(".claude", exist_ok=True)
+    if alt is not None:
+        await _schreib(sftp, SICHERUNG, alt)
+    tmp = SETTINGS_PFAD + ".dashboard-neu"
+    await _schreib(sftp, tmp, neu)
+    await _ersetze(sftp, tmp, SETTINGS_PFAD)
+    return {"pfad": f"~/{SETTINGS_PFAD}", "geschrieben": lesbar, "unveraendert": False,
+            "sicherung": f"~/{SICHERUNG}" if alt is not None else None}
+
+
 async def _bibliothek_auf_maschine(sftp, p: dict[str, Any]) -> list[str]:
     """Subagenten-Bibliothek nach ~/.claude/agents/<name>.md (Issue #78) —
     nur wenn die Maschine sie nutzen darf, und nur was dort fehlt oder anders

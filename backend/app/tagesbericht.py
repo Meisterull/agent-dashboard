@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app import ereignisse, freigaben, liegezeit, pakete
+from app import ereignisse, freigaben, liegezeit, pakete, telemetrie
 from app.mailbox import ORCHESTRATOR, _lese_ordner
 
 STANDARD: dict[str, Any] = {
@@ -122,6 +122,7 @@ def erstelle(root: str | os.PathLike, agent: str, tag: date | None = None,
     offene_pakete = [p for p in pakete.liste(nur_offene=True)
                      if agent in (p.get("ausgestellt_von"),
                                   *[v.get("von") for v in p.get("verlauf") or []])]
+    sitzungen = telemetrie.heute_kurz(root, agent, tag)
     bericht = {
         "agent": agent, "tag": tag.isoformat(),
         "erledigt": sorted(erledigt, key=lambda e: str(e.get("task_id"))),
@@ -129,6 +130,9 @@ def erstelle(root: str | os.PathLike, agent: str, tag: date | None = None,
                  "error": sum(1 for e in erledigt if e["status"] == "error"),
                  "eingeschraenkt": sum(1 for e in erledigt if e["status"] == "eingeschraenkt")},
         "kosten": round(kosten, 2), "tokens": int(tokens), "laufzeit": int(laufzeit),
+        # Issue #74: was die interaktiven Sitzungen an dem Tag verbraucht haben
+        # (von Claude Code gemeldet) — getrennt von den Automatik-Läufen
+        "sitzungen": sitzungen,
         "groesster_lauf": groesster,
         "rueckfragen": rueckfragen, "freigaben": len(offene_freigaben),
         "liegend": stand["wartend"], "still": stand["still"],
@@ -138,7 +142,7 @@ def erstelle(root: str | os.PathLike, agent: str, tag: date | None = None,
         "auffaellig": auffaellig, "beispiele": beispiele,
     }
     bericht["etwas_passiert"] = bool(
-        erledigt or rueckfragen or offene_freigaben or stand["wartend"] or stand["still"]
+        sitzungen["tokens"] or erledigt or rueckfragen or offene_freigaben or stand["wartend"] or stand["still"]
         or fehlgeschlagen or auffaellig or offene_pakete)
     bericht["kurz"] = kurztext(bericht)
     return bericht
@@ -152,6 +156,8 @@ def kurztext(b: dict[str, Any]) -> str:
         teile.append(f"{n} erledigt" + (f" ({b['zahl']['error']} Fehler)" if b["zahl"]["error"] else ""))
     if b["kosten"]:
         teile.append(f"{b['kosten']:.2f} $".replace(".", ","))
+    if (b.get("sitzungen") or {}).get("kosten"):
+        teile.append(f"Sitzungen {b['sitzungen']['kosten']:.2f} $".replace(".", ","))
     if b["rueckfragen"]:
         m = len(b["rueckfragen"])
         teile.append(f"{m} Rückfrage{'n' if m != 1 else ''} offen")

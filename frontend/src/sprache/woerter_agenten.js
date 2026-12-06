@@ -71,6 +71,18 @@ export default {
 
   // AgentsPanel.jsx — Dialoge (bestaetigen/melden)
   "Task schließen": "Close task",
+  // Issue #74 — Verbrauch der Sitzungen (OpenTelemetry)
+  "Sitzungen heute: {0} Tok · {1} $": "Sessions today: {0} tok · $ {1}",
+  "7 Tage {0} $": "7 days $ {0}",
+  "Kosten je Tag, letzte 7 Tage": "Cost per day, last 7 days",
+  "{0} Sitzung(en) heute": "{0} session(s) today",
+  "zuletzt gemeldet {0}": "last reported {0}",
+  "Von Claude Code gemeldet. Bei Abo-Anmeldung sind die Dollarwerte Schätzungen; das echte 5-Stunden- bzw. Wochenkontingent lässt sich damit nicht abfragen.": "Reported by Claude Code. With a subscription login the dollar values are estimates; the real 5-hour or weekly quota cannot be queried this way.",
+  "Verbrauch der Sitzungen von Hand melden": "Report usage of manual sessions",
+  "Claude Code meldet seinen Verbrauch an dieses Dashboard (OpenTelemetry) — nur hierher, an keinen fremden Dienst. „aus“ verwirft die Meldungen. Die Tagesgrenze wird im Handbetrieb nur gemeldet, nie durchgesetzt.": "Claude Code reports its usage to this dashboard (OpenTelemetry) — only here, to no external service. “off” discards the reports. In manual operation the daily limit is only reported, never enforced.",
+  "auf der Maschine abschalten": "switch off on the machine",
+  "auf der Maschine einrichten": "set up on the machine",
+  "eingetragen in {0}": "written to {0}",
   // Issue #77 — Gesundheit der Maschinen
   "{0} h": "{0} h",
   "{0} min": "{0} min",

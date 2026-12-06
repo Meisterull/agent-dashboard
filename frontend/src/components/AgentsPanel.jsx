@@ -24,6 +24,7 @@ import PaketeDialog from "./PaketeDialog";
 import TagesberichtDialog from "./TagesberichtDialog";
 import AgentEinstellungen from "./AgentEinstellungen";
 import GesundheitDialog from "./GesundheitDialog";
+import Sitzungsverbrauch from "./Sitzungsverbrauch";
 import { kennung } from "../sitzungKennung";
 import RollenDialog from "./RollenDialog";
 import ZeitplaeneDialog from "./ZeitplaeneDialog";
@@ -777,6 +778,8 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
             )}
           </div>
         )}
+        {/* Verbrauch der Sitzungen von Hand (Issue #74) */}
+        {selected && tasks?.sitzungsverbrauch && <Sitzungsverbrauch daten={tasks.sitzungsverbrauch} />}
         {autoInfo && (
           <div className="rounded bg-slate-50 p-1.5 dark:bg-slate-800">
             <div className="flex items-center gap-2">

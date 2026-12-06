@@ -156,6 +156,7 @@ const einstSchema = {
   resume: { gruppe: "automatik", art: "bool", standard: true },
   max_kosten_lauf: { gruppe: "kosten", art: "betrag" },
   max_kosten_lauf_modus: { gruppe: "kosten", art: "wahl", optionen: ["warnen", "stoppen"], standard: "warnen" },
+  verbrauchsmeldung: { gruppe: "kosten", art: "bool", standard: true },
 };
 let einstOverlay = {};
 const einstVerlauf = [];
@@ -202,10 +203,14 @@ function fetchDoppel(url, opt = {}) {
     Promise.resolve({ ok: true, status: 200, json: async () => data });
   const abgelehnt = (detail) =>
     Promise.resolve({ ok: false, status: 400, json: async () => ({ detail }) });
-  if (url.includes("/einstellungen") || url.endsWith("/profil/schreiben")) {
+  if (url.includes("/einstellungen") || url.endsWith("/profil/schreiben") || url.endsWith("/verbrauchsmeldung/einrichten")) {
     window.__einst = window.__einst || [];
     const body = opt.body ? JSON.parse(opt.body) : null;
     if (opt.method) window.__einst.push({ url, methode: opt.method, body });
+    if (url.endsWith("/verbrauchsmeldung/einrichten"))
+      return json({ pfad: "~/.claude/settings.json", unveraendert: false, an: true,
+                    geschrieben: { "env.CLAUDE_CODE_ENABLE_TELEMETRY": "1" },
+                    hinweis: "Gilt für Sitzungen, die ab jetzt gestartet werden — laufende Sitzungen melden erst nach einem Neustart." });
     if (url.endsWith("/profil/schreiben"))
       return json({ pfad: "~/.claude/settings.json", geschrieben: { model: "sonnet", effortLevel: "high" },
                     unveraendert: false, sicherung: "~/.claude/settings.json.dashboard-sicherung" });
@@ -333,6 +338,16 @@ function fetchDoppel(url, opt = {}) {
       // Was läuft (Issue #75): eine Sitzung hat sich gemeldet
       sitzungen: [{ projekt: "zeitalter", modell: "claude-opus-5-5", effort: "high", minuten: 5, quelle: "sitzung" }],
       profil: { model: "sonnet", effort: "medium" },
+      // Verbrauch der Sitzungen von Hand (Issue #74), von Claude Code gemeldet
+      sitzungsverbrauch: {
+        heute: { tokens: 245000, kosten: 3.21, sitzungen: 2, aktiv_s: 5400 },
+        tage: [3.21, 0, 1.5, 6.4, 0.2, 0, 2.0].map((k, i) => ({
+          datum: new Date(Date.now() - i * 86400000).toISOString().slice(0, 10), tokens: k * 80000, kosten: k, sitzungen: k ? 1 : 0, aktiv_s: 0 })),
+        modelle: [{ modell: "claude-opus-5-5", tokens: 900000, kosten: 12.1 }, { modell: "claude-haiku-5-5", tokens: 60000, kosten: 1.21 }],
+        stufen: [{ effort: "high", kosten: 12.1 }, { effort: "low", kosten: 1.21 }],
+        quellen: [{ quelle: "main", kosten: 12.9 }, { quelle: "subagent", kosten: 0.41 }],
+        zuletzt: new Date().toISOString(),
+      },
       outbox: [antwortMitLauf, antwortBudget],
       messages: nachrichten,
     });

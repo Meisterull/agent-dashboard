@@ -198,6 +198,7 @@ OVERLAY_FELDER = frozenset({
     "resume", "resume_max_pause", "resume_max_kontext",
     "resume_kalt_minuten", "resume_kompakt_ab",
     "max_kosten_tag", "max_kosten_lauf", "max_kosten_lauf_modus",
+    "verbrauchsmeldung",
 })
 
 

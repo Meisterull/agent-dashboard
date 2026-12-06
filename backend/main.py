@@ -126,6 +126,7 @@ from app import container
 from app import agent_einstellungen
 from app import profil
 from app import gesundheit
+from app import telemetrie
 from app import upload
 from app.austausch import AustauschError
 from app.integrations import list_integrations
@@ -679,6 +680,9 @@ def _agent_tasks_sync(name: str, base: Path) -> dict:
         # Was läuft (Issue #75): von der Sitzung selbst gemeldet; leer = unbekannt
         "sitzungen": profil.sitzungen(MAILBOXES, name),
         "profil": {k: v for k, v in profil.profil(name).items() if k in ("model", "effort")},
+        # Verbrauch der interaktiven Sitzungen (Issue #74), von Claude Code
+        # selbst gemeldet; None = diese Maschine meldet (noch) nichts
+        "sitzungsverbrauch": telemetrie.uebersicht(MAILBOXES, name),
         # Schwelle fürs Panel (Issue #59): ab so vielen Minuten ist „wartet
         # seit …" gelb. 0 = Hinweis aus.
         "liegezeit_schwelle": (
@@ -894,6 +898,43 @@ async def agent_profil_schreiben(name: str) -> dict:
     if await asyncio.to_thread(agent_einstellungen.stand, name) is None:
         raise HTTPException(404, f"Agent '{name}' steht in keiner Konfigurationsdatei.")
     return await _profil_auf_maschine(name)
+
+
+@app.post("/api/agents/{name}/verbrauchsmeldung/einrichten")
+async def verbrauchsmeldung_einrichten(name: str, request: Request) -> dict:
+    """Knopf „auf der Maschine einrichten" (Issue #74): trägt die
+    OpenTelemetry-Variablen in den env-Block von ~/.claude/settings.json ein
+    (bzw. schaltet sie ab, wenn die Meldung für den Agenten aus ist). Nur
+    diese Einträge, alles andere bleibt byte-gleich, Sicherung daneben.
+    Token-Maschinen erreicht das Dashboard nicht — sie bekommen den Block
+    zum Einfügen."""
+    _einstellungen_name(name)
+    conn = agent_connection(name)
+    if conn is None:
+        raise HTTPException(404, f"Agent '{name}' steht in keiner Konfigurationsdatei.")
+    an = await asyncio.to_thread(telemetrie.angenommen, name)
+    if conn.get("type") != "ssh":
+        basis = f"{request.headers.get('x-forwarded-proto') or request.url.scheme}://" \
+                f"{request.headers.get('host') or request.url.netloc}"
+        werte = telemetrie.env_werte(f"{basis}/mcp/{name}/otel/v1/metrics", an,
+                                     "Authorization=Bearer <Token dieser Maschine>")
+        return {"von_hand": True,
+                "env": {pfad[-1]: wert for pfad, wert in werte.items()},
+                "hinweis": "Diese Maschine erreicht das Dashboard nicht per SSH. Die Einträge in "
+                           "den env-Block von ~/.claude/settings.json der Maschine übernehmen."}
+    port = int(conn.get("mcp_port") or 9000)
+    werte = telemetrie.env_werte(f"http://127.0.0.1:{port}{telemetrie.ROUTE}", an)
+    try:
+        async with remote_files.sftp_client(name) as sftp:
+            ergebnis = await profil.schreibe_werte(sftp, werte)
+    except profil.ProfilFehler as exc:
+        return {"fehler": str(exc)}
+    except Exception as exc:  # noqa: BLE001 — Verbindung, Rechte: Klartext statt 500
+        return {"fehler": f"Maschine nicht erreichbar: {exc}"}
+    ergebnis["an"] = an
+    ergebnis["hinweis"] = ("Gilt für Sitzungen, die ab jetzt gestartet werden — laufende "
+                           "Sitzungen melden erst nach einem Neustart.")
+    return ergebnis
 
 
 @app.get("/api/sitzungen")
@@ -2607,6 +2648,8 @@ _MCP_WEITERGELEITETE_KOPFZEILEN = {
     "mcp-session-id",
     "mcp-protocol-version",
     "last-event-id",
+    # Verbrauchsmeldung einer Token-Maschine (Issue #74): OTLP darf gzip sein
+    "content-encoding",
 }
 
 

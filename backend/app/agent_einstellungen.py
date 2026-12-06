@@ -74,6 +74,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
     "max_kosten_lauf": {"gruppe": "kosten", "art": "betrag"},
     "max_kosten_lauf_modus": {"gruppe": "kosten", "art": "wahl",
                               "optionen": ["warnen", "stoppen"], "standard": "warnen"},
+    # Issue #74: Verbrauch der interaktiven Sitzungen (OpenTelemetry). „aus"
+    # verwirft, was die Maschine meldet; eingerichtet wird per Knopf im Dialog.
+    "verbrauchsmeldung": {"gruppe": "kosten", "art": "bool", "standard": True},
 }
 assert set(SCHEMA) <= config.OVERLAY_FELDER, "SCHEMA-Feld fehlt in config.OVERLAY_FELDER"
 
@@ -84,7 +87,7 @@ assert set(SCHEMA) <= config.OVERLAY_FELDER, "SCHEMA-Feld fehlt in config.OVERLA
 WIRKT = {feld: "lauf" for feld in SCHEMA}
 WIRKT.update(tools="sofort", description="anzeige",
              max_kosten_tag="sofort", max_kosten_lauf="sofort",
-             profil_auf_maschine="maschine")
+             profil_auf_maschine="maschine", verbrauchsmeldung="sofort")
 
 
 class EinstellungFehler(ValueError):

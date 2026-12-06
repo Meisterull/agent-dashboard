@@ -124,6 +124,14 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   pruefe("Subagenten-Stufe und Modell gehen mit",
     put.body.setzen.subagenten === "bibliothek" && put.body.setzen.subagenten_modell === "haiku", JSON.stringify(put.body));
 
+  // Issue #74: Verbrauchsmeldung auf der Maschine einrichten
+  await oeffne("kosten");
+  await page.$$eval("[data-meldung] button", (bs) => bs.find((b) => b.textContent.trim() === "auf der Maschine einrichten").click());
+  await page.waitForFunction(() => document.querySelector("[data-meldung]").innerText.includes("eingetragen in"), { timeout: 5000 });
+  pruefe("„auf der Maschine einrichten“ trägt die Meldung ein und sagt, ab wann sie gilt",
+    (await page.$eval("[data-meldung]", (d) => d.innerText)).includes("ab jetzt gestartet")
+      && (await aufrufe()).some((a) => a.url.endsWith("/verbrauchsmeldung/einrichten")));
+
   console.log("Verlauf:");
   await oeffne("verlauf");
   const verlauf = await page.$eval("[data-gruppe=verlauf]", (d) => d.innerText);

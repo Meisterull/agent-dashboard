@@ -3,6 +3,7 @@ import {
   getAgentEinstellungen,
   getAutomatik,
   pruefeAgentWorkdir,
+  richteVerbrauchsmeldungEin,
   rolleAgentEinstellungenZurueck,
   saveAgentEinstellungen,
   schreibeAgentProfil,
@@ -56,6 +57,7 @@ const TEXT = {
   project_fallback: ["Fehlendes project-Verzeichnis", "„basis“ = im Arbeitsverzeichnis laufen statt beim Auftraggeber nachzufragen."],
   max_kosten_tag: ["Tagesgrenze (US-Dollar)", "Darüber nimmt die Automatik keine neuen Tasks an und fragt dich: weiter oder stopp."],
   max_kosten_lauf: ["Grenze je Lauf (US-Dollar)", "Bei Abo-Anmeldung ist der Betrag eine Schätzung von Claude Code."],
+  verbrauchsmeldung: ["Verbrauch der Sitzungen von Hand melden", "Claude Code meldet seinen Verbrauch an dieses Dashboard (OpenTelemetry) — nur hierher, an keinen fremden Dienst. „aus“ verwirft die Meldungen. Die Tagesgrenze wird im Handbetrieb nur gemeldet, nie durchgesetzt."],
   max_kosten_lauf_modus: ["Wird die Grenze je Lauf erreicht", "„warnen“ meldet es nach dem Lauf, „stoppen“ hält den Lauf an — er bleibt fortsetzbar."],
 };
 
@@ -132,6 +134,7 @@ export default function AgentEinstellungen({ agent, onClose }) {
   const [workdirOk, setWorkdirOk] = useState(null);
   const [weckt, setWeckt] = useState(null);
   const [maschine, setMaschine] = useState(null); // Ergebnis des Schreibens auf die Maschine (#75)
+  const [meldung, setMeldung] = useState(null); // Ergebnis „Verbrauchsmeldung einrichten" (#74)
 
   const uebernehme = (d) => {
     setDaten(d);
@@ -213,6 +216,15 @@ export default function AgentEinstellungen({ agent, onClose }) {
       setMaschine(await schreibeAgentProfil(agent));
     } catch (e) {
       setMaschine({ fehler: String(e.message || e) });
+    }
+  };
+
+  const richteMeldungEin = async () => {
+    setMeldung({ laeuft: true });
+    try {
+      setMeldung(await richteVerbrauchsmeldungEin(agent));
+    } catch (e) {
+      setMeldung({ fehler: String(e.message || e) });
     }
   };
 
@@ -412,6 +424,35 @@ export default function AgentEinstellungen({ agent, onClose }) {
                         ...(maschine.bibliothek || []).map((n) => `agents/${n}.md`),
                       ].join(", "))}`}
               </span>
+            )}
+          </span>
+        )}
+        {feld === "verbrauchsmeldung" && !(feld in offen) && (
+          <span className="mt-1 block text-xs" data-meldung>
+            <button
+              type="button"
+              onClick={richteMeldungEin}
+              disabled={meldung?.laeuft}
+              className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40 dark:border-slate-600"
+            >
+              {meldung?.laeuft ? "…" : daten.felder[feld].wert === false ? t("auf der Maschine abschalten") : t("auf der Maschine einrichten")}
+            </button>
+            {meldung && !meldung.laeuft && (
+              <span className={`ml-2 ${meldung.fehler ? "text-red-600 dark:text-red-400" : "text-green-600"}`}>
+                {meldung.fehler
+                  ? `✗ ${meldung.fehler}`
+                  : meldung.von_hand
+                    ? ""
+                    : meldung.unveraendert
+                      ? `✓ ${t("steht dort schon so")}`
+                      : `✓ ${t("eingetragen in {0}", meldung.pfad)}`}
+              </span>
+            )}
+            {meldung?.hinweis && <span className="mt-1 block text-slate-500 dark:text-slate-400">{meldung.hinweis}</span>}
+            {meldung?.von_hand && (
+              <pre className="mt-1 select-all overflow-auto whitespace-pre-wrap break-all rounded bg-slate-100 p-1.5 font-mono text-[11px] dark:bg-slate-800">
+                {JSON.stringify({ env: meldung.env }, null, 2)}
+              </pre>
             )}
           </span>
         )}

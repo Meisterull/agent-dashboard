@@ -76,6 +76,8 @@ agents:
 #   subagenten: bibliothek        # aus | bibliothek | frei — Subagenten sperren, nur die des Dashboards
 #                                 # (agents/ im Repo: suche, review) oder alle erlauben (#78)
 #   subagenten_modell: haiku      # festes Modell für alle Subagenten dieser Maschine
+#   verbrauchsmeldung: false      # Verbrauchsmeldungen der Sitzungen dieser Maschine verwerfen (#74);
+#                                 # eingerichtet wird die Meldung im Dialog (⚙ → Kosten → „auf der Maschine einrichten")
 #   profil_auf_maschine: true     # Modell, Effort und Subagenten-Regeln auch in ~/.claude/settings.json
 #                                 # der Maschine schreiben — gilt dann für Sitzungen von Hand (#75)
 #   project_fallback: basis       # fehlendes project-Verzeichnis: im workdir laufen statt Rückfrage (#54)

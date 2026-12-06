@@ -18,6 +18,10 @@
        niemand), offene Post mit Alter, hängende Ansprüche; Fern-Befunde
        (Claude-Code-Version, Anmeldung, Tunnel) ohne Mail-Adresse; Hinweis
        „niemand liest" (Default aus, einmal je Tag).
+  #74  Verbrauch der interaktiven Sitzungen per OpenTelemetry: OTLP/JSON
+       auf dem gebundenen Kanal des Agenten, Zuwächse je Tag und Modell
+       verbucht, Doppel-Meldungen erkannt, nichts Persönliches gespeichert;
+       Tagesgrenze wird im Handbetrieb nur gemeldet.
 """
 from __future__ import annotations
 
@@ -737,6 +741,144 @@ def test_niemand_liest_hinweis(ws: Path) -> None:
     assert len(meldungen) == 1 and meldungen[0]["optionen"] == ["pause7", "abbestellen"], meldungen
 
 
+# --- #74 --------------------------------------------------------------------
+
+def _otlp(sitzung: str, zeit_ns: int, kosten: float, tokens: dict, modell: str = "claude-opus-5-5",
+          effort: str = "high", quelle: str = "main") -> dict:
+    """Eine Meldung in der Form, die Claude Code 2.1.337 wirklich schickt —
+    samt der persönlichen Attribute, die NICHT gespeichert werden dürfen."""
+    gemein = [{"key": "user.id", "value": {"stringValue": "geheime-nutzer-id"}},
+              {"key": "session.id", "value": {"stringValue": sitzung}},
+              {"key": "organization.id", "value": {"stringValue": "geheime-org"}},
+              {"key": "user.email", "value": {"stringValue": "jemand@example.org"}},
+              {"key": "user.account_uuid", "value": {"stringValue": "geheimes-konto"}},
+              {"key": "terminal.type", "value": {"stringValue": "ssh-session"}},
+              {"key": "model", "value": {"stringValue": modell}},
+              {"key": "query_source", "value": {"stringValue": quelle}},
+              {"key": "effort", "value": {"stringValue": effort}}]
+    punkt = lambda wert, extra=(): {"attributes": gemein + list(extra), "timeUnixNano": str(zeit_ns),
+                                    "startTimeUnixNano": str(zeit_ns - 10**9), "asDouble": wert}
+    return {"resourceMetrics": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "claude-code"}}]},
+        "scopeMetrics": [{"scope": {"name": "com.anthropic.claude_code"}, "metrics": [
+            {"name": "claude_code.session.count", "sum": {"aggregationTemporality": 1, "isMonotonic": True,
+                                                         "dataPoints": [punkt(1)]}},
+            {"name": "claude_code.cost.usage", "unit": "USD",
+             "sum": {"aggregationTemporality": 1, "isMonotonic": True, "dataPoints": [punkt(kosten)]}},
+            {"name": "claude_code.token.usage", "unit": "tokens",
+             "sum": {"aggregationTemporality": 1, "isMonotonic": True, "dataPoints": [
+                 punkt(n, [{"key": "type", "value": {"stringValue": art}}]) for art, n in tokens.items()]}},
+            {"name": "claude_code.active_time.total", "unit": "s",
+             "sum": {"aggregationTemporality": 1, "isMonotonic": True, "dataPoints": [punkt(12.5)]}},
+        ]}]}]}
+
+
+def test_verbrauchsmeldung_wird_verbucht(ws: Path) -> None:
+    """Akzeptanz: eine interaktive Sitzung erzeugt einen Verbrauchseintrag —
+    je Tag und Modell, Zuwächse aufaddiert, nichts Persönliches gespeichert."""
+    import time
+    from datetime import datetime
+    _ms, _config, ae = _frisch(ws)
+    from app import profil, telemetrie as tm
+    root = ws / "mailboxes"
+    jetzt = datetime.now().astimezone()
+    ns = int(time.time() * 1e9)
+    tokens = {"input": 20, "output": 400, "cacheRead": 24000, "cacheCreation": 0}
+    assert tm.uebersicht(root, "werkstatt") is None, "noch nie gemeldet"
+    r = tm.nimm_an(root, "werkstatt", _otlp("sitz-1", ns, 0.25, tokens), jetzt)
+    assert r == {"punkte": 6, "verbucht": 6}, r
+    # der Exporter wiederholt dieselbe Meldung nach einem Netzfehler: zählt nicht doppelt
+    assert tm.nimm_an(root, "werkstatt", _otlp("sitz-1", ns, 0.25, tokens), jetzt)["verbucht"] == 0
+    # nächste Meldung (Zuwachs) und eine zweite Sitzung mit anderem Modell
+    tm.nimm_an(root, "werkstatt", _otlp("sitz-1", ns + 60 * 10**9, 0.5, {"input": 5, "output": 100}), jetzt)
+    tm.nimm_an(root, "werkstatt", _otlp("sitz-2", ns, 0.04, {"input": 3, "output": 30},
+                                        modell="claude-haiku-5-5", effort="low", quelle="subagent"), jetzt)
+    u = tm.uebersicht(root, "werkstatt", jetzt)
+    assert u["heute"]["tokens"] == 20 + 400 + 24000 + 5 + 100 + 3 + 30, u["heute"]
+    assert abs(u["heute"]["kosten"] - 0.79) < 1e-9 and u["heute"]["sitzungen"] == 2, u["heute"]
+    assert u["heute"]["aktiv_s"] == 37.5, u["heute"]
+    assert [(m["modell"], round(m["kosten"], 2)) for m in u["modelle"]] == \
+        [("claude-opus-5-5", 0.75), ("claude-haiku-5-5", 0.04)], u["modelle"]
+    assert {s["effort"]: round(s["kosten"], 2) for s in u["stufen"]} == {"high": 0.75, "low": 0.04}
+    assert {q["quelle"]: round(q["kosten"], 2) for q in u["quellen"]} == {"main": 0.75, "subagent": 0.04}
+    assert len(u["tage"]) == 7 and u["tage"][1]["tokens"] == 0
+    roh = (root / "werkstatt" / tm.DATEI).read_text(encoding="utf-8")
+    for geheim in ("example.org", "geheime-nutzer-id", "geheime-org", "geheimes-konto", "ssh-session"):
+        assert geheim not in roh, f"{geheim} darf nicht gespeichert werden"
+    # „was läuft" (#75) kennt jetzt Modell UND Stufe — aus der Meldung
+    laeuft = profil.sitzungen(root, "werkstatt")
+    assert laeuft and laeuft[0]["quelle"] == "telemetrie" and laeuft[0]["effort"] in ("high", "low"), laeuft
+    # Tagesbericht nennt die Sitzungen getrennt
+    assert tm.heute_kurz(root, "werkstatt")["tokens"] == u["heute"]["tokens"]
+    from app import tagesbericht
+    bericht = tagesbericht.erstelle(root, "werkstatt")
+    assert bericht["sitzungen"]["kosten"] == u["heute"]["kosten"] and "Sitzungen 0,79 $" in bericht["kurz"], bericht["kurz"]
+    # kumulative Summen (wären Gesamtstände, keine Zuwächse) und Unsinn werden nicht aufaddiert
+    kumulativ = _otlp("sitz-3", ns + 10**9, 99.0, {"input": 10**9})
+    for m in kumulativ["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]:
+        m["sum"]["aggregationTemporality"] = 2
+    assert tm.nimm_an(root, "werkstatt", kumulativ, jetzt) == {"punkte": 0, "verbucht": 0}
+    for unsinn in (None, [], {"resourceMetrics": "x"}, {"resourceMetrics": [{"scopeMetrics": [{"metrics": [{"name": 5}]}]}]}):
+        assert tm.nimm_an(root, "werkstatt", unsinn, jetzt)["verbucht"] == 0
+    assert abs(tm.uebersicht(root, "werkstatt", jetzt)["heute"]["kosten"] - 0.79) < 1e-9
+    # abschaltbar je Agent: „aus" verwirft die Meldung
+    ae.aendere("werkstatt", {"verbrauchsmeldung": False})
+    aus = tm.nimm_an(root, "werkstatt", _otlp("sitz-4", ns + 5 * 10**9, 5.0, {"input": 1}), jetzt)
+    assert aus.get("aus") is True and abs(tm.uebersicht(root, "werkstatt", jetzt)["heute"]["kosten"] - 0.79) < 1e-9
+
+
+def test_verbrauchsmeldung_tagesgrenze_nur_gemeldet(ws: Path) -> None:
+    import time
+    from datetime import datetime
+    _ms, _config, ae = _frisch(ws)
+    from app import ereignisse, telemetrie as tm
+    root = ws / "mailboxes"
+    ae.aendere("werkstatt", {"max_kosten_tag": 1})
+    jetzt = datetime.now().astimezone()
+    ns = int(time.time() * 1e9)
+    tm.nimm_an(root, "werkstatt", _otlp("s", ns, 0.6, {"input": 1}), jetzt)
+    kosten_ev = lambda: [e for e in ereignisse.lies(root, "werkstatt")["eintraege"] if e["art"] == "kosten"]
+    assert kosten_ev() == [], "unter der Grenze: nichts"
+    tm.nimm_an(root, "werkstatt", _otlp("s", ns + 10**9, 0.6, {"input": 1}), jetzt)
+    e = kosten_ev()
+    assert len(e) == 1 and "nur zur Kenntnis" in e[0]["text"] and e[0]["details"]["handbetrieb"] is True, e
+    tm.nimm_an(root, "werkstatt", _otlp("s", ns + 2 * 10**9, 0.6, {"input": 1}), jetzt)
+    assert len(kosten_ev()) == 1, "einmal je Tag"
+    # keine Sperre: die Tagessperre der Automatik (#55) bleibt davon unberührt
+    from app import kosten
+    assert kosten.gesperrt(root, "werkstatt") is None
+
+
+def test_verbrauchsmeldung_einrichten(ws: Path) -> None:
+    _ms, _config, _ae = _frisch(ws)
+    from app import profil, telemetrie as tm
+    from tests.sftp_doppel import SftpDoppel
+    sftp = SftpDoppel(ws / "maschine")
+    heim = ws / "maschine" / "home"
+    (heim / ".claude").mkdir(parents=True)
+    datei = heim / ".claude" / "settings.json"
+    datei.write_text(SETTINGS, encoding="utf-8")
+    werte = tm.env_werte("http://127.0.0.1:9100" + tm.ROUTE)
+    ergebnis = asyncio.run(profil.schreibe_werte(sftp, werte))
+    assert ergebnis["unveraendert"] is False and ergebnis["sicherung"], ergebnis
+    env = json.loads(datei.read_text(encoding="utf-8"))["env"]
+    assert env == {"ÄÖÜ_HINWEIS": "bleibt — auch Umlaute", "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+                   "OTEL_METRICS_EXPORTER": "otlp", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": "http/json",
+                   "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "http://127.0.0.1:9100/mcp/otel/v1/metrics"}, env
+    neu = datei.read_text(encoding="utf-8")
+    anders = [z for z in neu.splitlines() if z not in SETTINGS.splitlines()]
+    assert len(anders) == 1 and anders[0].startswith('  "env": {"ÄÖÜ_HINWEIS"'), \
+        f"nur die env-Zeile ändert sich: {anders}"
+    assert asyncio.run(profil.schreibe_werte(sftp, werte))["unveraendert"] is True
+    # abschalten: nur der eine Schalter kippt, der Rest bleibt
+    asyncio.run(profil.schreibe_werte(sftp, tm.env_werte("", an=False)))
+    env = json.loads(datei.read_text(encoding="utf-8"))["env"]
+    assert env["CLAUDE_CODE_ENABLE_TELEMETRY"] == "0" and env["OTEL_METRICS_EXPORTER"] == "otlp", env
+    # Token-Maschine: zusätzlich der Kopf mit dem Bearer-Token
+    token = tm.env_werte("https://dash.example/mcp/notebook/otel/v1/metrics", True, "Authorization=Bearer X")
+    assert token[("env", "OTEL_EXPORTER_OTLP_METRICS_HEADERS")] == "Authorization=Bearer X"
+
+
 TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_herkunft_leeren_und_zuruecksetzen,
          test_pruefung_ist_streng_und_ganz_oder_gar_nicht,
@@ -752,7 +894,10 @@ TESTS = [test_ueberlagerung_laesst_die_datei_in_ruhe,
          test_subagenten_regeln_auf_die_maschine,
          test_gesundheit_postfach_und_wer_liest,
          test_gesundheit_fern_befunde_ohne_persoenliches,
-         test_niemand_liest_hinweis]
+         test_niemand_liest_hinweis,
+         test_verbrauchsmeldung_wird_verbucht,
+         test_verbrauchsmeldung_tagesgrenze_nur_gemeldet,
+         test_verbrauchsmeldung_einrichten]
 
 
 def main() -> None:
