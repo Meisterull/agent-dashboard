@@ -214,6 +214,44 @@ export default {
   "Hinweis, wenn niemand ein Postfach liest": "Hint when nobody reads a mailbox",
   "Ein Agent hat offene Post, aber weder Automatik noch eine Sitzung fragt sein Postfach ab: höchstens eine Meldung je Agent und Tag. Die Übersicht 🩺 im Agenten-Panel zeigt es auch ohne diese Meldung.": "An agent has open mail, but neither the automation nor a session polls its mailbox: at most one notification per agent and day. The 🩺 overview in the agents panel shows it even without this notification.",
   "niemand liest seit (Stunden)": "nobody reading for (hours)",
+  // Issue #82 — Claude-Sitzungen je Maschine, Ampel, frische Sitzung
+  "{0} Sitzungen": "{0} sessions",
+  "keine in den letzten 24 h": "none in the last 24 h",
+  "Claude-Sitzung": "Claude session",
+  "Frische Sitzung": "Fresh session",
+  "Sitzung {0} auf {1} (Kontext {2}) leeren? Sobald sie frei ist, sichert sie ihren Stand per thread_note, dann folgt /clear.":
+    "Clear session {0} on {1} (context {2})? As soon as it is free, it saves its state via thread_note, then /clear follows.",
+  "Claude-Sitzungen der letzten 24 h ({0})": "Claude sessions of the last 24 h ({0})",
+  "seit {0}": "for {0}",
+  "{0} Kompaktierungen": "{0} compactions",
+  "{0} Subagenten": "{0} subagents",
+  "arbeitet": "working",
+  "Sitzungs-Ampel: gelb ab {0} Kontext oder {1} h, rot ab {2} oder {3} h — einstellbar unter Einstellungen → Benachrichtigungen.":
+    "Session traffic light: yellow from {0} context or {1} h, red from {2} or {3} h — adjustable under Settings → Notifications.",
+  "Ampel der Claude-Sitzungen": "Traffic light for Claude sessions",
+  "Große oder alte Sitzungen lesen bei jedem Aufruf ihren ganzen Verlauf mit — das kostet Zeit und Geld. Die Übersicht 🩺 färbt sie danach.":
+    "Large or old sessions re-read their whole history on every call — that costs time and money. The 🩺 overview colours them accordingly.",
+  "gelb ab Kontext (Tausend Tokens)": "yellow from context (thousand tokens)",
+  "gelb ab Alter (Stunden)": "yellow from age (hours)",
+  "rot ab Kontext (Tausend Tokens)": "red from context (thousand tokens)",
+  "rot ab Alter (Stunden)": "red from age (hours)",
+  "Meldung aufs Handy, wenn eine Sitzung gelb oder rot wird (je Sitzung und Stufe einmal; die Maschinen werden dafür alle 30 min gefragt)":
+    "Notify the phone when a session turns yellow or red (once per session and level; the machines are asked every 30 min for this)",
+  // Issue #81 — frische Sitzung im Handbetrieb (Agenten-Einstellungen)
+  "Handbetrieb": "Manual mode",
+  "Frische Sitzung im Handbetrieb": "Fresh session in manual mode",
+  "Kommt ein Task und ist die Sitzung zu groß oder zu alt, sichert sie ihren Stand per thread_note, dann tippt das Dashboard /clear (tmux). Nie, solange du gerade darin arbeitest.":
+    "When a task arrives and the session is too large or too old, it saves its state via thread_note, then the dashboard types /clear (tmux). Never while you are working in it.",
+  "Frisch ab Kontext (Tokens)": "Fresh from context (tokens)",
+  "Standard 300000.": "Default 300000.",
+  "Frisch ab Alter der Sitzung (Stunden)": "Fresh from session age (hours)",
+  "Standard 24.": "Default 24.",
+  "Neuer Vorgang: frisch ab Kontext (Tokens)": "New thread: fresh from context (tokens)",
+  "Beginnt ein anderer Vorgang als zuletzt, schon ab diesem Kontext. Standard 150000.":
+    "If a different thread than last time begins, already from this context. Default 150000.",
+  "Ruhezeit nach deiner letzten Eingabe (Minuten)": "Quiet time after your last input (minutes)",
+  "So lange nach deiner letzten Eingabe gibt es kein /clear — nur einen Hinweis. Standard 15.":
+    "For this long after your last input there is no /clear — only a hint. Default 15.",
   // Issue #78 — Subagenten je Maschine
   "Subagenten": "Subagents",
   "Ohne Auswahl wird nichts erzwungen. Gilt für Automatik-Läufe; für Sitzungen von Hand zusätzlich „auf die Maschine schreiben“ einschalten (Abschnitt Modell & Reasoning).": "Without a choice nothing is enforced. Applies to automation runs; for manual sessions also switch on “write to the machine” (section Model & reasoning).",

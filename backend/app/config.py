@@ -74,6 +74,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Hinweis „niemand liest" (Issue #77, app/gesundheit.py): {an, stunden,
     # ohne, pause_bis} — Default AUS, dann nur Anzeige in der Übersicht.
     "niemand_liest": {},
+    # Ampel der Claude-Sitzungen je Maschine (Issue #82, app/gesundheit.py):
+    # {gelb_kontext, gelb_h, rot_kontext, rot_h, push} — Push Default AUS.
+    "sitzung_ampel": {},
     # Push für Erinnerungen an den Menschen (Issue #70, app/erinnerungen.py):
     # {an, ohne: [Agenten], pause_bis}. Default AN; das Banner bleibt immer.
     "erinnerung_push": {},
@@ -203,6 +206,7 @@ OVERLAY_FELDER = frozenset({
     "resume_kalt_minuten", "resume_kompakt_ab",
     "max_kosten_tag", "max_kosten_lauf", "max_kosten_lauf_modus",
     "verbrauchsmeldung",
+    "frisch", "frisch_kontext", "frisch_alter_h", "frisch_vorgang_ab", "frisch_ruhe_min",
 })
 
 

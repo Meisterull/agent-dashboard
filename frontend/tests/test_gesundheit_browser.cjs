@@ -1,6 +1,7 @@
 /* Übersicht „Gesundheit" im echten Browser (Issue #77), Handy und PC.
  *
- * Je Maschine eine Karte mit sieben Angaben und Ampeln. Geprüft wird, was der
+ * Je Maschine eine Karte mit acht Angaben und Ampeln (die achte, Issue #82:
+ * die Claude-Sitzungen der Maschine samt Knopf „Frische Sitzung“). Geprüft wird, was der
  * Mensch sehen soll: erst der gemerkte Stand, dann EINE Abfrage der Maschinen
  * (kein Dauer-Poll), „liest: niemand" samt Alter der ältesten Post, der seit
  * elf Tagen hängende Watcher-Task, die veraltete Claude-Code-Version mit dem
@@ -76,11 +77,35 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   pruefe("ein reines Postfach hat keinen Update-Knopf",
     !(await page.$$eval("[data-agent=orchestrator] button", (bs) => bs.some((b) => b.textContent.includes("aktualisieren")))));
 
+  console.log("Claude-Sitzungen (Issue #82):");
+  const zs = await karte("zabbix");
+  pruefe("Spalte zeigt die größte Sitzung: Kontext, Alter, Anzahl",
+    zs.includes("Claude-Sitzung Kontext 470k · 13 Tage · 2 Sitzungen"), zs);
+  pruefe("Sitzungs-Ampel rot, ohne Befund grau",
+    (await ampel("zabbix", "sitzung")) === "rot" && (await ampel("PMNB029", "sitzung")) === "grau");
+  pruefe("ohne Sitzungs-Befund: „noch nicht geprüft“", (await karte("PMNB029")).includes("Claude-Sitzung noch nicht geprüft"));
+  await page.$eval("[data-agent=zabbix] [data-sitzungen] summary", (s) => s.click());
+  const zeilen = await page.$$eval("[data-agent=zabbix] [data-sitzung]", (ds) => ds.map((d) => d.innerText.replace(/\s+/g, " ")));
+  pruefe("aufgeklappt: je Sitzung Projekt, Kontext, Alter, Kompaktierungen, Subagenten",
+    zeilen.length === 2 && zeilen[0].includes("gehaeuse") && zeilen[0].includes("Kontext 470k") && zeilen[0].includes("seit 13 Tage")
+      && zeilen[0].includes("22 Kompaktierungen") && zeilen[0].includes("41 Subagenten") && zeilen[1].includes("arbeitet"), zeilen.join(" | "));
+  await page.$$eval("[data-agent=zabbix] [data-sitzung] button", (bs) => bs[0].click());
+  await page.waitForFunction(() => document.body.innerText.includes("dann folgt /clear."), { timeout: 5000 });
+  pruefe("„Frische Sitzung“ fragt erst nach", !(await page.evaluate(() => window.__frisch)));
+  await page.$$eval("button", (bs) => bs.filter((b) => ["Frische Sitzung", "Fresh session"].includes(b.textContent.trim())).pop().click());
+  await page.waitForSelector("[data-frisch-ergebnis]", { timeout: 5000 });
+  pruefe("nach dem Ja: die richtige Sitzung geht an den Server, das Ergebnis steht an der Zeile",
+    (await page.evaluate(() => window.__frisch?.sitzung)) === "5e551011-aaaa-4bbb-8ccc-000000000001"
+      && (await page.$eval("[data-frisch-ergebnis]", (s) => s.innerText)).includes("Helfer gestartet"));
+  pruefe("Sitzungszeilen passen aufs Handy",
+    await page.$$eval("[data-agent=zabbix] [data-sitzung]", (ds) => ds.every((d) => d.getBoundingClientRect().right <= window.innerWidth)));
+  pruefe("Ampel-Schwellen stehen dabei", (await page.$eval("[data-gesundheit]", (d) => d.innerText)).includes("Sitzungs-Ampel: gelb ab 300k"));
+
   console.log("PC-Breite:");
   await page.setViewport({ width: 1280, height: 800 });
   await warte(200);
   const oben = await page.$$eval("[data-agent=PMNB029] [data-spalte]", (ss) => ss.map((s) => Math.round(s.getBoundingClientRect().top)));
-  pruefe("am PC stehen die sieben Angaben nebeneinander", oben.length === 7 && new Set(oben).size === 1, oben.join("/"));
+  pruefe("am PC stehen die acht Angaben nebeneinander", oben.length === 8 && new Set(oben).size === 1, oben.join("/"));
 
   console.log("Sprung ins Postfach:");
   await page.$$eval("[data-agent=erp] button, [data-agent=zabbix] button", (bs) => bs.find((b) => b.textContent.trim() === "zabbix").click());

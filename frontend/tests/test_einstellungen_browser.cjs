@@ -132,6 +132,14 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
     (await page.$eval("[data-meldung]", (d) => d.innerText)).includes("ab jetzt gestartet")
       && (await aufrufe()).some((a) => a.url.endsWith("/verbrauchsmeldung/einrichten")));
 
+  console.log("Handbetrieb (Issue #81):");
+  await oeffne("handbetrieb");
+  const hb = await page.$eval("[data-gruppe=handbetrieb]", (d) => d.innerText);
+  pruefe("Abschnitt „Handbetrieb“ mit frischer Sitzung, Schwelle und Ruhezeit",
+    hb.includes("Handbetrieb") && hb.includes("Frische Sitzung im Handbetrieb") && hb.includes("Frisch ab Kontext (Tokens)")
+      && hb.includes("Ruhezeit nach deiner letzten Eingabe (Minuten)"), hb.replace(/\s+/g, " ").slice(0, 300));
+  pruefe("Standard sichtbar, nichts überschrieben", (await quelle("frisch")) === "standard" && (await quelle("frisch_kontext")) === "standard");
+
   console.log("Verlauf:");
   await oeffne("verlauf");
   const verlauf = await page.$eval("[data-gruppe=verlauf]", (d) => d.innerText);

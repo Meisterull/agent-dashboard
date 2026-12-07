@@ -232,6 +232,8 @@ cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennu
 #   tests/test_einrichtung_browser.cjs   Einrichtungs-Assistent (#79): sechs Schritte, Token-Weg, geänderter Host-Key (?panel=einrichtung)
 #   tests/test_chat_browser.cjs          Chat (#80 A): Modell + Reasoning je Unterhaltung, Angabe an jeder Antwort (?panel=chat)
 #   tests/test_leitstand_browser.cjs     Leitstand im Chat (#80 B): Wer antwortet, Freigabe, Zustellung (?panel=chat&leitstand=1)
+#   (test_gesundheit_browser.cjs prüft auch die Claude-Sitzungen + „Frische Sitzung“ (#82),
+#    test_einstellungen_browser.cjs den Abschnitt „Handbetrieb“ (#81))
 
 # Backend (braucht: pip install -r backend/requirements.txt + ANTHROPIC_API_KEY)
 cd backend && python -m mcp_server             # Tools, :9000
@@ -861,6 +863,53 @@ Schreiben in deren `~/.claude/settings.json` (#75/#78/#74), Gesundheits-Abfrage 
 einen echten sshd, Verbrauchsmeldung durch den echten Tunnel, Inbox-Wache in einer echten Sitzung;
 der Anthropic-Pfad des Chats (nur gegen ein nachgebautes SDK). Abweichungen von den Issues stehen in
 den Commit-Texten.
+
+## Issues #81–#83 (07.12.2026) — Tests `tests/test_issues_81_83.py`
+
+Anlass: eine Sitzung im Handbetrieb lief 13 Tage, 22 Kompaktierungen, Median 470k Kontext je
+Aufruf — niemand merkte es. Per /ausfragen abgenommen (alle Empfehlungen).
+
+- **Sitzungen lesen** (`scripts/inbox_wache.py`, ein Skript für alles): `sitzung_lesen` liest
+  von `~/.claude/projects/*/<id>.jsonl` nur Kopf und die letzten 3 MB (Kontext = input +
+  cache_read + cache_creation der letzten Antwort, `frei` = letzte Antwort nicht `tool_use`,
+  letzte Menschen-Eingabe = `origin.kind == "human"`, ohne Text mit `[Dashboard`-Marke) und zählt
+  `"subtype":"compact_boundary"` blockweise; Subagenten = `<id>/subagents/*.jsonl`.
+  `--sitzungen` (letzte 24 h, größter Kontext zuerst) schickt das Dashboard per SSH auf stdin
+  (`python3 - --sitzungen`) — die Maschine braucht nur python3.
+- **#82 Gesundheit:** Spalte „Claude-Sitzung“ (die größte), aufklappbar alle; Ampel nach
+  settings `sitzung_ampel` (gelb 300k/24 h, rot 600k/72 h); die Zeit der letzten Menschen-
+  Eingabe und der Transkript-Pfad verlassen die Maschine nicht (`sitzungen_auswerten`). Push
+  „Sitzung groß“ (Ereignis `sitzung_gross`, je Sitzung und Stufe einmal) Default aus; nur dann
+  fragt der Manager alle 30 min. Knopf „Frische Sitzung“ → `POST /api/gesundheit/{name}/frisch`:
+  legt die aktuelle Wache hin, prüft das tmux-Fenster (`--frisch --pruefen`), startet den
+  Helfer abgelöst (`nohup setsid … --ansage --ruhe-min 0`).
+- **#83 Log + Lebenszeichen:** Handbetrieb-Abschluss heißt „bearbeitet 25 h (lag 2 min)“
+  (Details `bearbeitung` = Anspruch→fertig, `liegezeit` = erstellt→Anspruch). `thread_note`
+  setzt `zuletzt_aktiv` der Sitzungs-Tasks dieses Vorgangs (`Mailbox.lebenszeichen_setzen`,
+  nie bei Watcher-Ansprüchen, nie rückwärts). Der Manager (`_sitzungs_schleife`, Takt
+  `SITZUNG_RUNDE`) liest die Sitzungen einer Maschine nur, wenn ein Sitzungs-Task ¾ der
+  Still-Schwelle erreicht (höchstens alle 10 min): schrieb ein Transkript seither, gilt das
+  als Lebenszeichen. Grenze: ein einzelner stundenlanger Bash-Aufruf schreibt nichts — dafür
+  sagt der Skill „stündlich `claim_task(task_id, erneut=True)`“ (kein neues Tool).
+- **#81 Frische Sitzung:** Schwellen je Agent (Gruppe „Handbetrieb“: `frisch`,
+  `frisch_kontext` 300k, `frisch_alter_h` 24, `frisch_vorgang_ab` 150k, `frisch_ruhe_min` 15),
+  an die Wache über die Antwort von `session_status` (`profil.frisch_einstellung`; die Wache
+  ruft es jetzt immer). Nur ein TASK löst aus. **Wache:** kennt ihre Sitzung aus
+  `CLAUDE_CODE_SESSION_ID` und das Fenster aus `TMUX_PANE`; fällig → Meldung „FRISCHE SITZUNG
+  FÄLLIG“ (nichts beanspruchen, Stand per thread_note, Antwort beenden), Post NICHT als
+  gemeldet gemerkt, Helfer `--frisch` per `start_new_session`: wartet (Transkript fertig +
+  Eingabezeile leer + 5 s Ruhe + keine Menschen-Eingabe in der Ruhezeit), beendet eine alte
+  Wache der Sitzung (`~/.agent-dashboard/wache/<sid>.pid`), tippt `/clear` (send-keys -l) und
+  danach „[Dashboard] … Starte die Inbox-Wache“. Mensch aktiv bzw. kein tmux → nur Hinweis.
+  Was geschah, meldet `session_status(frisch=…)` → Ereignis `frisch`. **Watcher (#67):**
+  `--frisch an:kontext:alter_h:vorgang_ab:ruhe` (nur mit Zustellung „Sitzung“),
+  `frisch_vorher` vor dem Eintippen: Ansage, warten bis wieder frei, `/clear`, neue
+  session_id im Hook abwarten; Meldungen `frisch_*` → Ereignis `frisch`.
+  **Echt geprüft (Claude Code 2.1.337, Haiku in tmux):** Ruhezeit verhindert /clear; Ansage →
+  Antwort → /clear → neue Sitzung mit eigener Datei, die Dashboard-Eingabe zählt dort nicht als
+  Mensch; die Wache in der Sitzung sieht `TMUX_PANE` und `CLAUDE_CODE_SESSION_ID` und löst den
+  Helfer aus. Achtung beim Testen: die frische Sitzung startet auf Bitte eine Wache — ohne
+  `--mcp-url` spricht die mit dem echten Kanal der Maschine.
 
 ## Bug-Hunt 22.10.2026 (Stand 268e28e)
 

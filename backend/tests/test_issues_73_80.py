@@ -1153,6 +1153,11 @@ def test_inbox_wache_meldet_nur_neue_post(ws: Path) -> None:
     import io
 
     import inbox_wache as iw
+    # läuft der Test selbst in Claude Code, stünde dessen Sitzung in der
+    # Umgebung — die frische Sitzung (#81) hat ihren eigenen Test
+    import os
+    for var in ("CLAUDE_CODE_SESSION_ID", "TMUX_PANE"):
+        os.environ.pop(var, None)
     gemeldet = ws / "gemeldet.json"
     frage = {"id": "q1", "kind": "question", "sender": "planer", "text": "Welche Datenbank?\n  Bitte kurz."}
     task = {"id": "t1", "kind": "task", "sender": "orchestrator", "instruction": "Baue das Modul " + "x" * 300}

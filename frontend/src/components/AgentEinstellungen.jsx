@@ -59,6 +59,11 @@ const TEXT = {
   max_kosten_lauf: ["Grenze je Lauf (US-Dollar)", "Bei Abo-Anmeldung ist der Betrag eine Schätzung von Claude Code."],
   verbrauchsmeldung: ["Verbrauch der Sitzungen von Hand melden", "Claude Code meldet seinen Verbrauch an dieses Dashboard (OpenTelemetry) — nur hierher, an keinen fremden Dienst. „aus“ verwirft die Meldungen. Die Tagesgrenze wird im Handbetrieb nur gemeldet, nie durchgesetzt."],
   max_kosten_lauf_modus: ["Wird die Grenze je Lauf erreicht", "„warnen“ meldet es nach dem Lauf, „stoppen“ hält den Lauf an — er bleibt fortsetzbar."],
+  frisch: ["Frische Sitzung im Handbetrieb", "Kommt ein Task und ist die Sitzung zu groß oder zu alt, sichert sie ihren Stand per thread_note, dann tippt das Dashboard /clear (tmux). Nie, solange du gerade darin arbeitest."],
+  frisch_kontext: ["Frisch ab Kontext (Tokens)", "Standard 300000."],
+  frisch_alter_h: ["Frisch ab Alter der Sitzung (Stunden)", "Standard 24."],
+  frisch_vorgang_ab: ["Neuer Vorgang: frisch ab Kontext (Tokens)", "Beginnt ein anderer Vorgang als zuletzt, schon ab diesem Kontext. Standard 150000."],
+  frisch_ruhe_min: ["Ruhezeit nach deiner letzten Eingabe (Minuten)", "So lange nach deiner letzten Eingabe gibt es kein /clear — nur einen Hinweis. Standard 15."],
 };
 
 const MODUS_TEXT = {
@@ -80,6 +85,7 @@ const GRUPPEN = [
   ["modell", "Modell & Reasoning"],
   ["rechte", "Rechte"],
   ["automatik", "Automatik"],
+  ["handbetrieb", "Handbetrieb"],
   ["kosten", "Kosten"],
 ];
 

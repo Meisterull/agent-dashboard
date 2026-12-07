@@ -215,6 +215,52 @@ export function NiemandLiest({ settings, update }) {
   );
 }
 
+// Ampel der Claude-Sitzungen je Maschine (Issue #82) — die Übersicht 🩺 zeigt
+// sie immer; die Meldung aufs Handy ist Default AUS.
+const AMPEL_STANDARD = { gelb_kontext: 300000, gelb_h: 24, rot_kontext: 600000, rot_h: 72, push: false };
+
+export function SitzungAmpel({ settings, update }) {
+  const a = { ...AMPEL_STANDARD, ...(settings.sitzung_ampel || {}) };
+  const setze = (feld, wert) => update("sitzung_ampel", { ...a, [feld]: wert });
+  const feld = (name, titel, faktor) => (
+    <label className="flex flex-wrap items-center gap-2">
+      {titel}
+      <input
+        type="number"
+        min="1"
+        key={`${name}-${a[name]}`}
+        defaultValue={a[name] / faktor}
+        data-feld={name}
+        onBlur={(e) => {
+          const w = Number(e.target.value);
+          if (w > 0 && w * faktor !== a[name]) setze(name, Math.round(w * faktor));
+        }}
+        className={zahl}
+      />
+    </label>
+  );
+  return (
+    <div>
+      <span className="font-medium text-slate-600 dark:text-slate-300">{t("Ampel der Claude-Sitzungen")}</span>
+      <span className="block text-xs text-slate-400">
+        {t("Große oder alte Sitzungen lesen bei jedem Aufruf ihren ganzen Verlauf mit — das kostet Zeit und Geld. Die Übersicht 🩺 färbt sie danach.")}
+      </span>
+      <div className="mt-2 grid gap-2 pl-6 text-xs text-slate-600 sm:grid-cols-2 dark:text-slate-300">
+        {feld("gelb_kontext", t("gelb ab Kontext (Tausend Tokens)"), 1000)}
+        {feld("gelb_h", t("gelb ab Alter (Stunden)"), 1)}
+        {feld("rot_kontext", t("rot ab Kontext (Tausend Tokens)"), 1000)}
+        {feld("rot_h", t("rot ab Alter (Stunden)"), 1)}
+      </div>
+      <label className="mt-2 flex items-start gap-2 pl-6 text-xs">
+        <input type="checkbox" checked={!!a.push} onChange={(e) => setze("push", e.target.checked)} className="mt-0.5" />
+        <span className="text-slate-600 dark:text-slate-300">
+          {t("Meldung aufs Handy, wenn eine Sitzung gelb oder rot wird (je Sitzung und Stufe einmal; die Maschinen werden dafür alle 30 min gefragt)")}
+        </span>
+      </label>
+    </div>
+  );
+}
+
 export default function MeldungenEinstellungen({ settings, update, children }) {
   return (
     <div className="space-y-3 text-sm">
@@ -222,6 +268,7 @@ export default function MeldungenEinstellungen({ settings, update, children }) {
       <Tagesbericht settings={settings} update={update} />
       <ErinnerungPush settings={settings} update={update} />
       <NiemandLiest settings={settings} update={update} />
+      <SitzungAmpel settings={settings} update={update} />
       {children}
     </div>
   );

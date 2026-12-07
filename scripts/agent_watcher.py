@@ -2264,9 +2264,181 @@ def _task_offen(client: "McpClient | None", task_id: str) -> "bool | None":
     return isinstance(r, dict)
 
 
+# --- Frische Sitzung vor dem Zustellen (Issue #81) ----------------------------
+# Gleiche Regeln wie scripts/inbox_wache.py (frisch_grund, _ist_mensch): ab
+# Kontext/Alter, bei neuem Vorgang ab kleinerem Kontext; nie, solange ein
+# Mensch in der Ruhezeit getippt hat. Erst „Stand sichern", dann /clear.
+
+FRISCH_MARKE = "[Dashboard"
+FRISCH_VORGANG: dict = {}       # session_id -> zuletzt zugestellter Vorgang
+FRISCH_SCHWANZ = 3_000_000
+
+
+def frisch_flag(text: "str | None") -> "dict | None":
+    try:
+        an, kontext, alter_h, vorgang_ab, ruhe = (int(x) for x in str(text).split(":"))
+    except (TypeError, ValueError):
+        return None
+    return {"an": bool(an), "kontext": kontext, "alter_h": alter_h,
+            "vorgang_ab": vorgang_ab, "ruhe_min": ruhe}
+
+
+def _ist_mensch(d: dict) -> bool:
+    if d.get("type") != "user" or "toolUseResult" in d or d.get("isMeta"):
+        return False
+    inhalt = (d.get("message") or {}).get("content")
+    text = inhalt if isinstance(inhalt, str) else " ".join(
+        str(c.get("text") or "") for c in (inhalt or []) if isinstance(c, dict)
+        and c.get("type") == "text")
+    text = text.strip()
+    if not text or text.startswith(FRISCH_MARKE):
+        return False
+    origin = d.get("origin")
+    if isinstance(origin, dict):
+        return origin.get("kind") == "human"
+    return not text.startswith("<") and not text.startswith("This session is being continued")
+
+
+def transkript_stand(pfad: "str | None", jetzt: "float | None" = None) -> "dict | None":
+    """Kontext der letzten Anfrage, Alter, letzte Menschen-Eingabe — aus Kopf
+    und Ende des Transkripts."""
+    jetzt = time.time() if jetzt is None else jetzt
+    if not pfad:
+        return None
+
+    def zeit(stempel) -> "float | None":
+        try:
+            return datetime.fromisoformat(str(stempel).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            return None
+    start = None
+    try:
+        groesse = os.path.getsize(pfad)
+        with open(pfad, "rb") as f:
+            for i, zeile in enumerate(f):
+                if i > 80:
+                    break
+                try:
+                    start = zeit(json.loads(zeile).get("timestamp"))
+                except (ValueError, AttributeError):
+                    continue
+                if start:
+                    break
+            f.seek(max(0, groesse - FRISCH_SCHWANZ))
+            schwanz = f.read().split(b"\n")
+    except OSError:
+        return None
+    if groesse > FRISCH_SCHWANZ:
+        schwanz = schwanz[1:]
+    kontext = mensch = None
+    for zeile in schwanz:
+        try:
+            d = json.loads(zeile)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        if d.get("type") == "assistant":
+            m = d.get("message") or {}
+            u = m.get("usage") if isinstance(m.get("usage"), dict) else None
+            if u and str(m.get("model") or "") != "<synthetic>":
+                kontext = sum(int(u.get(f) or 0) for f in (
+                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        elif _ist_mensch(d):
+            mensch = zeit(d.get("timestamp")) or mensch
+    start = start or jetzt
+    return {"kontext": kontext, "alter_h": round(max(0.0, jetzt - start) / 3600, 1),
+            "mensch": mensch}
+
+
+def frisch_grund(stand: "dict | None", einst: "dict | None", vorgang_neu: bool) -> "str | None":
+    if not stand or not einst or not einst.get("an"):
+        return None
+    k = int(stand.get("kontext") or 0)
+    if einst.get("kontext") and k >= einst["kontext"]:
+        return f"Kontext {k // 1000}k ≥ {int(einst['kontext']) // 1000}k"
+    alter = float(stand.get("alter_h") or 0)
+    if einst.get("alter_h") and alter >= einst["alter_h"]:
+        return f"Sitzung {alter:.0f} h alt (Grenze {einst['alter_h']} h)"
+    if vorgang_neu and einst.get("vorgang_ab") is not None and k >= einst["vorgang_ab"]:
+        return f"neuer Vorgang bei schon {k // 1000}k Kontext"
+    return None
+
+
+FRISCH_ANSAGE = ("[Dashboard-Automatik] Frische Sitzung fällig ({grund}). Beanspruche jetzt "
+                 "nichts. Sichere den Stand deiner offenen Vorgänge kurz mit thread_note (falls es "
+                 "welche gibt) und beende dann deine Antwort — gleich folgt /clear, danach kommt "
+                 "der nächste Task.")
+
+
+def frisch_vorher(sitz: dict, projekt: Path, task_id: str, vorgang: str,
+                  einst: "dict | None", merker: dict, warte=None) -> "str | None":
+    """Vor dem Zustellen: frische Sitzung, wenn fällig. Die Sitzung ist an
+    dieser Stelle frei. → Zustand (ausgefuehrt/zurueckgestellt/gescheitert)
+    oder None (nichts zu tun)."""
+    if not einst or not einst.get("an"):
+        return None
+    h = hook_lesen(projekt) or {}
+    sid = h.get("session_id")
+    stand = transkript_stand(h.get("transcript"))
+    grund = frisch_grund(stand, einst, sid is None or FRISCH_VORGANG.get(sid) != vorgang)
+    if not grund:
+        return None
+    kontext = (stand or {}).get("kontext")
+    if stand and stand.get("mensch") and time.time() - stand["mensch"] < float(einst.get("ruhe_min") or 0) * 60:
+        sitzung_meldung("frisch_zurueckgestellt",
+                        f"Frische Sitzung zurückgestellt ({grund}) — ein Mensch arbeitet gerade "
+                        f"darin", task_id, sitzung=sitz["sitzung"], kontext=kontext)
+        return "zurueckgestellt"
+    warte = warte or (lambda bedingung, frist: _warte_bis(bedingung, frist))
+    t0 = time.time()
+    if not zustellen(sitz, FRISCH_ANSAGE.format(grund=grund)):
+        sitzung_meldung("frisch_gescheitert", f"Frische Sitzung: Ansage ließ sich nicht tippen "
+                        f"({grund})", task_id, schwere="warnung", sitzung=sitz["sitzung"])
+        return "gescheitert"
+
+    def wieder_frei() -> bool:
+        lage = sitzung_pruefen(sitz, projekt, merker)
+        return bool(lage["frei"]) and (lage.get("hook") or {}).get("zeit", 0) > t0
+    if not warte(wieder_frei, 600):
+        sitzung_meldung("frisch_gescheitert", f"Frische Sitzung: nach der Ansage 10 min nicht "
+                        f"wieder frei — Task wird ohne /clear zugestellt ({grund})", task_id,
+                        schwere="warnung", sitzung=sitz["sitzung"])
+        return "gescheitert"
+    t1 = time.time()
+    _tmux("send-keys", "-t", sitz["pane"], "-l", "/clear")
+    time.sleep(0.8)
+    _tmux("send-keys", "-t", sitz["pane"], "Enter")
+
+    def neu_frei() -> bool:
+        neu = hook_lesen(projekt) or {}
+        lage = sitzung_pruefen(sitz, projekt, merker)
+        return bool(lage["frei"]) and neu.get("zeit", 0) > t1 and neu.get("session_id") != sid
+    if not warte(neu_frei, 60):
+        sitzung_meldung("frisch_gescheitert", f"Frische Sitzung: /clear getippt, aber keine neue "
+                        f"Sitzung erkannt ({grund})", task_id, schwere="warnung",
+                        sitzung=sitz["sitzung"])
+        return "gescheitert"
+    sitzung_meldung("frisch_ausgefuehrt", f"Frische Sitzung: /clear ausgeführt ({grund})",
+                    task_id, sitzung=sitz["sitzung"], kontext=kontext)
+    return "ausgefuehrt"
+
+
+def _warte_bis(bedingung, frist: float) -> bool:
+    ende = time.monotonic() + frist
+    while time.monotonic() < ende:
+        if HART.is_set():
+            return False
+        if bedingung():
+            return True
+        time.sleep(2.0)
+    return False
+
+
 def in_sitzung_bearbeiten(client: "McpClient", agent: str, task_id: str,
                           projekt: Path, instruction: str, sender: "str | None",
-                          frist: float, push: bool = False) -> dict:
+                          frist: float, push: bool = False, frisch: "dict | None" = None,
+                          vorgang: "str | None" = None) -> dict:
     """Ein beanspruchter Task über die Terminal-Sitzung. Ergebnis:
       {"weg": "headless", "grund": …}         → Aufrufer startet den normalen Lauf
       {"weg": "sitzung", "status": "erledigt"|"offen"|"weg"|"stopp", …}
@@ -2303,6 +2475,8 @@ def in_sitzung_bearbeiten(client: "McpClient", agent: str, task_id: str,
             except Exception:  # noqa: BLE001
                 pass
         STOP.wait(SITZUNG_TAKT)
+    # Issue #81: zu große/alte Sitzung → Stand sichern lassen, /clear
+    frisch_vorher(sitz, projekt, task_id, vorgang or task_id, frisch, merker)
     # Ab hier gehört der Task der Sitzung (24-h-Regel statt 3-h, Issue #46).
     try:
         client.call("claim_task", {"task_id": task_id, "erneut": True, "sitzung": True})
@@ -2326,6 +2500,8 @@ def in_sitzung_bearbeiten(client: "McpClient", agent: str, task_id: str,
             break
         _tmux("send-keys", "-t", sitz["pane"], "Enter")  # Enter ging unter
     hook = hook_lesen(projekt) or {}
+    if hook.get("session_id"):
+        FRISCH_VORGANG[hook["session_id"]] = vorgang or task_id
     sitzung_meldung("zugestellt" if bestaetigt else "unbestaetigt",
                     (f"in Sitzung „{sitz['sitzung']}“ zugestellt" if bestaetigt else
                      f"in Sitzung „{sitz['sitzung']}“ getippt, aber kein Hook hat es "
@@ -2551,7 +2727,10 @@ def mcp_loop(url: str, agent: str, claude_bin: str, workdir: Path, interval: flo
                     weg = in_sitzung_bearbeiten(
                         client, agent, task_id, task_dir, instruction,
                         claimed.get("sender") or env.get("sender"), frist,
-                        push=bool(einst.get("zustellung_push")))
+                        push=bool(einst.get("zustellung_push")),
+                        frisch=einst.get("frisch"),
+                        vorgang=str(claimed.get("vorgang") or claimed.get("thread")
+                                    or env.get("vorgang") or env.get("thread") or task_id))
                     if weg["weg"] == "headless":
                         sitzung_meldung("rueckfall", f"läuft im Hintergrund: {weg['grund']}",
                                         task_id, schwere="info" if "keine" in weg["grund"]
@@ -2940,6 +3119,9 @@ def main() -> int:
                          "Terminals tippen (tmux), headless nur als Rückfall (Issue #67)")
     ap.add_argument("--zustellung-push", action="store_true",
                     help="Push, wenn ein Task in die Sitzung getippt wurde")
+    ap.add_argument("--frisch", default=None,
+                    help="an:kontext:alter_h:vorgang_ab:ruhe_min — vor dem Eintippen eine "
+                         "frische Sitzung (/clear), wenn sie zu groß/alt ist (Issue #81)")
     ap.add_argument("--interval", type=float, default=2.0)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--once", action="store_true", help="einmal durchlaufen und beenden")
@@ -2982,7 +3164,8 @@ def main() -> int:
              "effort_nachlauf": effort_ok(args.effort_nachlauf),
              "max_budget": budget_ok(args.max_budget),
              "zustellung": args.zustellung,
-             "zustellung_push": args.zustellung_push}
+             "zustellung_push": args.zustellung_push,
+             "frisch": frisch_flag(args.frisch)}
 
     # Nur EIN Watcher je Agent und PC (H2) — sonst führen zwei Instanzen
     # denselben Task doppelt aus (z.B. Netz-Flap: der Container startet einen

@@ -154,6 +154,9 @@ export const getSitzungen = () => jget("/api/sitzungen");
 export const getGesundheit = (frisch = false) => jget(`/api/gesundheit${frisch ? "?frisch=1" : ""}`);
 export const claudeUpdate = (name) =>
   jsend(`/api/gesundheit/${encodeURIComponent(name)}/claude-update`, "POST");
+// Knopf „Frische Sitzung“ (Issue #82 → #81)
+export const frischeSitzung = (name, sitzung) =>
+  jsend(`/api/gesundheit/${encodeURIComponent(name)}/frisch`, "POST", { sitzung });
 // Verbrauchsmeldung der Sitzungen auf der Maschine einrichten (Issue #74)
 export const richteVerbrauchsmeldungEin = (name) =>
   jsend(`/api/agents/${encodeURIComponent(name)}/verbrauchsmeldung/einrichten`, "POST");

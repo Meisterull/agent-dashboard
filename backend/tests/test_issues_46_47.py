@@ -9,7 +9,7 @@
        ersetzt die Abbruch-Antwort und wird neu zugestellt.
   #47  Ereignis-Log: `rueckreihung` (ein Eintrag je Runde) und `aufgegeben`
        statt eines `lauf`-Eintrags; `aufgegeben` pusht trotz Bündel-Sperre;
-       Handbetrieb heißt „abgeschlossen · lag …"; ein gebundener Kanal liest
+       Handbetrieb heißt „abgeschlossen · bearbeitet … (lag …)" (#83); ein gebundener Kanal liest
        fremde Ereignisse nur mit `darf_ereignisse_lesen`.
 """
 from __future__ import annotations
@@ -227,8 +227,9 @@ def test_handbetrieb_heisst_liegezeit(root: Path) -> None:
     e = ereignisse.lauf_ereignisse(root, "dev", "t1", "done",
                                    "2026-09-30T08:00:00+02:00", "2026-09-30T20:45:00+02:00",
                                    None, None)
-    assert [x["text"] for x in e] == ["abgeschlossen · lag 765 min"], e
-    assert e[0]["details"] == {"status": "done", "liegezeit": 45900.0, "handbetrieb": True}, e
+    # Issue #83: die Spanne heißt jetzt „bearbeitet", in Stunden
+    assert [x["text"] for x in e] == ["abgeschlossen · bearbeitet 13 h"], e
+    assert e[0]["details"] == {"status": "done", "bearbeitung": 45900.0, "handbetrieb": True}, e
     f = ereignisse.lauf_ereignisse(root, "dev", "t2", "error", None, None, None, None)
     assert f[0]["text"] == "abgeschlossen (error)" and f[0]["schwere"] == "fehler", f
     # mit Watcher-Daten bleibt es ein Lauf

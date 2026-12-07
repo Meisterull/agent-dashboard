@@ -43,6 +43,37 @@ Postfach ab und **endet, sobald neue Post da ist**. Ihr Ende ist dein Signal.
 
 3. **Starte die Wache neu** (derselbe Befehl), sobald du fertig bist.
 
+## Frische Sitzung
+
+Eine Sitzung, die über viele Vorgänge hinweg weiterläuft, liest bei jedem
+Aufruf ihren ganzen alten Verlauf mit — das kostet Zeit und Geld. Ist deine
+Sitzung zu groß oder zu alt, steht in der Meldung der Wache
+**„FRISCHE SITZUNG FÄLLIG“**. Dann:
+
+1. Beanspruche **nichts** und bearbeite die gemeldete Post **nicht**.
+2. Sichere den Stand deiner offenen Vorgänge kurz mit
+   `thread_note(thread, note)` — so, dass eine frische Sitzung daran
+   weitermachen kann.
+3. Sag dem Menschen in einem Satz Bescheid und **beende deine Antwort**.
+   Starte die Wache **nicht** neu.
+
+Das Dashboard tippt danach `/clear` und bittet die frische Sitzung, die
+Wache zu starten — die meldet die Post dann erneut. Steht stattdessen ein
+**Hinweis**, dass eine frische Sitzung zurückgestellt wurde, arbeitest du
+normal weiter und sagst es dem Menschen am Ende kurz.
+
+Eine Nachricht, die mit `[Dashboard]` beginnt, hat das Dashboard getippt,
+nicht der Mensch.
+
+## Lange Tasks: Lebenszeichen
+
+Hörst du über eine Stunde lang nichts vom Dashboard (lange Rechnungen,
+Builds, CAD-Läufe), melde dich etwa **stündlich**:
+`claim_task(task_id, erneut=True)` — das schließt nichts ab, setzt aber die
+Uhr „ohne Lebenszeichen“ zurück. Eine `thread_note` zum Vorgang zählt
+genauso. Ohne Lebenszeichen meldet das Dashboard den Task als liegen
+geblieben.
+
 ## Regeln
 
 - **Ein Task nach dem anderen.** Beanspruche keinen zweiten, bevor der erste

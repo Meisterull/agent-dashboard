@@ -22,7 +22,9 @@ from app.mailbox import AGENT_NAME_RE
 
 PRAEFIX = "@@zustellung "
 ZUSTAENDE = {"wartet", "zugestellt", "unbestaetigt", "erinnert", "abgeschlossen",
-             "offen", "rueckfall", "zurueck", "hooks"}
+             "offen", "rueckfall", "zurueck", "hooks",
+             # Issue #81: frische Sitzung vor dem Zustellen → Ereignis-Art „frisch"
+             "frisch_ausgefuehrt", "frisch_zurueckgestellt", "frisch_gescheitert"}
 
 
 class ZustellFehler(ValueError):
@@ -75,8 +77,15 @@ def verarbeite_zeile(root: Any, agent: str, zeile: str) -> str | None:
                and isinstance(v, (str, bool, int))}
     task_id = d.get("task_id") if isinstance(d.get("task_id"), str) else None
     try:
-        ereignisse.schreibe(root, agent, "zustellung", text, schwere=schwere,
-                            task_id=task_id, **details)
+        if str(d["zustand"]).startswith("frisch_"):
+            details["zustand"] = d["zustand"][len("frisch_"):]
+            if isinstance(d.get("kontext"), int):
+                details["kontext"] = d["kontext"]
+            ereignisse.schreibe(root, agent, "frisch", text, schwere=schwere,
+                                task_id=task_id, **details)
+        else:
+            ereignisse.schreibe(root, agent, "zustellung", text, schwere=schwere,
+                                task_id=task_id, **details)
     except ValueError:
         pass
     return text

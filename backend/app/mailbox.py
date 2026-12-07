@@ -755,6 +755,32 @@ class Mailbox:
         except OSError:
             pass
 
+    def lebenszeichen_setzen(self, zeit: float | None = None, thread: str | None = None,
+                             nur_sitzung: bool = True) -> list[str]:
+        """Beanspruchten Tasks ein Lebenszeichen geben (Issue #83) — ohne sie
+        abzuschließen. `thread`: nur Tasks dieses Vorgangs (thread_note);
+        `zeit`: wann der Bearbeiter zuletzt etwas tat (Transkript der Sitzung),
+        ein älteres Lebenszeichen wird nie durch ein noch älteres ersetzt.
+        Nur Sitzungs-Ansprüche — der Watcher meldet sich selbst (#69).
+        → IDs der Tasks, deren Uhr zurückgesetzt wurde."""
+        stempel = datetime.fromtimestamp(time.time() if zeit is None else zeit).astimezone()
+        neu = stempel.isoformat(timespec="seconds")
+        aus: list[str] = []
+        with self._lock():
+            for p, env in _lese_ordner(self.processing):
+                if env.get("kind", "task") != "task":
+                    continue
+                if nur_sitzung and env.get("claim_von") == CLAIM_WATCHER:
+                    continue
+                if thread is not None and thread not in (env.get("thread"), env.get("vorgang")):
+                    continue
+                if _alter_sekunden(env, p) <= max(0.0, time.time() - stempel.timestamp()):
+                    continue          # hat schon ein jüngeres Lebenszeichen
+                env["zuletzt_aktiv"] = neu
+                atomic_write_json(p, env)
+                aus.append(str(env.get("task_id") or p.stem))
+        return aus
+
     def sekunden_seit_lebenszeichen(self) -> float | None:
         try:
             return max(0.0, time.time() - (self.base / ".aktiv").stat().st_mtime)
@@ -1073,7 +1099,8 @@ class Mailbox:
                 self.root, self.agent, task_id, status,
                 task_env.get("claimed_at") or task_env.get("created_at"),
                 response["responded_at"], verbrauch, lauf,
-                claim_von=task_env.get("claim_von"), grund=log or "")
+                claim_von=task_env.get("claim_von"), grund=log or "",
+                erstellt_at=task_env.get("created_at") if task_env.get("claimed_at") else None)
         return target
 
     def nach_aufgabe_oeffnen(self, task_id: str) -> bool:

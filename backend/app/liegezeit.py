@@ -144,6 +144,24 @@ def liegende(root: str | os.PathLike, agent: str, einst: dict[str, Any],
     return aus
 
 
+def stille_sitzungs_tasks(root: str | os.PathLike, agent: str, ab_min: float,
+                          jetzt: float | None = None) -> int:
+    """Wie viele SITZUNGS-Ansprüche sind seit `ab_min` ohne Lebenszeichen?
+    (Issue #83: dann lohnt der Blick ins Transkript der Maschine.)"""
+    jetzt = time.time() if jetzt is None else jetzt
+    ordner = Path(root) / agent / "inbox" / ".processing"
+    if not ordner.is_dir():
+        return 0
+    n = 0
+    for pfad, env in _lese_ordner(ordner):
+        if (env.get("kind", "task") != "task" or env.get("status") == "needs_confirm"
+                or env.get("claim_von") == "watcher"):
+            continue
+        if _alter_min(env, pfad, ("zuletzt_aktiv", "claimed_at"), jetzt) >= ab_min:
+            n += 1
+    return n
+
+
 def pruefe(root: str | os.PathLike, agent: str, settings: dict[str, Any],
            automatik_an: bool, jetzt: datetime | None = None) -> dict[str, Any] | None:
     """Einmal je Takt und Agent. Schreibt bei NEU über die Schwelle

@@ -78,6 +78,26 @@ def profil(name: str) -> dict[str, Any]:
     }
 
 
+def frisch_einstellung(name: str, agent: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Schwellen für eine frische Sitzung im Handbetrieb (Issue #81) — in den
+    Einheiten der Inbox-Wache: an, kontext (Tokens), alter_h, vorgang_ab
+    (Tokens), ruhe_min. Fehlendes = Standard aus agent_einstellungen.SCHEMA."""
+    from app.agent_einstellungen import SCHEMA
+    if agent is None:
+        agent = next((a for a in config.load_agents_full() if a.get("name") == name), None) or {}
+
+    def zahl(feld: str) -> int:
+        wert = _wert(agent, feld)
+        try:
+            return max(int(SCHEMA[feld].get("min", 0)), int(wert))
+        except (TypeError, ValueError):
+            return int(SCHEMA[feld]["standard"])
+    an = _wert(agent, "frisch")
+    return {"an": an is not False, "kontext": zahl("frisch_kontext"),
+            "alter_h": zahl("frisch_alter_h"), "vorgang_ab": zahl("frisch_vorgang_ab"),
+            "ruhe_min": zahl("frisch_ruhe_min")}
+
+
 def claude_mit_profil(befehl: str, p: dict[str, Any] | None) -> str:
     """Startbefehl eines Projekt-Terminals um `--model`/`--effort` ergänzen.
 

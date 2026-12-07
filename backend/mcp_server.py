@@ -210,6 +210,30 @@ def _pruefe_absender(identity: str | None, absender: str) -> dict | None:
     return None
 
 
+# Issue #81: was die Inbox-Wache mit einer frischen Sitzung gemacht hat
+FRISCH_ZUSTAENDE = {
+    "ausgeloest": ("info", "Frische Sitzung ausgelöst"),
+    "ausgefuehrt": ("info", "Frische Sitzung: /clear ausgeführt"),
+    "zurueckgestellt": ("info", "Frische Sitzung zurückgestellt — ein Mensch arbeitet gerade darin"),
+    "kein_tmux": ("warnung", "Frische Sitzung fällig, aber die Sitzung läuft nicht in tmux — "
+                             "nur Hinweis an die Sitzung"),
+    "gescheitert": ("warnung", "Frische Sitzung gescheitert"),
+}
+
+
+def _frisch_ereignis(agent: str, zustand: str, grund: str | None, kontext: int | None,
+                     projekt: str | None) -> None:
+    schwere, text = FRISCH_ZUSTAENDE[zustand]
+    grund = " ".join(str(grund or "").split())[:200]
+    try:
+        ereignisse.schreibe(MAILBOX_ROOT, agent, "frisch", text + (f" ({grund})" if grund else ""),
+                            schwere=schwere, zustand=zustand,
+                            kontext=int(kontext) if isinstance(kontext, int) else None,
+                            projekt=" ".join(str(projekt or "").split())[:80] or None)
+    except (ValueError, OSError):
+        pass
+
+
 def _log(kanal: str, tool: str, **info: object) -> None:
     """Ein Aufruf-Logeintrag pro Tool-Call: welcher Kanal hat was aufgerufen.
 
@@ -401,7 +425,9 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
     if on("session_status"):
         @werkzeug
         def session_status(model: str | None = None, effort: str | None = None,
-                           project: str | None = None, agent: str | None = None) -> dict:
+                           project: str | None = None, agent: str | None = None,
+                           frisch: str | None = None, frisch_grund: str | None = None,
+                           kontext: int | None = None) -> dict:
             """Dem Dashboard melden, womit diese Sitzung läuft (Issue #75).
 
             Einmal beim Start einer interaktiven Sitzung aufrufen (die
@@ -411,7 +437,10 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             Verzeichnis, in dem du arbeitest. Was du nicht sicher weißt,
             weglassen — das Dashboard zeigt dann „unbekannt" statt einer
             Vermutung. `agent` auf einem gebundenen Kanal weglassen.
-            Rückgabe: das eingestellte Profil des Agenten zum Vergleich.
+            Rückgabe: das eingestellte Profil des Agenten zum Vergleich und
+            die Schwellen für eine frische Sitzung (`frisch`, Issue #81).
+            `frisch`/`frisch_grund`/`kontext` setzt nur die Inbox-Wache (was
+            mit der frischen Sitzung geschah) — selbst nicht angeben.
             """
             try:
                 wer = ident(agent, "agent")
@@ -429,8 +458,11 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 soll = profil.profil(wer)
             except (ValueError, OSError) as exc:
                 return {"error": str(exc)}
+            if frisch in FRISCH_ZUSTAENDE:
+                _frisch_ereignis(wer, frisch, frisch_grund, kontext, project)
             return {"gemeldet": gemeldet,
-                    "profil": {"model": soll["model"], "effort": soll["effort"]}}
+                    "profil": {"model": soll["model"], "effort": soll["effort"]},
+                    "frisch": profil.frisch_einstellung(wer)}
 
     if on("agent_events"):
         @werkzeug
@@ -1220,10 +1252,19 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             Dashboards. Leerer Text entfernt die Notiz."""
             _log(kanal, "thread_note", thread=thread)
             try:
-                return {"thread": thread, **vorgaenge.setze_notiz(
+                erg = {"thread": thread, **vorgaenge.setze_notiz(
                     MAILBOX_ROOT, thread, note, identity or "orchestrator")}
             except vorgaenge.VorgangFehler as exc:
                 return {"error": str(exc)}
+            # Issue #83: eine Notiz ist ein Lebenszeichen für die beanspruchten
+            # Tasks dieses Vorgangs — die Uhr „ohne Lebenszeichen" beginnt neu
+            if identity:
+                try:
+                    erg["lebenszeichen"] = Mailbox(MAILBOX_ROOT, identity).lebenszeichen_setzen(
+                        thread=thread)
+                except (ValueError, OSError):
+                    pass
+            return erg
 
     # --- Erinnerungs-Postfach (Issue #52) ------------------------------------
 

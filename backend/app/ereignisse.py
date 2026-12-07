@@ -67,6 +67,11 @@ ARTEN = frozenset({
     # Zustellung in die Terminal-Sitzung (Issue #67): wartet/zugestellt/
     # erinnert/abgeschlossen/offen/rueckfall/zurueck/hooks
     "zustellung",
+    # Claude-Sitzung über der roten/gelben Schwelle (Issue #82, Push optional)
+    "sitzung_gross",
+    # Frische Sitzung im Handbetrieb (Issue #81): ausgeloest/ausgefuehrt/
+    # zurueckgestellt/kein_tmux/gescheitert
+    "frisch",
 })
 # Routine (Issue #71): Einträge, die nichts über die Arbeit sagen. Das Panel
 # blendet sie aus, solange „Routine zeigen" nicht gewählt ist.
@@ -285,11 +290,24 @@ def _dauer_text(s: float | None) -> str:
     return f"{s / 60:.0f} min"
 
 
+def _spanne_text(s: float | None) -> str:
+    """Lange Spannen lesbar (Issue #83): „25 h" statt „1492 min"."""
+    if s is None:
+        return ""
+    if s < 90:
+        return f"{s:.0f} s"
+    if s < 120 * 60:
+        return f"{s / 60:.0f} min"
+    if s < 72 * 3600:
+        return f"{s / 3600:.0f} h"
+    return f"{s / 86400:.0f} Tage"
+
+
 def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: str,
                     claimed_at: str | None, responded_at: str | None,
                     verbrauch: dict[str, Any] | None, lauf: dict[str, Any] | None,
                     nachgetragen: bool = False, claim_von: str | None = None,
-                    grund: str = "") -> list[dict[str, Any]]:
+                    grund: str = "", erstellt_at: str | None = None) -> list[dict[str, Any]]:
     """Alles, was ein Task-Abschluss an Ereignissen hergibt: den Lauf selbst
     (Status, Dauer, Tokens, Kosten, Kontext, Modell) und — wenn `lauf` da ist —
     Sitzung, Verweigerungen, Timeout. `nachgetragen=True` (Issue #43: der
@@ -325,13 +343,18 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
                 root, agent, "fehlstart", f"Automatik: {ursache[:300]}",
                 schwere="warnung", task_id=task_id, status=status))
     elif handbetrieb:
+        # Issue #83: „lag 1492 min" las sich wie Liegen, war aber Beanspruchen
+        # → Abschluss samt Nacht. Getrennt: bearbeitet (Anspruch → fertig) und
+        # lag (erstellt → beansprucht). Die aktive Zeit kennt nur die Automatik.
         teile = ["abgeschlossen" if status == "done" else f"abgeschlossen ({status})"]
+        gelegen = _dauer_sekunden(erstellt_at, claimed_at) if erstellt_at else None
         if dauer is not None:
-            teile.append(f"lag {_dauer_text(dauer)}")
+            teile.append(f"bearbeitet {_spanne_text(dauer)}"
+                         + (f" (lag {_spanne_text(gelegen)})" if gelegen is not None else ""))
         geschrieben.append(schreibe(
             root, agent, "lauf", " · ".join(teile),
             schwere="fehler" if status == "error" else "info", task_id=task_id,
-            status=status, liegezeit=dauer, handbetrieb=True))
+            status=status, bearbeitung=dauer, liegezeit=gelegen, handbetrieb=True))
     elif not nachgetragen or tokens or kosten is not None or lauf.get("kontext"):
         teile = [status]
         if dauer is not None:

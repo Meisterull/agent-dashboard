@@ -44,8 +44,14 @@ from app.config import load_agents_full, load_settings, save_settings
 from app.mailbox import Mailbox
 from app import subagenten
 from app import gesundheit
+from app import profil
 
 RECONCILE_INTERVAL = 15   # Sekunden, bis settings-/agents-Änderungen greifen
+# Issue #82/#83: Claude-Sitzungen der Maschinen — Takt der Prüfung und Abstände
+# je Agent (still werdende Sitzungs-Tasks bzw. Push „Sitzung groß")
+SITZUNG_RUNDE = float(os.environ.get("SITZUNG_RUNDE", "60"))
+SITZUNG_STILL_ABSTAND = 600.0
+SITZUNG_PUSH_ABSTAND = 1800.0
 RECONNECT_DELAY = 30      # Sekunden zwischen Startversuchen nach Fehler
 # Sanft-Stopp: so lange darf ein laufender Task fertig werden, danach wird hart
 # gestoppt. Muss ÜBER dem Wanduhr-Deckel des Watchers liegen (Issue #38:
@@ -122,6 +128,14 @@ async def _script_hochladen(sftp, pfad: Path) -> bool:
     except Exception:  # noqa: BLE001 — ohne Summe wird nächstes Mal neu geladen
         pass
     return True
+
+
+def _iso_zeit(stempel: Any) -> float | None:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(stempel)).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
@@ -427,6 +441,8 @@ class AutoWatcherManager:
         self._kosten: dict[str, dict[str, Any]] = {}  # Kostendeckel je Agent (#55)
         self._einmal_ende: set[str] = set()           # Einmal-Läufe, die fertig sind (#59)
         self._task: asyncio.Task | None = None
+        self._sitzung_task: asyncio.Task | None = None
+        self._sitzung_abfrage: dict[str, float] = {}  # letzte Sitzungs-Abfrage je Agent (#82/#83)
         # Hintergrund-Stopps (M7): Referenz halten, sonst kann der GC einen
         # noch laufenden Task einsammeln.
         self._hintergrund: set[asyncio.Task] = set()
@@ -442,6 +458,8 @@ class AutoWatcherManager:
     def start(self) -> None:
         if self._task is None:
             self._task = asyncio.create_task(self._reconcile_loop())
+        if self._sitzung_task is None:
+            self._sitzung_task = asyncio.create_task(self._sitzungs_schleife())
 
     def stop(self) -> None:
         """Reconcile-Loop beenden (Review P1-9): ohne das machte er den
@@ -450,6 +468,9 @@ class AutoWatcherManager:
         if self._task is not None:
             self._task.cancel()
             self._task = None
+        if self._sitzung_task is not None:
+            self._sitzung_task.cancel()
+            self._sitzung_task = None
 
     def anstossen(self) -> None:
         """Den Reconcile-Takt sofort auslösen (z. B. nach einer geänderten
@@ -596,6 +617,58 @@ class AutoWatcherManager:
                 await asyncio.wait_for(self._weck.wait(), timeout=RECONCILE_INTERVAL)
             except asyncio.TimeoutError:
                 pass
+
+    async def _sitzungs_schleife(self) -> None:
+        """Claude-Sitzungen der Maschinen — nur wenn es einen Anlass gibt:
+
+          * Issue #83: ein Sitzungs-Task ist bald „ohne Lebenszeichen" →
+            schreibt eine Sitzung der Maschine noch in ihr Transkript, arbeitet
+            sie: die Uhr des Tasks beginnt neu (höchstens alle 10 min je Agent).
+          * Issue #82: Push „Sitzung groß" ist eingeschaltet → alle 30 min.
+        Kein Dauer-Poll sonst (vgl. #41)."""
+        while True:
+            try:
+                await self._sitzungs_runde()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — Schleife darf nie sterben
+                print(f"{_zeit()} [automatik] Sitzungs-Runde: {exc}", flush=True)
+            await asyncio.sleep(SITZUNG_RUNDE)
+
+    async def _sitzungs_runde(self) -> None:
+        settings = load_settings()
+        push = bool(gesundheit.ampel_einstellung(settings).get("push"))
+        still_min = max(5, int(liegezeit.einstellung(settings).get("still_min") or 120))
+        jetzt = time.time()
+        for agent in load_agents_full():
+            name = agent.get("name")
+            conn = agent.get("connection") or {}
+            if not name or conn.get("type") != "ssh" or not conn.get("host"):
+                continue
+            zuletzt = self._sitzung_abfrage.get(name, 0.0)
+            still = await asyncio.to_thread(liegezeit.stille_sitzungs_tasks, MAILBOX_ROOT, name,
+                                            still_min * 0.75, jetzt)
+            if not ((still and jetzt - zuletzt >= SITZUNG_STILL_ABSTAND)
+                    or (push and jetzt - zuletzt >= SITZUNG_PUSH_ABSTAND)):
+                continue
+            self._sitzung_abfrage[name] = jetzt
+            stand = await gesundheit.sitzungen_fern(name)
+            liste = stand.get("liste")
+            if liste is None:
+                continue
+            await asyncio.to_thread(gesundheit.merke_sitzungen, name, stand)
+            if push:
+                await asyncio.to_thread(gesundheit.sitzung_hinweise, MAILBOX_ROOT, name,
+                                        stand, settings)
+            if still:
+                zeiten = [_iso_zeit(s.get("geaendert")) for s in liste]
+                neueste = max((z for z in zeiten if z), default=None)
+                if neueste:
+                    ids = await asyncio.to_thread(
+                        Mailbox(MAILBOX_ROOT, name).lebenszeichen_setzen, neueste)
+                    if ids:
+                        print(f"{_zeit()} [automatik] {name}: Sitzung arbeitet noch "
+                              f"(Transkript) — Lebenszeichen für {', '.join(ids)}", flush=True)
 
     def _weckrufe(self) -> None:
         """Ungelesene Post zu Weckruf-Tasks bündeln (Issue #36) — nur für
@@ -774,6 +847,11 @@ class AutoWatcherManager:
                         cmd += " --project-fallback basis"
                     # Zustellung in die Terminal-Sitzung (Issue #67), Schalter im Panel
                     cmd += zustellung.flags(name)
+                    # Issue #81: vor dem Eintippen ggf. frische Sitzung (/clear)
+                    if zustellung.einstellung(name)["sitzung"]:
+                        f = profil.frisch_einstellung(name, agent)
+                        cmd += (f" --frisch {int(f['an'])}:{f['kontext']}:{f['alter_h']}:"
+                                f"{f['vorgang_ab']}:{f['ruhe_min']}")
                     deckel = _ganzzahl(cfg.get("automatik_timeout"))
                     w.stop_grace = max(STOP_GRACE, (deckel if deckel and deckel >= 60
                                                     else WATCHER_TIMEOUT_DEFAULT) + 60)

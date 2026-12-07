@@ -674,6 +674,8 @@ class SettingsIn(BaseModel):
     erinnerung_push: dict | None = None
     # Hinweis „niemand liest" (Issue #77): {an, stunden, ohne, pause_bis}
     niemand_liest: dict | None = None
+    # Ampel der Claude-Sitzungen (Issue #82): {gelb_kontext, gelb_h, rot_kontext, rot_h, push}
+    sitzung_ampel: dict | None = None
 
 
 # --- Health / Agenten / Tasks ---------------------------------------------
@@ -962,7 +964,29 @@ async def gesundheit_uebersicht(frisch: bool = False) -> dict:
                      and (a.get("connection") or {}).get("host")}
         await gesundheit.pruefe_fern(list(port_fuer), port_fuer)
     return {"agents": await asyncio.to_thread(_gesundheit_zeilen),
-            "hinweis": gesundheit.hinweis_einstellung(load_settings())}
+            "hinweis": gesundheit.hinweis_einstellung(load_settings()),
+            "sitzung_ampel": gesundheit.ampel_einstellung(load_settings())}
+
+
+class FrischeSitzungIn(BaseModel):
+    sitzung: str
+
+
+@app.post("/api/gesundheit/{name}/frisch")
+async def gesundheit_frisch(name: str, body: FrischeSitzungIn) -> dict:
+    """Knopf „Frische Sitzung" (Issue #82): auf der Maschine den Helfer aus
+    #81 starten — er lässt die Sitzung ihren Stand sichern und tippt /clear,
+    sobald sie frei ist."""
+    _einstellungen_name(name)
+    conn = agent_connection(name)
+    if not conn or conn.get("type") != "ssh":
+        raise HTTPException(400, f"'{name}' ist keine SSH-Maschine.")
+    ergebnis = await gesundheit.frisch_starten(name, body.sitzung)
+    if ergebnis.get("ok"):
+        ereignisse.schreibe(MAILBOXES, name, "frisch",
+                            f"Frische Sitzung von Hand angestoßen ({body.sitzung[:8]})",
+                            sitzung=body.sitzung, zustand="ausgeloest")
+    return ergebnis
 
 
 @app.post("/api/gesundheit/{name}/claude-update")

@@ -77,6 +77,14 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # Issue #74: Verbrauch der interaktiven Sitzungen (OpenTelemetry). „aus"
     # verwirft, was die Maschine meldet; eingerichtet wird per Knopf im Dialog.
     "verbrauchsmeldung": {"gruppe": "kosten", "art": "bool", "standard": True},
+    # Issue #81: frische Sitzung im Handbetrieb (Inbox-Wache bzw. Zustellung in
+    # die Terminal-Sitzung) — ab Kontext/Alter, bei neuem Vorgang ab Kontext;
+    # nie, solange ein Mensch in der Ruhezeit getippt hat
+    "frisch": {"gruppe": "handbetrieb", "art": "bool", "standard": True},
+    "frisch_kontext": {"gruppe": "handbetrieb", "art": "ganzzahl", "min": 10000, "standard": 300000},
+    "frisch_alter_h": {"gruppe": "handbetrieb", "art": "ganzzahl", "min": 1, "standard": 24},
+    "frisch_vorgang_ab": {"gruppe": "handbetrieb", "art": "ganzzahl", "min": 0, "standard": 150000},
+    "frisch_ruhe_min": {"gruppe": "handbetrieb", "art": "ganzzahl", "min": 0, "standard": 15},
 }
 assert set(SCHEMA) <= config.OVERLAY_FELDER, "SCHEMA-Feld fehlt in config.OVERLAY_FELDER"
 
@@ -87,7 +95,10 @@ assert set(SCHEMA) <= config.OVERLAY_FELDER, "SCHEMA-Feld fehlt in config.OVERLA
 WIRKT = {feld: "lauf" for feld in SCHEMA}
 WIRKT.update(tools="sofort", description="anzeige",
              max_kosten_tag="sofort", max_kosten_lauf="sofort",
-             profil_auf_maschine="maschine", verbrauchsmeldung="sofort")
+             profil_auf_maschine="maschine", verbrauchsmeldung="sofort",
+             # die Inbox-Wache fragt bei jedem Start nach (session_status)
+             frisch="sofort", frisch_kontext="sofort", frisch_alter_h="sofort",
+             frisch_vorgang_ab="sofort", frisch_ruhe_min="sofort")
 
 
 class EinstellungFehler(ValueError):

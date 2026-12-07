@@ -26,6 +26,13 @@ Der Postfach-Teil ist lokal und immer frisch.
 
 Hinweis „niemand liest" (Default AUS): offene Post und seit X Stunden liest
 niemand → höchstens ein Hinweis je Agent und Tag.
+
+Sitzungen (Issue #82): die Claude-Sitzungen der Maschine, die in den letzten
+24 h geschrieben haben — Kontext, Alter, Kompaktierungen, Subagenten. Gelesen
+von scripts/inbox_wache.py (`--sitzungen`), das per SSH auf stdin kommt; die
+Maschine braucht dafür nur python3. Ampel nach settings.json `sitzung_ampel`;
+Push („Sitzung groß") optional, Default aus. Der Knopf „Frische Sitzung"
+startet auf der Maschine den Helfer aus #81 (`--frisch --ansage --sofort`).
 """
 from __future__ import annotations
 
@@ -51,6 +58,21 @@ STILL_AUFFAELLIG_MIN = {"watcher": 30, "sitzung": 24 * 60}
 POST_ALT_MIN = 24 * 60
 
 HINWEIS_STANDARD: dict[str, Any] = {"an": False, "stunden": 4, "ohne": [], "pause_bis": {}}
+
+# Issue #82: Ampel der Claude-Sitzungen (Kontext in Tokens, Alter in Stunden)
+AMPEL_STANDARD: dict[str, Any] = {"gelb_kontext": 300_000, "gelb_h": 24,
+                                  "rot_kontext": 600_000, "rot_h": 72, "push": False}
+SITZUNG_FRIST = float(os.environ.get("GESUNDHEIT_SITZUNG_FRIST", "40"))
+SITZUNG_MAX = 20                # so viele Sitzungen je Maschine werden gezeigt
+WACHE_REMOTE = ".agent-dashboard/inbox_wache.py"
+
+
+def wache_skript() -> Path | None:
+    for wurzel in (Path(__file__).resolve().parents[2], Path("/app")):
+        pfad = wurzel / "scripts" / "inbox_wache.py"
+        if pfad.is_file():
+            return pfad
+    return None
 
 # Claude-Binary finden wie `finde_claude` im Watcher: die nicht-interaktive
 # SSH-Shell hat ~/.local/bin meist nicht im PATH.
@@ -214,6 +236,156 @@ async def claude_update(name: str) -> dict[str, Any]:
     return {"ok": ergebnis.exit_status == 0, "ausgabe": text.strip()[-4000:]}
 
 
+_SITZUNG_FELDER = ("id", "projekt", "start", "alter_h", "geaendert", "still_min", "groesse_mb",
+                   "kontext", "modell", "kompaktierungen", "subagenten", "frei")
+_SID_RE = re.compile(r"[0-9a-fA-F-]{8,64}")
+
+
+def sitzungen_auswerten(ausgabe: str) -> list[dict[str, Any]]:
+    """JSON aus `inbox_wache.py --sitzungen` → nur die bekannten Felder (der
+    Zeitpunkt der letzten Menschen-Eingabe bleibt auf der Maschine)."""
+    try:
+        roh = json.loads(ausgabe.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise ValueError("Antwort der Maschine nicht lesbar") from None
+    liste = roh.get("sitzungen") if isinstance(roh, dict) else None
+    if not isinstance(liste, list):
+        raise ValueError("Antwort der Maschine nicht lesbar")
+    aus = []
+    for s in liste[:SITZUNG_MAX]:
+        if isinstance(s, dict) and _SID_RE.fullmatch(str(s.get("id") or "")):
+            aus.append({f: s.get(f) for f in _SITZUNG_FELDER})
+    return aus
+
+
+async def sitzungen_fern(name: str) -> dict[str, Any]:
+    """Claude-Sitzungen der Maschine lesen (Issue #82) — das Skript kommt auf
+    stdin, es muss dort nicht installiert sein."""
+    from app import remote_files
+    stempel = datetime.now().astimezone().isoformat(timespec="seconds")
+    skript = wache_skript()
+    if skript is None:
+        return {"fehler": "scripts/inbox_wache.py fehlt im Dashboard", "geprueft": stempel}
+    try:
+        async with remote_files._nutze(name) as v:
+            erg = await v.conn.run("python3 - --sitzungen --stunden 24", check=False,
+                                   input=skript.read_text(encoding="utf-8"),
+                                   timeout=SITZUNG_FRIST)
+    except asyncio.TimeoutError:
+        return {"fehler": f"nach {SITZUNG_FRIST:.0f} s abgebrochen", "geprueft": stempel}
+    except Exception as exc:  # noqa: BLE001
+        return {"fehler": f"Maschine nicht erreichbar: {exc}"[:300], "geprueft": stempel}
+    if erg.exit_status != 0:
+        text = str(erg.stderr or erg.stdout or "").strip()
+        return {"fehler": ("python3 fehlt auf der Maschine" if erg.exit_status == 127
+                           else f"Sitzungen nicht lesbar: {text[-200:]}"), "geprueft": stempel}
+    try:
+        return {"liste": sitzungen_auswerten(str(erg.stdout or "")), "geprueft": stempel}
+    except ValueError as exc:
+        return {"fehler": str(exc), "geprueft": stempel}
+
+
+def ampel_einstellung(settings: dict[str, Any] | None) -> dict[str, Any]:
+    roh = (settings or {}).get("sitzung_ampel")
+    aus = dict(AMPEL_STANDARD)
+    if isinstance(roh, dict):
+        aus.update({k: v for k, v in roh.items() if k in AMPEL_STANDARD and v is not None})
+    return aus
+
+
+def sitzung_ampel(s: dict[str, Any], einst: dict[str, Any]) -> str:
+    k = int(s.get("kontext") or 0)
+    h = float(s.get("alter_h") or 0)
+    if k >= float(einst["rot_kontext"]) or h >= float(einst["rot_h"]):
+        return "rot"
+    if k >= float(einst["gelb_kontext"]) or h >= float(einst["gelb_h"]):
+        return "gelb"
+    return "gruen"
+
+
+def merke_sitzungen(name: str, stand: dict[str, Any]) -> None:
+    """Nur den Sitzungs-Teil des gemerkten Befunds ersetzen."""
+    daten = _lade_cache()
+    eintrag = dict(daten.get(name) or {})
+    eintrag["sitzungen"] = stand
+    daten[name] = eintrag
+    try:
+        config.DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(CACHE, daten)
+    except OSError:
+        pass
+
+
+async def frisch_starten(name: str, sitzung: str) -> dict[str, Any]:
+    """Knopf „Frische Sitzung" (Issue #82 → #81): Helfer auf der Maschine
+    abgelöst starten. Vorher prüfen, ob es das tmux-Fenster gibt — sonst
+    sagt der Knopf gleich, warum es nicht geht."""
+    from app import einrichtung, remote_files
+    if not _SID_RE.fullmatch(sitzung or ""):
+        return {"ok": False, "grund": "ungültige Sitzungs-ID"}
+    try:
+        await einrichtung.inbox_wache(name)        # aktuelles Skript hinlegen
+    except einrichtung.EinrichtungFehler as exc:
+        return {"ok": False, "grund": str(exc)}
+    basis = f'python3 "$HOME/{WACHE_REMOTE}" --frisch --sitzung {sitzung}'
+    try:
+        async with remote_files._nutze(name) as v:
+            pruef = await v.conn.run(basis + " --pruefen", check=False, timeout=20)
+            try:
+                befund = json.loads(str(pruef.stdout or "").strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                return {"ok": False, "grund": "Prüfung auf der Maschine gescheitert: "
+                        + str(pruef.stderr or pruef.stdout or "")[-200:]}
+            if not befund.get("ok"):
+                return {"ok": False, "grund": befund.get("grund") or "geht nicht"}
+            await v.conn.run(
+                f'nohup setsid {basis} --ansage --ruhe-min 0 --grund "auf Wunsch aus dem '
+                f'Dashboard" >/dev/null 2>&1 < /dev/null &', check=False, timeout=20)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "grund": f"Maschine nicht erreichbar: {exc}"[:300]}
+    return {"ok": True, "grund": "Helfer gestartet — sobald die Sitzung frei ist, sichert sie "
+            "ihren Stand, dann folgt /clear."}
+
+
+def sitzung_hinweise(root: str | os.PathLike, name: str, stand: dict[str, Any],
+                     settings: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Push „Sitzung groß" (Default aus): je Sitzung höchstens einmal je
+    Stufe (gelb/rot) ein Ereignis der Schwere warnung."""
+    einst = ampel_einstellung(settings)
+    if not einst.get("push") or not (Path(root) / name).is_dir():
+        return []
+    box = Mailbox(root, name)
+    marke = box.base / ".sitzung_gross.json"
+    aus = []
+    with box._lock():
+        try:
+            gemeldet = json.loads(marke.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            gemeldet = {}
+        if not isinstance(gemeldet, dict):
+            gemeldet = {}
+        for s in stand.get("liste") or []:
+            stufe = sitzung_ampel(s, einst)
+            if stufe == "gruen" or gemeldet.get(s["id"]) in (stufe, "rot"):
+                continue
+            gemeldet[s["id"]] = stufe
+            aus.append(s | {"stufe": stufe})
+        if aus:
+            gemeldet = dict(list(gemeldet.items())[-200:])
+            try:
+                atomic_write_json(marke, gemeldet)
+            except OSError:
+                pass
+    geschrieben = []
+    for s in aus:
+        geschrieben.append(ereignisse.schreibe(
+            root, name, "sitzung_gross",
+            f"Claude-Sitzung {s['id'][:8]} groß: Kontext {int(s.get('kontext') or 0) // 1000}k, "
+            f"{float(s.get('alter_h') or 0):.0f} h alt, {s.get('kompaktierungen') or 0} Kompaktierungen",
+            schwere="warnung", sitzung=s["id"], kontext=s.get("kontext"), stufe=s["stufe"]))
+    return geschrieben
+
+
 # --- Stand der letzten Fern-Abfrage -----------------------------------------
 
 def _lade_cache() -> dict[str, Any]:
@@ -236,7 +408,8 @@ def merke(name: str, befund: dict[str, Any]) -> None:
 
 # --- Ampeln und Zeilen ------------------------------------------------------
 
-def _ampeln(zeile: dict[str, Any], neueste: str | None) -> dict[str, str]:
+def _ampeln(zeile: dict[str, Any], neueste: str | None,
+            einst: dict[str, Any] | None = None) -> dict[str, str]:
     f = zeile.get("fern") or {}
     ssh = zeile["typ"] == "ssh"
     a: dict[str, str] = {}
@@ -277,6 +450,11 @@ def _ampeln(zeile: dict[str, Any], neueste: str | None) -> dict[str, str]:
                  for t in post["in_arbeit"])
     a["post"] = ("rot" if haengt or (post["aeltestes_min"] or 0) >= POST_ALT_MIN else
                  "gelb" if post["offen"] or post["in_arbeit"] else "gruen")
+    # Issue #82: die größte bzw. älteste Sitzung bestimmt die Farbe
+    liste = ((f.get("sitzungen") or {}).get("liste") or []) if ssh else []
+    stufen = [sitzung_ampel(s, einst or AMPEL_STANDARD) for s in liste]
+    a["sitzung"] = ("grau" if not stufen else "rot" if "rot" in stufen else
+                    "gelb" if "gelb" in stufen else "gruen")
     return a
 
 
@@ -303,15 +481,21 @@ def zeilen(root: str | os.PathLike, laufend: set[str],
         aus.append(zeile)
     versionen = [((z.get("fern") or {}).get("claude") or {}).get("version") for z in aus]
     neueste = max((v for v in versionen if v), key=_version_tupel, default=None)
+    einst = ampel_einstellung(config.load_settings())
     for z in aus:
-        z["ampel"] = _ampeln(z, neueste)
+        z["ampel"] = _ampeln(z, neueste, einst)
+        for s in (((z.get("fern") or {}).get("sitzungen") or {}).get("liste") or []):
+            s["ampel"] = sitzung_ampel(s, einst)
     return aus
 
 
 async def pruefe_fern(namen: list[str], port_fuer: dict[str, int | None]) -> None:
     """Die genannten SSH-Maschinen nebeneinander abfragen und merken."""
     async def eine(name: str) -> None:
-        merke(name, await fern(name, port_fuer.get(name)))
+        befund, sitz = await asyncio.gather(fern(name, port_fuer.get(name)), sitzungen_fern(name))
+        if befund.get("erreichbar"):
+            befund["sitzungen"] = sitz
+        merke(name, befund)
     await asyncio.gather(*(eine(n) for n in namen), return_exceptions=True)
 
 
