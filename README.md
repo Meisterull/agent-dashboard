@@ -41,6 +41,21 @@ No SaaS, no telemetry, one hardened Docker container on your own server.
   remote machine that works through its inbox on its own; follow-up tasks
   resume the same Claude session instead of starting from zero each time; a
   global emergency stop halts everything at once.
+- **Interactive sessions, looked after** — work by hand in Claude Code while
+  an inbox watch waits for new mail; the dashboard shows each machine's
+  session size and age, keeps long tasks alive, and starts a fresh session
+  when one has grown too large (never while you are typing). With "deliver
+  into session", automatic tasks are typed into the open project terminal
+  instead of running headless.
+- **Control room** — optionally, a real Claude Code session on one of your
+  machines answers in the chat as the orchestrator; its permission requests
+  appear right in the chat.
+- **Health overview** — one row per machine: Claude Code version, login, MCP,
+  who reads the inbox, open mail, session size; setup assistant for new
+  machines (keys, host key, MCP, skills, probe in one pass).
+- **Agent settings in the UI** — model, reasoning effort, cost caps,
+  subagent policy and more per agent, validated, with history and rollback;
+  no hand-editing of `agents.yaml`, no restart.
 - **Real SSH terminals in the browser** — tabs per host, several terminals per
   connection, sessions survive disconnects (reattach later, even from another
   device), swipe-scrolling that actually works on touch screens.

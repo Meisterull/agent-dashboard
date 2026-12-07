@@ -43,6 +43,22 @@ Docker-Container auf deinem eigenen Server.
   entfernten Rechner, der die Inbox selbständig abarbeitet; Folge-Tasks
   setzen dieselbe Claude-Sitzung fort, statt jedes Mal bei null anzufangen;
   ein globaler Not-Aus stoppt alles auf einmal.
+- **Interaktive Sitzungen im Blick** — du arbeitest von Hand in Claude Code,
+  eine Inbox-Wache wartet auf neue Post; das Dashboard zeigt je Maschine
+  Größe und Alter der Sitzung, hält lange Tasks am Leben und startet eine
+  frische Sitzung, wenn eine zu groß geworden ist (nie, während du tippst).
+  Mit „Zustellung in die Sitzung" landen Automatik-Tasks im offenen
+  Projekt-Terminal statt in einem eigenen headless-Lauf.
+- **Leitstand** — auf Wunsch antwortet im Chat eine echte Claude-Code-Sitzung
+  auf einer deiner Maschinen als Orchestrator; ihre Freigabe-Anfragen
+  erscheinen direkt im Chat.
+- **Gesundheits-Übersicht** — eine Zeile je Maschine: Claude-Code-Version,
+  Anmeldung, MCP, wer das Postfach liest, offene Post, Sitzungsgröße;
+  Einrichtungs-Assistent für neue Maschinen (Schlüssel, Host-Key, MCP,
+  Skills, Probe in einem Durchgang).
+- **Agenten-Einstellungen in der Oberfläche** — Modell, Reasoning-Stufe,
+  Kostendeckel, Subagenten-Regel u. v. m. je Agent, geprüft, mit Verlauf und
+  Zurückrollen; kein Handeditieren der `agents.yaml`, kein Neustart.
 - **Echte SSH-Terminals im Browser** — Tabs je Host, mehrere Terminals pro
   Verbindung, Sessions überleben Verbindungsabbrüche (später wieder andocken,
   auch von einem anderen Gerät), Wisch-Scrollen, das auf Touchscreens

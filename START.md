@@ -71,7 +71,7 @@ Lege private Keys in `./secrets/` ab, passend zu `key_file:` in `agents.yaml`
 
 ```bash
 mkdir -p secrets
-cp ~/.ssh/id_ed25519 secrets/wscad_ed25519
+cp ~/.ssh/id_ed25519 secrets/buildbox_ed25519
 chmod 600 secrets/*
 ```
 
@@ -127,16 +127,16 @@ curl -k https://localhost:8443/api/agents       # {"agents":[]} bis Mailboxes ex
 ideal zum Ausprobieren ohne echte Remote-Hosts.
 
 1. **Im Dashboard chatten** (Mitte oben):
-   > „Lege dem Agent `wscad` eine Aufgabe an: schreibe eine Datei hello.txt mit Inhalt 'hi'."
+   > „Lege dem Agent `buildbox` eine Aufgabe an: schreibe eine Datei hello.txt mit Inhalt 'hi'."
 
-   Der Orchestrator ruft `send_task("wscad", …)` → es entsteht
-   `./workspace/mailboxes/wscad/inbox/task-….json`. Im **MCP-Monitor** (rechts)
-   erscheint `wscad` mit der Aufgabe (Status `pending`).
+   Der Orchestrator ruft `send_task("buildbox", …)` → es entsteht
+   `./workspace/mailboxes/buildbox/inbox/task-….json`. Im **MCP-Monitor** (rechts)
+   erscheint `buildbox` mit der Aufgabe (Status `pending`).
 
 2. **Watcher auf dem Host starten** (zieht die Aufgabe, `--dry-run` = ohne echtes Claude):
 
    ```bash
-   python3 scripts/agent_watcher.py --agent wscad \
+   python3 scripts/agent_watcher.py --agent buildbox \
      --root ./workspace/mailboxes --dry-run
    ```
 
@@ -154,16 +154,31 @@ in der Inbox des Fragestellers.
 
 ## 6. Echte Remote-Agenten anbinden
 
-Jeder Agenten-PC braucht Zugriff auf seinen Mailbox-Ordner. Zwei Wege:
+**Empfohlen: der Einrichtungs-Assistent.** Im Dashboard Verbindungen (+) →
+🧭 bei der Maschine. Sechs Schritte, jeder einzeln wiederholbar: SSH-Schlüssel
+hinterlegen, Host-Key bestätigen, Dashboard-MCP in Claude Code registrieren,
+Skills verteilen, Inbox-Wache ablegen, Probe. Rechner hinter NAT bekommen statt
+SSH ein Token (wird nur einmal angezeigt). „Einrichtung prüfen / reparieren"
+bringt nach einem Dashboard-Update auch die neuen Skripte auf die Maschine.
 
-- **Pull (empfohlen):** Auf dem Agenten-PC `scripts/agent_watcher.py` laufen lassen,
-  der Mailbox-Ordner ist per **SSHFS/SFTP** vom Container-Host gemountet:
-  ```bash
-  sshfs user@dashboard-host:/pfad/zu/workspace/mailboxes /mnt/mailboxes
-  python3 agent_watcher.py --agent wscad --root /mnt/mailboxes --workdir ~/projekt
-  ```
-- **Push:** Variante A (Container führt per SSH `command_template` aus) — siehe
-  `PROJECT.md`, eher für Admin-/Fleet-Szenarien.
+Danach gibt es zwei Arbeitsweisen, je Agent wählbar:
+
+- **Automatik:** Schalter im Agenten-Panel. Das Dashboard hält per SSH einen
+  `agent_watcher.py` auf der Maschine, der die Inbox selbst abarbeitet
+  (headless oder, mit Zustellung „Sitzung", hinein in die offene
+  Claude-Code-Sitzung im Projekt-Terminal).
+- **Handbetrieb:** Du arbeitest in einer interaktiven Claude-Code-Sitzung; der
+  Skill `inbox-wache` lässt sie auf neue Post warten. Wird die Sitzung zu groß
+  oder zu alt, schlägt das Dashboard eine frische vor bzw. startet sie selbst
+  (Agent bearbeiten → „Handbetrieb"); den Zustand siehst du in der
+  Gesundheits-Übersicht 🩺.
+
+Ohne Dashboard-SSH (Altweg) läuft der Watcher auch gegen einen gemounteten
+Mailbox-Ordner:
+```bash
+sshfs user@dashboard-host:/pfad/zu/workspace/mailboxes /mnt/mailboxes
+python3 agent_watcher.py --agent buildbox --root /mnt/mailboxes --workdir ~/projekt
+```
 
 Das **Browser-Terminal** (unten Mitte) nutzt die SSH-Daten aus `agents.yaml` +
 die Keys aus `./secrets`.
@@ -205,7 +220,7 @@ Host und überlebt Neustarts.
 cp .env.example .env          # ANTHROPIC_API_KEY eintragen
 docker compose up --build -d  # bauen + starten
 # https://localhost:8443  (self-signed akzeptieren)
-python3 scripts/agent_watcher.py --agent wscad --root ./workspace/mailboxes --dry-run
+python3 scripts/agent_watcher.py --agent buildbox --root ./workspace/mailboxes --dry-run
 docker compose logs -f        # mitlesen
 docker compose down           # stoppen
 ```
