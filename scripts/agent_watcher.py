@@ -969,6 +969,10 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
     # Leerlauf-Wächter darf in der Zeit nicht zuschlagen (Issue #56).
     if LAUF_EINST.get("freigabe_tool") and LAUF_EINST.get("freigabe_timeout"):
         mindest = float(LAUF_EINST["freigabe_timeout"]) + 120
+        # Claude Code (gemessen 2.1.337) bricht ein MCP-Tool nach 300 s ohne
+        # Antwort ab — die Freigabe wartet aber bis zu ihrer Frist auf den
+        # Menschen. Der Schalter dafür heißt so, wie Claude Code ihn selbst nennt.
+        kind_env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = str(int(mindest * 1000))
         if leerlauf is None:
             leerlauf = max(CLAUDE_LEERLAUF, mindest)
         elif leerlauf > 0:

@@ -365,7 +365,8 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             return given
         return resolve_ident(identity, given, feld)
 
-    def werkzeug(fn=None, *, pool: ThreadPoolExecutor | None = None):
+    def werkzeug(fn=None, *, pool: ThreadPoolExecutor | None = None,
+                 strukturiert: bool | None = None):
         """Registriert ein Tool, dessen Aufruf im Thread läuft (Issue #34).
 
         Ersetzt den Dekorator des SDK: registriert wird die async-Hülle,
@@ -374,7 +375,10 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
         """
 
         def deco(f):
-            mcp.tool()(_im_thread(f, kanal, pool))
+            if strukturiert is None:
+                mcp.tool()(_im_thread(f, kanal, pool))
+            else:
+                mcp.tool(structured_output=strukturiert)(_im_thread(f, kanal, pool))
             return f
 
         return deco if fn is None else deco(fn)
@@ -1313,7 +1317,11 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
     # immer registriert — eine Tool-Allowlist des Agenten soll die Automatik
     # nicht an einem fehlenden Freigabe-Tool scheitern lassen.
     if identity is not None:
-        @werkzeug(pool=_FREIGABE_POOL)
+        # NUR ein Textblock (strukturiert=False): Claude Code 2.1.337 lehnt die
+        # Antwort eines Permission-Prompt-Tools sonst ab („Expected a single text
+        # block param with type="text"") — FastMCP legte zum str-Rückgabewert
+        # noch `structuredContent: {"result": …}` dazu (gemessen 07.12.2026).
+        @werkzeug(pool=_FREIGABE_POOL, strukturiert=False)
         def freigabe(tool_name: str, input: dict | None = None,  # noqa: A002
                      tool_use_id: str | None = None) -> str:
             """Berechtigungs-Rückfrage eines Automatik-Laufs an den Menschen.

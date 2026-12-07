@@ -28,7 +28,7 @@ class _FastMCPDoppel:
         self.tools: dict[str, object] = {}   # synchroner Kern (zum Aufrufen)
         self.roh: dict[str, object] = {}     # wie registriert (async-Hülle)
 
-    def tool(self):
+    def tool(self, **_kw):
         def deco(fn):
             # Seit Issue #34 registriert mcp_server eine async-Hülle um jedes
             # Tool (Thread-Auslagerung). Die Fachtests rufen den synchronen
