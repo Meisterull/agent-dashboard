@@ -52,7 +52,9 @@ def _conn() -> sqlite3.Connection:
         # Issue #80: Modell + Reasoning je Unterhaltung — bestehende
         # Datenbanken bekommen die Spalten nachgezogen.
         spalten = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
-        for spalte in ("model", "reasoning"):
+        # #80 B: `art` = "" (eingebauter Orchestrator) | "leitstand", und die
+        # Claude-Code-Sitzung des Leitstands, die die Unterhaltung fortsetzt
+        for spalte in ("model", "reasoning", "art", "leitstand_sid"):
             if spalte not in spalten:
                 con.execute(f"ALTER TABLE sessions ADD COLUMN {spalte} TEXT NOT NULL DEFAULT ''")
         con.commit()
@@ -68,6 +70,33 @@ def einstellung(session_id: str | None) -> dict[str, str]:
         zeile = con.execute("SELECT model, reasoning FROM sessions WHERE id=?",
                             (session_id,)).fetchone()
     return {"model": zeile[0], "reasoning": zeile[1]} if zeile else {"model": "", "reasoning": ""}
+
+
+def leitstand_stand(session_id: str | None) -> dict[str, str]:
+    """Wer antwortet in der Unterhaltung, und welche Claude-Code-Sitzung —
+    `art` "" = eingebauter Orchestrator (auch: Unterhaltung gibt es noch nicht)."""
+    if not session_id:
+        return {"art": "", "sid": "", "neu": True}
+    with _lock, closing(_conn()) as con, con:
+        zeile = con.execute("SELECT art, leitstand_sid FROM sessions WHERE id=?",
+                            (session_id,)).fetchone()
+    return {"art": zeile[0], "sid": zeile[1], "neu": False} if zeile else {"art": "", "sid": "", "neu": True}
+
+
+def letzte_leitstand_session() -> str | None:
+    """Die zuletzt benutzte Leitstand-Unterhaltung — dorthin geht neue Post."""
+    with _lock, closing(_conn()) as con, con:
+        zeile = con.execute("SELECT id FROM sessions WHERE art='leitstand' "
+                            "ORDER BY updated DESC LIMIT 1").fetchone()
+    return zeile[0] if zeile else None
+
+
+def setze_leitstand(session_id: str, art: str, sid: str | None = None) -> bool:
+    with _lock, closing(_conn()) as con, con:
+        cur = con.execute("UPDATE sessions SET art=? WHERE id=?", (art, session_id))
+        if sid is not None:
+            con.execute("UPDATE sessions SET leitstand_sid=? WHERE id=?", (sid, session_id))
+    return cur.rowcount > 0
 
 
 def setze_einstellung(session_id: str, model: str | None = None,
@@ -121,13 +150,13 @@ def list_sessions(limit: int = 50) -> list[dict[str, Any]]:
         rows = con.execute(
             "SELECT s.id, s.title, s.updated, "
             "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id), "
-            "s.model, s.reasoning "
+            "s.model, s.reasoning, s.art "
             "FROM sessions s ORDER BY s.updated DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [
         {"id": r[0], "title": r[1], "updated": r[2], "messages": r[3],
-         "model": r[4], "reasoning": r[5]} for r in rows
+         "model": r[4], "reasoning": r[5], "art": r[6]} for r in rows
     ]
 
 
@@ -148,7 +177,10 @@ def display_messages(session_id: str) -> list[dict[str, Any]]:
     for m in load(session_id):
         role = m.get("role")
         if role == "user":
-            out.append({"role": "user", "text": m.get("content", "")})
+            eintrag_u: dict[str, Any] = {"role": "user", "text": m.get("content", "")}
+            if m.get("zustellung"):
+                eintrag_u["zustellung"] = True   # #80 B: vom Dashboard zugestellte Post
+            out.append(eintrag_u)
         elif role == "assistant":
             entry: dict[str, Any] = {"role": "assistant", "text": m.get("content") or ""}
             if m.get("tool_calls"):
@@ -161,5 +193,9 @@ def display_messages(session_id: str) -> list[dict[str, Any]]:
                 entry["stufe"] = m.get("reasoning") or ""
                 if m.get("reasoning_ignoriert"):
                     entry["stufe_ignoriert"] = True
+            # Leitstand (#80 B): Maschine, Kosten, Sitzung zum Übernehmen
+            for feld in ("maschine", "kosten", "sitzung", "verweigert"):
+                if m.get(feld):
+                    entry[feld] = m[feld]
             out.append(entry)
     return out

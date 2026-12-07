@@ -11,6 +11,10 @@ import {
   deleteChatSession,
   getChatEinstellung,
   setChatEinstellung,
+  getFreigaben,
+  entscheideFreigabe,
+  getLeitstand,
+  setLeitstandPost,
 } from "../api";
 import { bestaetigen } from "./Dialog";
 import { t } from "../sprache";
@@ -24,6 +28,15 @@ import { t } from "../sprache";
 // (Verlauf wird nur angehängt), der Identitätsvergleich trägt also.
 const Message = memo(function Message({ msg }) {
   const isUser = msg.role === "user";
+  // vom Dashboard zugestellte Post (#80 B): keine Sprechblase des Menschen
+  if (isUser && msg.zustellung)
+    return (
+      <div className="flex justify-center" data-zustellung>
+        <div className="max-w-[90%] whitespace-pre-wrap rounded border border-dashed border-slate-300 px-3 py-1.5 text-xs text-slate-500 dark:border-slate-600 dark:text-slate-400">
+          {msg.text}
+        </div>
+      </div>
+    );
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
       <div
@@ -54,15 +67,94 @@ const Message = memo(function Message({ msg }) {
         )}
         {/* womit die Antwort entstand (Issue #80) — ältere Antworten tragen nichts */}
         {!isUser && msg.modell && (
-          <div className="mt-1.5 text-[10px] text-slate-400 dark:text-slate-500" data-herkunft>
-            {msg.modell} · {stufenText(msg.stufe)}
-            {msg.stufe_ignoriert ? ` (${t("vom Modell nicht unterstützt")})` : ""}
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1 text-[10px] text-slate-400 dark:text-slate-500" data-herkunft>
+            {msg.maschine ? <span>🖥 {msg.maschine} ·</span> : null}
+            <span>
+              {msg.modell} · {stufenText(msg.stufe)}
+              {msg.stufe_ignoriert ? ` (${t("vom Modell nicht unterstützt")})` : ""}
+              {typeof msg.kosten === "number" ? ` · ${msg.kosten.toFixed(2)} $` : ""}
+            </span>
+            {msg.sitzung && (
+              <Uebernehmen sitzung={msg.sitzung} />
+            )}
           </div>
         )}
       </div>
     </div>
   );
 });
+
+// Leitstand (#80 B): Will die Sitzung schreiben oder einen Befehl ausführen,
+// wartet sie auf eine Freigabe — die steht hier direkt an der laufenden
+// Antwort (dieselbe Anfrage zeigt auch das Banner oben; wer zuerst
+// entscheidet, gilt).
+function LeitstandFreigaben() {
+  const [offen, setOffen] = useState([]);
+  const [fehler, setFehler] = useState(null);
+  useEffect(() => {
+    const laden = () =>
+      getFreigaben()
+        .then((d) => setOffen((d.offen || []).filter((a) => a.agent === "orchestrator")))
+        .catch(() => {});
+    laden();
+    const takt = setInterval(() => !document.hidden && laden(), 2000);
+    return () => clearInterval(takt);
+  }, []);
+  const entscheide = async (a, erlauben) => {
+    setFehler(null);
+    try {
+      await entscheideFreigabe(a.agent, a.id, erlauben);
+    } catch (e) {
+      setFehler(String(e.message || e)); // z. B. schon im Banner entschieden
+    }
+    setOffen((o) => o.filter((x) => x.id !== a.id));
+  };
+  if (!offen.length && !fehler) return null;
+  return (
+    <div className="w-full space-y-1.5" data-chat-freigaben>
+      {offen.map((a) => (
+        <div key={a.id} className="rounded border border-amber-300 bg-amber-50 p-2 text-xs not-italic text-slate-700 dark:border-amber-800 dark:bg-amber-950 dark:text-slate-200" data-chat-freigabe={a.id}>
+          <div className="mb-1 font-medium">{t("Der Leitstand möchte ausführen:")} <span className="font-mono">{a.tool}</span></div>
+          <pre className="mb-1.5 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-white p-1.5 font-mono text-[11px] dark:bg-slate-900">{a.text}</pre>
+          <div className="flex gap-2">
+            <button onClick={() => entscheide(a, true)} className="rounded bg-green-600 px-3 py-1 font-medium text-white">
+              {t("Erlauben")}
+            </button>
+            <button onClick={() => entscheide(a, false)} className="rounded border border-slate-300 px-3 py-1 dark:border-slate-600">
+              {t("Ablehnen")}
+            </button>
+          </div>
+        </div>
+      ))}
+      {fehler && <div className="text-xs text-red-600 dark:text-red-400">{fehler}</div>}
+    </div>
+  );
+}
+
+// Leitstand (#80 B): die Sitzung im Terminal der Maschine übernehmen.
+function Uebernehmen({ sitzung }) {
+  const [kopiert, setKopiert] = useState(false);
+  const befehl = `claude --resume ${sitzung}`;
+  return (
+    <button
+      type="button"
+      data-uebernehmen
+      title={t("Im Terminal der Leitstand-Maschine (im Arbeitsverzeichnis) fortsetzen: {0}", befehl)}
+      onClick={() =>
+        navigator.clipboard
+          ?.writeText(befehl)
+          .then(() => {
+            setKopiert(true);
+            setTimeout(() => setKopiert(false), 1500);
+          })
+          .catch(() => {})
+      }
+      className="rounded px-1 hover:bg-slate-100 dark:hover:bg-slate-700"
+    >
+      {kopiert ? t("✓ kopiert") : `⧉ ${t("Sitzung übernehmen")}`}
+    </button>
+  );
+}
 
 // Reasoning-Stufen heißen wie beim Provider (low … max); nur die beiden
 // Sonderfälle sind Wörter.
@@ -94,9 +186,11 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
   const [error, setError] = useState(null);
   // Modell + Reasoning-Stufe dieser Unterhaltung (Issue #80): "" = Standard.
   // `optionen` = was der Provider anbietet (Modelle, Stufen des wirksamen Modells).
-  const [wahl, setWahl] = useState({ model: "", reasoning: "" });
+  const [wahl, setWahl] = useState({ model: "", reasoning: "", art: null });
   const [optionen, setOptionen] = useState(null);
   const [wahlOffen, setWahlOffen] = useState(false);
+  // Leitstand (#80 B): neue Post wird von selbst zugestellt (Schalter 📬)
+  const [post, setPost] = useState(null);
   const scrollRef = useRef(null);
   // Zähler des angezeigten Verlaufs: jeder Session-Wechsel (auch "Neu")
   // erhöht ihn. Eine noch laufende Antwort wird beim Eintreffen dagegen
@@ -135,9 +229,37 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
       .then((d) => setSessions(d.sessions))
       .catch(() => setSessions([]));
 
+  // Leitstand (#80 B): zugestellte Post und die Antwort darauf entstehen ohne
+  // eigenes Senden — offene Leitstand-Unterhaltung darum leise nachladen.
+  const leitstandOffen = optionen?.art === "leitstand" && !!sessionId;
+  useEffect(() => {
+    if (!leitstandOffen || loading) return undefined;
+    const view = viewRef.current;
+    const takt = setInterval(() => {
+      if (document.hidden) return;
+      getChatHistory(sessionId)
+        .then((d) => {
+          if (viewRef.current !== view) return;
+          setMessages((m) => {
+            if (d.messages.length === m.length) return m;
+            if (d.messages.length > m.length) onDone?.();
+            return d.messages;
+          });
+        })
+        .catch(() => {});
+    }, 10000);
+    return () => clearInterval(takt);
+  }, [leitstandOffen, loading, sessionId]);
+  useEffect(() => {
+    if (optionen?.leitstand?.an && post === null)
+      getLeitstand().then((d) => setPost(d.post)).catch(() => {});
+  }, [optionen?.leitstand?.an]);
+
   // Was der Provider anbietet — für das gewählte (oder das Standard-)Modell.
-  const ladeOptionen = (modell) =>
-    getChatEinstellung(null, modell || "")
+  // `sid` = bestehende Unterhaltung (dort steht fest, wer antwortet);
+  // `art` = Wahl für eine neue (#80 B), null = Vorgabe des Servers.
+  const ladeOptionen = (modell, sid = null, art = null) =>
+    getChatEinstellung(sid, modell || "", sid ? null : art)
       .then((d) => {
         setOptionen(d);
         return d;
@@ -162,9 +284,9 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
         setError(null);
         setSessionId(id);
         lsSet("chat-session", id);
-        const e = d.einstellung || { model: "", reasoning: "" };
-        setWahl(e);
-        ladeOptionen(e.model);
+        const e = d.einstellung || { model: "", reasoning: "", art: "" };
+        setWahl({ art: "", ...e });
+        ladeOptionen(e.model, id);
       })
       .catch(() => {
         lsDel("chat-session");
@@ -177,8 +299,8 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
     setMessages([]);
     setError(null);
     lsDel("chat-session");
-    // neue Unterhaltung: wieder der Standard
-    setWahl({ model: "", reasoning: "" });
+    // neue Unterhaltung: wieder der Standard (wer antwortet: Vorgabe des Servers)
+    setWahl({ model: "", reasoning: "", art: null });
     ladeOptionen("");
   }
 
@@ -187,8 +309,15 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
   // begonnene bekommt sie mit der ersten Nachricht.
   async function waehle(aenderung) {
     let neu = { ...wahl, ...aenderung };
+    if ("art" in aenderung) {
+      // anderer Gesprächspartner: Modell und Stufe gehören zu ihm → Standard
+      neu = { art: aenderung.art, model: "", reasoning: "" };
+      await ladeOptionen("", null, aenderung.art);
+      setWahl(neu);
+      return;
+    }
     if ("model" in aenderung) {
-      const d = await ladeOptionen(neu.model);
+      const d = await ladeOptionen(neu.model, sessionId, sessionId ? null : neu.art);
       // die Stufe mitnehmen, wenn das neue Modell sie kennt — sonst Standard
       if (d && neu.reasoning && !d.stufen.includes(neu.reasoning)) neu = { ...neu, reasoning: "" };
     }
@@ -319,6 +448,8 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
         files: pfade,
         model: wahl.model,
         reasoning: wahl.reasoning,
+        // nur bei der ersten Nachricht von Belang; danach steht es fest
+        art: sessionId ? undefined : (wahl.art ?? optionen?.art ?? undefined),
         onStart: (d) => {
           if (viewRef.current === view)
             setProgress({ streamId: d.stream_id, tools: [] });
@@ -350,8 +481,13 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
           modell: data.modell,
           stufe: data.stufe,
           stufe_ignoriert: data.stufeIgnoriert,
+          maschine: data.maschine,
+          kosten: data.kosten,
+          sitzung: data.sitzung,
         },
       ]);
+      // jetzt steht fest, wer antwortet — der Knopf zeigt es
+      if (!sessionId) ladeOptionen(wahl.model, data.sessionId);
       onDone?.(); // Antwort fertig → Chat-Reiter blinkt, bis reingeklickt wird
     } catch (e) {
       if (viewRef.current !== view) return;
@@ -413,9 +549,11 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
               : "border-slate-300 text-slate-600 dark:border-slate-600 dark:text-slate-300"
           }`}
         >
-          <span>🧠</span>
+          <span>{optionen?.art === "leitstand" ? "🖥" : "🧠"}</span>
           <span className="truncate font-mono">
-            {kurzModell(wahl.model || optionen?.standard_modell) || "…"}
+            {optionen?.art === "leitstand"
+              ? [optionen.leitstand?.maschine, wahl.model].filter(Boolean).join(" · ")
+              : kurzModell(wahl.model || optionen?.standard_modell) || "…"}
             {wahl.reasoning ? ` · ${stufenText(wahl.reasoning)}` : ""}
           </span>
           <span className="text-slate-400">▾</span>
@@ -425,6 +563,38 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
             data-chat-wahl-dialog
             className="absolute left-2 right-2 top-full z-20 mt-1 max-w-md space-y-2 rounded-lg border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900"
           >
+            {optionen?.leitstand?.an && (
+              <div data-wahl-art>
+                <div className="mb-1 font-semibold text-slate-500 dark:text-slate-400">{t("Wer antwortet")}</div>
+                {optionen.art_fest ? (
+                  <p className="text-slate-500" data-art-fest>
+                    {optionen.art === "leitstand"
+                      ? t("Leitstand auf {0} — steht für diese Unterhaltung fest.", optionen.leitstand.maschine)
+                      : t("Eingebauter Orchestrator — steht für diese Unterhaltung fest.")}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      ["leitstand", t("Leitstand ({0})", optionen.leitstand.maschine)],
+                      ["", t("Eingebauter Orchestrator")],
+                    ].map(([a, text]) => (
+                      <button
+                        key={a || "eingebaut"}
+                        onClick={() => waehle({ art: a })}
+                        data-art={a || "eingebaut"}
+                        className={`rounded border px-2 py-1 ${
+                          optionen.art === a
+                            ? "border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                            : "border-slate-300 dark:border-slate-600"
+                        }`}
+                      >
+                        {text}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div>
               <div className="mb-1 font-semibold text-slate-500 dark:text-slate-400">{t("Modell")}</div>
               <select
@@ -434,8 +604,9 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
                 className="w-full rounded border border-slate-300 bg-white px-1 py-1 text-xs dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
               >
                 <option value="">
-                  {t("Standard")}
-                  {optionen?.standard_modell ? ` (${optionen.standard_modell})` : ""}
+                  {optionen?.art === "leitstand"
+                    ? t("Standard (Profil der Maschine)")
+                    : `${t("Standard")}${optionen?.standard_modell ? ` (${optionen.standard_modell})` : ""}`}
                 </option>
                 {[...new Set([...(optionen?.modelle || []), ...(wahl.model ? [wahl.model] : [])])].map((m) => (
                   <option key={m} value={m}>
@@ -469,6 +640,20 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
                 </div>
               )}
             </div>
+            {optionen?.art === "leitstand" && post !== null && (
+              <label className="flex items-center gap-2" data-wahl-post>
+                <input
+                  type="checkbox"
+                  checked={post}
+                  onChange={(e) => {
+                    const an = e.target.checked;
+                    setPost(an);
+                    setLeitstandPost(an).catch((x) => setError(String(x.message || x)));
+                  }}
+                />
+                📬 {t("Neue Post von selbst an die zuletzt benutzte Leitstand-Unterhaltung (höchstens 6× je Stunde)")}
+              </label>
+            )}
             <p className="text-[11px] text-slate-400">
               {t("Gilt für diese Unterhaltung, ab der nächsten Nachricht.")}{" "}
               {optionen?.provider === "ollama"
@@ -532,7 +717,11 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
         ))}
         {loading && (
           <div className="flex flex-wrap items-center gap-2 text-sm text-slate-400">
-            <span className="italic">{t("Orchestrator denkt…")}</span>
+            <span className="italic">
+              {optionen?.art === "leitstand"
+                ? t("Leitstand auf {0} arbeitet…", optionen.leitstand?.maschine || "")
+                : t("Orchestrator denkt…")}
+            </span>
             {progress?.tools?.length > 0 &&
               progress.tools.map((n, i) => (
                 <span
@@ -553,6 +742,7 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
                 {t("Abbrechen")}
               </button>
             )}
+            {optionen?.art === "leitstand" && <LeitstandFreigaben />}
           </div>
         )}
         {error && (

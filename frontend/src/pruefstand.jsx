@@ -902,6 +902,21 @@ if (welches === "terminal") {
     },
   };
   const stufenVon = (m) => (m.startsWith("stumm") ? [] : ["aus", "low", "medium", "high"]);
+  // Leitstand (#80 B): mit &leitstand=1 ist einer eingerichtet (werkstatt)
+  const LEIT = new URLSearchParams(location.search).get("leitstand") === "1";
+  const leit = { an: LEIT, maschine: LEIT ? "werkstatt" : "", workdir: "/srv/leit" };
+  if (LEIT)
+    st.sessions.leit1 = {
+      title: "Leitstand von gestern", art: "leitstand", einstellung: { model: "", reasoning: "" },
+      messages: [
+        { role: "user", text: "Wie steht es?" },
+        { role: "assistant", text: "Alles ruhig.", modell: "claude-opus-5-5", stufe: "", maschine: "werkstatt", kosten: 0.01, sitzung: "aaaaaaaa-1111" },
+        { role: "user", zustellung: true, text: "📬 Neue Post im Orchestrator-Postfach (1):\n- Ergebnis response-1 von erp: Bericht liegt im Ordner" },
+        { role: "assistant", text: "erp hat den Bericht abgelegt.", modell: "claude-opus-5-5", stufe: "", maschine: "werkstatt", kosten: 0.02, sitzung: "aaaaaaaa-1111" },
+      ],
+    };
+  st.leitPost = true;
+  window.__st = st;
   // Der „Server" überlebt ein Neuladen der Seite (wie der echte): sein Stand
   // liegt im sessionStorage.
   try {
@@ -915,38 +930,69 @@ if (welches === "terminal") {
   window.fetch = (url, opt = {}) => {
     const json = (data, status = 200) => {
       merke();
-      return Promise.resolve({ ok: status < 400, status, json: async () => data });
+      // wie ein echter Server: jede Antwort ist eine frische Kopie
+      const kopie = JSON.parse(JSON.stringify(data));
+      return Promise.resolve({ ok: status < 400, status, json: async () => kopie });
     };
     const methode = opt.method || "GET";
     const body = opt.body && typeof opt.body === "string" ? JSON.parse(opt.body) : null;
     const [pfad, query] = String(url).split("?");
     const q = new URLSearchParams(query || "");
     window.__aufrufe.push({ url: String(url), pfad, methode, body });
+    if (pfad === "/api/leitstand") return json({ ...leit, port: 9099, post: st.leitPost, kanal: 19101 });
+    if (pfad === "/api/leitstand/post") {
+      st.leitPost = body.an;
+      return json({ ...leit, post: st.leitPost });
+    }
+    if (pfad === "/api/freigaben") return json({ offen: (st.freigaben || []).filter((f) => f.status === "offen") });
+    if (pfad.startsWith("/api/freigaben/orchestrator/")) {
+      const f = (st.freigaben || []).find((x) => pfad.endsWith(x.id));
+      if (f) f.status = body.erlauben ? "erlaubt" : "abgelehnt";
+      return json({ id: f?.id, status: f?.status });
+    }
     if (pfad === "/api/chat/sessions")
       return json({ sessions: Object.entries(st.sessions).map(([id, x]) => ({ id, title: x.title, updated: 1, messages: x.messages.length, ...x.einstellung })) });
     if (pfad === "/api/chat/einstellung") {
-      const gemerkt = st.sessions[q.get("session_id")]?.einstellung || { model: "", reasoning: "" };
+      const sess = st.sessions[q.get("session_id")];
+      const art = sess ? sess.art || "" : q.get("art") !== null ? q.get("art") : LEIT ? "leitstand" : "";
+      if (art === "leitstand")
+        return json({ art, art_fest: !!sess, leitstand: leit, provider: "claude-code", standard_modell: "",
+          modelle: ["opus", "sonnet", "haiku"], model: sess?.einstellung.model || "", reasoning: sess?.einstellung.reasoning || "",
+          wirksam: q.get("model") || "", stufen: ["low", "medium", "high", "xhigh", "max"], stufen_bekannt: true });
+      const gemerkt = sess?.einstellung || { model: "", reasoning: "" };
       const wirksam = q.get("model") || gemerkt.model || STANDARD;
-      return json({ provider: "ollama", standard_modell: STANDARD, modelle: ["glm-5.2:cloud", STANDARD, "kimi-k3:cloud", "stumm:latest"],
+      return json({ art: "", art_fest: !!sess, leitstand: leit, provider: "ollama", standard_modell: STANDARD, modelle: ["glm-5.2:cloud", STANDARD, "kimi-k3:cloud", "stumm:latest"],
         ...gemerkt, wirksam, stufen: stufenVon(wirksam), stufen_bekannt: true });
     }
     if (pfad === "/api/chat/stream") {
-      const id = body.session_id || "neu1";
-      const modell = body.model || STANDARD;
-      const antwort = { role: "assistant", text: `Antwort von ${modell}`, toolCalls: [{ name: "inbox" }], modell, stufe: body.reasoning || "" };
-      st.sessions[id] = st.sessions[id] || { title: body.message.slice(0, 40), messages: [], einstellung: { model: "", reasoning: "" } };
+      const id = body.session_id || `neu${Object.keys(st.sessions).filter((k) => k.startsWith("neu")).length + 1}`;
+      const art = st.sessions[id] ? st.sessions[id].art || "" : body.art ?? (LEIT ? "leitstand" : "");
+      const leitAntwort = art === "leitstand";
+      const modell = leitAntwort ? "claude-" + (body.model || "opus") + "-5-5" : body.model || STANDARD;
+      const antwort = { role: "assistant", text: `Antwort von ${modell}`, toolCalls: [{ name: leitAntwort ? "send_task" : "inbox" }], modell, stufe: body.reasoning || "",
+        ...(leitAntwort ? { maschine: "werkstatt", kosten: 0.0312, sitzung: "9a2d20b8-b893-43c0-8867-a80963446b17" } : {}) };
+      st.sessions[id] = st.sessions[id] || { title: body.message.slice(0, 40), messages: [], einstellung: { model: "", reasoning: "" }, art };
       st.sessions[id].messages.push({ role: "user", text: body.message }, antwort);
       st.sessions[id].einstellung = { model: body.model || "", reasoning: body.reasoning || "" };
       merke();
       const ereignisse = [
         { type: "start", stream_id: "strom1", session_id: id },
         { type: "tool", name: "inbox" },
-        { type: "done", session_id: id, reply: antwort.text, tool_calls: [{ name: "inbox", input: {} }], modell, stufe: antwort.stufe, stufe_ignoriert: false },
+        { type: "done", session_id: id, reply: antwort.text, tool_calls: [{ name: antwort.toolCalls[0].name, input: {} }], modell, stufe: antwort.stufe, stufe_ignoriert: false,
+          maschine: antwort.maschine, kosten: antwort.kosten, sitzung: antwort.sitzung },
       ];
       const kodierer = new TextEncoder();
+      // Leitstand braucht eine Freigabe: der Strom wartet, bis sie entschieden ist
+      const brauchtFreigabe = leitAntwort && body.message.includes("freigabe");
+      if (brauchtFreigabe)
+        st.freigaben = [{ id: "frei-000000000001", agent: "orchestrator", tool: "Bash", text: "echo hallo > probe.txt", status: "offen" }];
       const strom = new ReadableStream({
-        start(c) {
-          for (const e of ereignisse) c.enqueue(kodierer.encode(`data: ${JSON.stringify(e)}\n\n`));
+        async start(c) {
+          c.enqueue(kodierer.encode(`data: ${JSON.stringify(ereignisse[0])}\n\n`));
+          while (brauchtFreigabe && st.freigaben.some((f) => f.status === "offen"))
+            await new Promise((r) => setTimeout(r, 100));
+          if (brauchtFreigabe) ereignisse[2].reply = `Freigabe ${st.freigaben[0].status}`;
+          for (const e of ereignisse.slice(1)) c.enqueue(kodierer.encode(`data: ${JSON.stringify(e)}\n\n`));
           c.close();
         },
       });
@@ -960,7 +1006,7 @@ if (welches === "terminal") {
     }
     if (m && !m[2] && methode === "GET") {
       const x = st.sessions[m[1]];
-      return x ? json({ session_id: m[1], messages: x.messages, einstellung: x.einstellung }) : json({ detail: "gibt es nicht" }, 404);
+      return x ? json({ session_id: m[1], messages: x.messages, einstellung: { ...x.einstellung, art: x.art || "" } }) : json({ detail: "gibt es nicht" }, 404);
     }
     return json({});
   };

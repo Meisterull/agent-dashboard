@@ -135,3 +135,275 @@ async def richte_ein(maschine: str, workdir: str, port: int | None = None,
     return {**einstellung(), "geprueft": {"ordner": werte["ordner"].strip(),
                                           "claude": werte["claude"].strip(),
                                           "version": gesundheit.versions_text(werte.get("version"))}}
+
+
+# --- Brücke: je Chat-Nachricht ein Claude-Code-Lauf -------------------------
+
+MODELLE = ["opus", "sonnet", "haiku"]          # Aliase, die Claude Code kennt
+STUFEN = ["low", "medium", "high", "xhigh", "max"]
+ERLAUBT = "mcp__dashboard,Read,Glob,Grep"      # frei; alles andere → Freigabe
+LEERLAUF_S = 20 * 60                           # > Freigabe-Frist (15 min)
+WANDUHR_S = 2 * 3600
+PID_ORDNER = ".agent-dashboard/leitstand"
+
+SYSTEM = """Du bist der Leitstand des Agent-Dashboards und trittst dort als `orchestrator` auf.
+Der MCP-Server `dashboard` ist dein Werkzeugkasten (list_agents, send_task, send_message, ask,
+answer, inbox, mark_read, read_responses, remind, thread_status …). Deine Identität ergibt sich aus
+dem Kanal — `sender` und `agent` nie angeben.
+Der Mensch spricht mit dir über den Chat im Dashboard. Aufträge an andere Maschinen gibst du mit
+send_task; Ergebnisse, Rückfragen und Nachrichten der Agenten landen in deinem Postfach, neue Post
+wird dir auch als Nachricht zugestellt — dann mit inbox() lesen, bearbeiten, mit mark_read
+abhaken. Melde nur, was wirklich zurückkam.
+Auf dieser Maschine ist Lesen frei. Schreiben und Befehle braucht die Freigabe des Menschen: das
+Dashboard fragt ihn, warte die Entscheidung ab und umgehe eine Ablehnung nie.
+Antworte auf Deutsch und knapp: was du veranlasst hast und was noch offen ist."""
+
+
+def befehl(e: dict[str, Any], lauf_id: str, sitzung: str | None = None,
+           modell: str = "", stufe: str = "") -> str:
+    """Die EINE Shell-Zeile für die Maschine. Der Text der Nachricht kommt
+    über stdin (keine Kommandozeile, keine Quoting-Fallen); die PID landet in
+    einer Datei — Abbrechen tötet den Prozess darüber, denn ohne PTY kommt
+    beim Schließen des Kanals kein SIGHUP an (s. Automatik)."""
+    import json as _json
+    import shlex
+
+    from app import gesundheit
+
+    if not re.fullmatch(r"[0-9a-f]{8,64}", lauf_id):
+        raise LeitstandFehler("ungültige Lauf-Kennung")
+    mcp = _json.dumps({"mcpServers": {"dashboard": {"type": "http", "url": mcp_url()}}})
+    teile = ["--print", "--verbose", "--output-format", "stream-json",
+             "--strict-mcp-config", "--mcp-config", mcp,
+             "--allowed-tools", ERLAUBT,
+             "--permission-prompt-tool", "mcp__dashboard__freigabe",
+             "--append-system-prompt", SYSTEM]
+    if sitzung:
+        if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", sitzung):
+            raise LeitstandFehler("ungültige Sitzungs-Kennung")
+        teile += ["--resume", sitzung]
+    if modell:
+        if modell not in MODELLE:
+            raise LeitstandFehler(f"Modell für den Leitstand: {', '.join(MODELLE)}")
+        teile += ["--model", modell]
+    if stufe:
+        if stufe not in STUFEN:
+            raise LeitstandFehler(f"Stufe für den Leitstand: {', '.join(STUFEN)}")
+        teile += ["--effort", stufe]
+    pid = f'"$HOME/{PID_ORDNER}/{lauf_id}.pid"'
+    # Die Freigabe wartet bis zu ihrer Frist auf den Menschen; Claude Code
+    # bricht ein stilles MCP-Tool sonst nach 300 s ab (gemessen 2.1.337).
+    from app import freigaben
+    still_ms = (int(freigaben.einstellung(ORCHESTRATOR)["timeout"]) + 120) * 1000
+    return (gesundheit._FINDE
+            + 'if [ -z "$CL" ]; then echo "claude nicht gefunden" >&2; exit 3; fi; '
+            + f'mkdir -p "$HOME/{PID_ORDNER}"; '
+            + f'cd {shlex.quote(e["workdir"])} || exit 3; '
+            + f'echo $$ > {pid}; export CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT={still_ms}; '
+            + 'exec "$CL" ' + " ".join(shlex.quote(t) for t in teile))
+
+
+def kurzname(tool: str) -> str:
+    return tool[len("mcp__dashboard__"):] if tool.startswith("mcp__dashboard__") else tool
+
+
+def werte_ereignisse(zeilen: list[dict[str, Any]]) -> dict[str, Any]:
+    """stream-json eines Laufs → Ergebnis für den Chat."""
+    init = next((z for z in zeilen if z.get("type") == "system" and z.get("subtype") == "init"), {})
+    result = next((z for z in reversed(zeilen) if z.get("type") == "result"), None)
+    texte, aufrufe = [], []
+    for z in zeilen:
+        if z.get("type") != "assistant":
+            continue
+        for b in (z.get("message") or {}).get("content") or []:
+            if b.get("type") == "text" and b.get("text"):
+                texte.append(b["text"])
+            elif b.get("type") == "tool_use":
+                aufrufe.append({"id": b.get("id") or "", "name": kurzname(str(b.get("name") or "?")),
+                                "input": b.get("input") or {}})
+    aus = {"modell": init.get("model") or "", "session_id": (result or init).get("session_id") or "",
+           "tool_calls": aufrufe, "assistant": bool(texte or aufrufe)}
+    if result is None:
+        aus.update(text="\n".join(texte), fehler="Der Lauf endete ohne Ergebnis.")
+        return aus
+    aus["kosten"] = result.get("total_cost_usd")
+    aus["verweigert"] = [kurzname(str(d.get("tool_name"))) for d in result.get("permission_denials") or []]
+    if result.get("is_error"):
+        grund = result.get("result") or "; ".join(result.get("errors") or []) or result.get("subtype")
+        aus.update(text="\n".join(texte), fehler=str(grund or "Fehler"))
+    else:
+        aus["text"] = result.get("result") or "\n".join(texte)
+    return aus
+
+
+async def lauf(text: str, sitzung: str | None = None, modell: str = "", stufe: str = "",
+               on_tool=None, ist_abgebrochen=None, lauf_id: str | None = None,
+               _erneut: bool = True) -> dict[str, Any]:
+    """Eine Chat-Nachricht auf der Leitstand-Maschine bearbeiten lassen.
+
+    Rückgabe wie `werte_ereignisse`, dazu `abgebrochen`. Scheitert `--resume`
+    sofort und ohne jede Antwort (Transkript auf der Maschine weg), läuft die
+    Nachricht EINMAL in einer neuen Sitzung — nie nach echter Arbeit."""
+    import asyncio
+    import json as _json
+    import secrets
+    import time
+
+    from app import remote_files
+
+    e = einstellung()
+    if not e["an"]:
+        raise LeitstandFehler("Es ist kein Leitstand eingerichtet (Einstellungen → Leitstand).")
+    lauf_id = lauf_id or secrets.token_hex(8)
+    zeile = befehl(e, lauf_id, sitzung, modell, stufe)
+    zeilen: list[dict[str, Any]] = []
+    abgebrochen = False
+    fehlertext = ""
+    try:
+        async with remote_files._nutze(e["maschine"]) as v:
+            proc = await v.conn.create_process(zeile, encoding="utf-8")
+            proc.stdin.write(text)
+            proc.stdin.write_eof()
+
+            async def toete() -> None:
+                try:
+                    await v.conn.run(f'kill -TERM "$(cat "$HOME/{PID_ORDNER}/{lauf_id}.pid")" 2>/dev/null; '
+                                     f'rm -f "$HOME/{PID_ORDNER}/{lauf_id}.pid"', check=False, timeout=15)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            start = letzte = time.monotonic()
+            while True:
+                if ist_abgebrochen is not None and ist_abgebrochen():
+                    abgebrochen = True
+                    await toete()
+                    break
+                try:
+                    roh = await asyncio.wait_for(proc.stdout.readline(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    jetzt = time.monotonic()
+                    if jetzt - letzte > LEERLAUF_S or jetzt - start > WANDUHR_S:
+                        fehlertext = "Der Lauf wurde angehalten (zu lange ohne Lebenszeichen)."
+                        await toete()
+                        break
+                    continue
+                if not roh:
+                    break
+                letzte = time.monotonic()
+                try:
+                    z = _json.loads(roh)
+                except ValueError:
+                    continue
+                if not isinstance(z, dict):
+                    continue
+                zeilen.append(z)
+                if z.get("type") == "assistant" and on_tool is not None:
+                    for b in (z.get("message") or {}).get("content") or []:
+                        if b.get("type") == "tool_use":
+                            await on_tool(kurzname(str(b.get("name") or "?")))
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+            if not zeilen:
+                try:
+                    fehlertext = fehlertext or (await asyncio.wait_for(proc.stderr.read(), 5) or "").strip()[-500:]
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                await v.conn.run(f'rm -f "$HOME/{PID_ORDNER}/{lauf_id}.pid"', check=False, timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+    except LeitstandFehler:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise LeitstandFehler(f"Die Leitstand-Maschine ist nicht erreichbar: {exc}") from exc
+    aus = werte_ereignisse(zeilen)
+    aus["abgebrochen"] = abgebrochen
+    if fehlertext and not zeilen:
+        aus["fehler"] = fehlertext
+    if (sitzung and _erneut and not abgebrochen and aus.get("fehler") and not aus["assistant"]):
+        neu = await lauf(text, None, modell, stufe, on_tool, ist_abgebrochen, None, _erneut=False)
+        neu["neu_begonnen"] = True
+        return neu
+    return aus
+
+
+# --- Neue Post von selbst zustellen ------------------------------------------
+# Neues im Orchestrator-Postfach (Ergebnisse, Rückfragen, Nachrichten der
+# Agenten) geht gebündelt als nächste Nachricht an die zuletzt benutzte
+# Leitstand-Unterhaltung — nie während dort ein Lauf läuft, höchstens
+# ZUSTELL_MAX_JE_STUNDE-mal je Stunde (Muster Weckruf, #36).
+ZUSTELL_MAX_JE_STUNDE = 6
+POST_DATEI = ".leitstand_post.json"
+_BEZEICHNUNG = {"task": "Auftrag", "message": "Nachricht", "question": "Rückfrage",
+                "answer": "Antwort", "response": "Ergebnis"}
+
+
+def _post_stand(root) -> dict[str, Any]:
+    import json as _json
+    from pathlib import Path
+    try:
+        d = _json.loads((Path(root) / ORCHESTRATOR / POST_DATEI).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _post_merken(root, stand: dict[str, Any]) -> None:
+    from pathlib import Path
+
+    from app.mailbox import atomic_write_json
+    ordner = Path(root) / ORCHESTRATOR
+    ordner.mkdir(parents=True, exist_ok=True)
+    stand["gemeldet"] = list(stand.get("gemeldet") or [])[-2000:]
+    atomic_write_json(ordner / POST_DATEI, stand)
+
+
+def neue_post(root, beim_ersten_mal_nur_merken: bool = True) -> list[dict[str, Any]]:
+    """Was im Orchestrator-Postfach liegt und noch nie zugestellt wurde.
+    System-Notizen (`weckt: false`) und Erinnerungs-Kopien zählen nicht.
+    Beim allerersten Blick wird der Bestand nur gemerkt — eingeschaltet
+    wird für NEUE Post, nicht für alles, was seit Wochen liegt."""
+    from app.mailbox import Mailbox
+    stand = _post_stand(root)
+    eintraege = [e for e in Mailbox(root, ORCHESTRATOR).read_inbox()
+                 if e.get("id") and e.get("weckt") is not False and not e.get("erinnerung_mensch")]
+    if "gemeldet" not in stand and beim_ersten_mal_nur_merken:
+        _post_merken(root, {**stand, "gemeldet": [e["id"] for e in eintraege]})
+        return []
+    bekannt = set(stand.get("gemeldet") or [])
+    neu = [e for e in eintraege if e["id"] not in bekannt]
+    return sorted(neu, key=lambda e: (str(e.get("created_at") or ""), e["id"]))   # nach Eingang
+
+
+def darf_zustellen(root, jetzt: float | None = None) -> bool:
+    import time
+    jetzt = time.time() if jetzt is None else jetzt
+    return sum(1 for z in _post_stand(root).get("zustellungen") or []
+               if jetzt - float(z) < 3600) < ZUSTELL_MAX_JE_STUNDE
+
+
+def zugestellt(root, eintraege: list[dict[str, Any]], jetzt: float | None = None) -> None:
+    import time
+    jetzt = time.time() if jetzt is None else jetzt
+    stand = _post_stand(root)
+    stand["gemeldet"] = list(stand.get("gemeldet") or []) + [e["id"] for e in eintraege]
+    stand["zustellungen"] = [z for z in stand.get("zustellungen") or [] if jetzt - float(z) < 3600] + [jetzt]
+    _post_merken(root, stand)
+
+
+def post_text(eintraege: list[dict[str, Any]]) -> str:
+    """Die Nachricht an die Sitzung: knapp, mit ID und Absender — den Rest
+    holt sie mit inbox()."""
+    zeilen = [f"📬 Neue Post im Orchestrator-Postfach ({len(eintraege)}):"]
+    for e in eintraege[:15]:
+        text = " ".join(str(e.get("text") or e.get("result") or e.get("instruction")
+                            or e.get("question") or "").split())
+        zeilen.append(f"- {_BEZEICHNUNG.get(str(e.get('kind') or 'message'), e.get('kind'))} "
+                      f"{e['id']} von {e.get('sender') or '?'}: {text[:160]}")
+    if len(eintraege) > 15:
+        zeilen.append(f"- … und {len(eintraege) - 15} weitere")
+    zeilen.append("Lies sie mit inbox(), bearbeite sie und hake Erledigtes mit mark_read ab. "
+                  "Sag mir kurz, was angekommen ist und was du veranlasst hast.")
+    return "\n".join(zeilen)

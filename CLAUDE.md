@@ -231,6 +231,7 @@ cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennu
 #   tests/test_gesundheit_browser.cjs    Gesundheits-Übersicht (#77): Ampeln, eine Abfrage, Update-Knopf (?panel=agenten)
 #   tests/test_einrichtung_browser.cjs   Einrichtungs-Assistent (#79): sechs Schritte, Token-Weg, geänderter Host-Key (?panel=einrichtung)
 #   tests/test_chat_browser.cjs          Chat (#80 A): Modell + Reasoning je Unterhaltung, Angabe an jeder Antwort (?panel=chat)
+#   tests/test_leitstand_browser.cjs     Leitstand im Chat (#80 B): Wer antwortet, Freigabe, Zustellung (?panel=chat&leitstand=1)
 
 # Backend (braucht: pip install -r backend/requirements.txt + ANTHROPIC_API_KEY)
 cd backend && python -m mcp_server             # Tools, :9000
@@ -250,6 +251,7 @@ cd backend && python -m tests.test_issue_67        # Zustellung in die Terminal-
 cd backend && python -m tests.test_issue_67_tmux   # dasselbe im Prüfstand: echtes tmux + nachgebautes Claude Code
 cd backend && python -m tests.test_issues_69_76    # Issues #69–#76 (Pflege, Tagesbilanz, Erinnerungen an den Menschen, Effort, Kostendeckel)
 cd backend && python -m tests.test_issues_73_80    # Issues #73–#80 (Einstellungen, Profil, Subagenten, Gesundheit, Verbrauchsmeldung, Assistent, Chat-Wahl)
+cd backend && python -m tests.test_leitstand       # Leitstand (#80 B): Kanal, Tunnel, Befehlszeile, Brücke, Post-Zustellung
 
 # Ganzer Stack
 docker compose up --build                      # nginx+api+mcp(+tunnel) via supervisord
@@ -828,7 +830,31 @@ Probe-Prozess — das Muster, wenn keine echte entfernte Maschine zur Hand ist.
   angenommen, `/api/show` nennt die Fähigkeit `thinking`. **Falle:** Ausnahmen aus dem Chat-Turn
   kommen von der MCP-Session als ExceptionGroup verpackt an — immer `llm.fehler_kern(exc)` fragen
   (sonst geht der Satz des Providers verloren und ein Nutzer-Abbruch zählt als Fehler).
-  **Teil B (Leitstand: Chat als Fenster auf eine echte Claude-Code-Sitzung) ist NICHT gebaut.**
+- **#80 Teil B, Leitstand** (`app/leitstand.py`, Einstellungen → Leitstand, per /ausfragen
+  abgenommen 06.12.2026): im Chat antwortet eine echte Claude-Code-Sitzung auf EINER festen
+  SSH-Maschine, als `orchestrator`. Je Unterhaltung wählbar (Vorgabe: Leitstand, sobald
+  eingerichtet), danach fest (`chat.db`: `art`, `leitstand_sid`).
+  **Kanal:** `mcp_scope.agenten_fuer_kanaele()` hängt einen Eintrag `orchestrator` (Typ
+  `leitstand`, alle Tools) an — nicht in `load_agents_full`, taucht also nirgends als Agent auf;
+  über HTTPS nicht erreichbar (kein Token). Der Tunnel legt ihn NUR auf die Leitstand-Maschine,
+  eigener Port (Standard 9099). **Brücke:** je Nachricht EIN `claude --print --output-format
+  stream-json [--resume <sid>]` per SSH (`leitstand.befehl`): Text über stdin,
+  `--strict-mcp-config` nur mit dem Orchestrator-Kanal als `dashboard`, `--allowed-tools
+  mcp__dashboard,Read,Glob,Grep`, alles andere über `--permission-prompt-tool
+  mcp__dashboard__freigabe` (Freigaben des Orchestrators schaltet `richte_ein` ein; Anfrage im
+  Banner UND im Chat). Abbrechen tötet den Prozess über `~/.agent-dashboard/leitstand/<id>.pid`
+  (ohne PTY kein SIGHUP). Scheitert `--resume` sofort ohne Antwort, EINMAL neu — nie nach Arbeit.
+  Anhänge gehen per SFTP in den Eingang der Maschine. **Post:** `_leitstand_post_schleife`
+  (`LEITSTAND_POST_TAKT` 30 s) stellt neue Orchestrator-Post gebündelt an die zuletzt benutzte
+  Leitstand-Unterhaltung zu (Schalter 📬 / `leitstand.post`), nie während eines Laufs, höchstens
+  6× je Stunde, Bestand beim ersten Blick nur gemerkt (`<mailbox orchestrator>/.leitstand_post.json`);
+  der Chat lädt offene Leitstand-Unterhaltungen alle 10 s leise nach.
+  **Gemessen (Claude Code 2.1.337, 07.12.2026), gilt auch für die Automatik-Freigaben (#56):**
+  ein Permission-Prompt-Tool muss GENAU einen Textblock liefern — FastMCP legte zum
+  str-Rückgabewert `structuredContent` dazu, Claude Code lehnte ab („Expected a single text
+  block") → `freigabe` mit `structured_output=False`; und Claude Code bricht ein MCP-Tool nach
+  300 s Stille ab → `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` = Freigabe-Frist + 120 s (Watcher-Kind
+  und Leitstand-Lauf). Echt geprüft gegen echtes Claude Code (Haiku) über einen Loopback-SSH-Server.
 
 Offen nach dem Deploy (nicht live geprüft): alles, was eine echte entfernte Maschine braucht —
 Schreiben in deren `~/.claude/settings.json` (#75/#78/#74), Gesundheits-Abfrage und Assistent gegen

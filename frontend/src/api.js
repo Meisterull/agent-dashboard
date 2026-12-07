@@ -558,17 +558,20 @@ const ANTWORT_FRIST_S = 30;
 // Leitstand (Issue #80 B)
 export const getLeitstand = () => jget("/api/leitstand");
 export const setLeitstand = (daten) => jsend("/api/leitstand", "PUT", daten);
+export const setLeitstandPost = (an) => jsend("/api/leitstand/post", "PUT", { an });
 // Modell + Reasoning-Stufe je Unterhaltung (Issue #80)
-export const getChatEinstellung = (sessionId, model) => {
+export const getChatEinstellung = (sessionId, model, art) => {
   const q = new URLSearchParams();
   if (sessionId) q.set("session_id", sessionId);
   if (model) q.set("model", model);
+  // Wer antwortet (#80 B) — nur für eine noch nicht begonnene Unterhaltung
+  if (art !== undefined && art !== null) q.set("art", art);
   return jget(`/api/chat/einstellung${q.size ? `?${q}` : ""}`);
 };
 export const setChatEinstellung = (sessionId, wahl) =>
   jsend(`/api/chat/${encodeURIComponent(sessionId)}/einstellung`, "PUT", wahl);
 
-export async function streamChat(message, sessionId, { onStart, onTool, files, model, reasoning } = {}) {
+export async function streamChat(message, sessionId, { onStart, onTool, files, model, reasoning, art } = {}) {
   const abbruch = new AbortController();
   const frist = setTimeout(() => abbruch.abort(), ANTWORT_FRIST_S * 1000);
   let res;
@@ -578,7 +581,7 @@ export async function streamChat(message, sessionId, { onStart, onTool, files, m
       headers: { "content-type": "application/json" },
       // model/reasoning (Issue #80): "" = Standard, weggelassen = was an der
       // Unterhaltung gemerkt ist
-      body: JSON.stringify({ message, session_id: sessionId, files: files || [], model, reasoning }),
+      body: JSON.stringify({ message, session_id: sessionId, files: files || [], model, reasoning, art }),
       signal: abbruch.signal,
     });
   } catch (e) {
@@ -627,6 +630,10 @@ export async function streamChat(message, sessionId, { onStart, onTool, files, m
           modell: d.modell || "",
           stufe: d.stufe || "",
           stufeIgnoriert: !!d.stufe_ignoriert,
+          // Leitstand (#80 B)
+          maschine: d.maschine || "",
+          kosten: d.kosten,
+          sitzung: d.sitzung || "",
         };
       else if (d.type === "aborted") return { sessionId: d.session_id, aborted: true };
       else if (d.type === "error") throw new Error(d.detail || t("Orchestrator-Fehler"));

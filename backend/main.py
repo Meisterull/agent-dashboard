@@ -309,6 +309,56 @@ async def _erinnerungen_schleife() -> None:
         await asyncio.sleep(ERINNERUNG_TAKT)
 
 
+# --- Leitstand: neue Post von selbst zustellen (Issue #80 B) -----------------
+LEITSTAND_POST_TAKT = float(os.environ.get("LEITSTAND_POST_TAKT", "30"))
+_leitstand_post_task: asyncio.Task | None = None
+
+
+async def leitstand_post_runde() -> str:
+    """Eine Runde: Rückgabe, was geschah (für Log und Tests)."""
+    ls = await asyncio.to_thread(leitstand.einstellung)
+    if not (ls["an"] and ls["post"]):
+        return "aus"
+    sid = await asyncio.to_thread(chat_store.letzte_leitstand_session)
+    neu = await asyncio.to_thread(leitstand.neue_post, MAILBOXES)
+    if not sid or not neu:
+        return "nichts"
+    lock = _lock_for(sid)
+    if lock.locked():
+        return "laeuft"            # nie in einen laufenden Lauf hinein
+    if not await asyncio.to_thread(leitstand.darf_zustellen, MAILBOXES):
+        return "deckel"
+    # erst merken, dann zustellen: ein Absturz mittendrin darf nicht doppelt zustellen
+    await asyncio.to_thread(leitstand.zugestellt, MAILBOXES, neu)
+    text = leitstand.post_text(neu)
+    async with lock:
+        messages = await asyncio.to_thread(chat_store.load, sid)
+        messages.append({"role": "user", "content": text, "zustellung": True})
+        gemerkt = await asyncio.to_thread(chat_store.einstellung, sid)
+        await _leitstand_turn(sid, messages, ChatIn(message=text, session_id=sid),
+                              gemerkt["model"], gemerkt["reasoning"])
+    return f"zugestellt:{len(neu)}"
+
+
+async def _leitstand_post_schleife() -> None:
+    gemeldet = ""
+    while True:
+        try:
+            ergebnis = await leitstand_post_runde()
+            if ergebnis.startswith("zugestellt") or (ergebnis == "deckel" and gemeldet != "deckel"):
+                print(f"{_log_zeit()} [leitstand] Post: {ergebnis}", flush=True)
+            gemeldet = ergebnis
+        except Exception as exc:  # noqa: BLE001 — die Schleife darf nie sterben
+            print(f"{_log_zeit()} [leitstand] Post-Zustellung: {exc}", flush=True)
+        await asyncio.sleep(LEITSTAND_POST_TAKT)
+
+
+@app.on_event("startup")
+async def _leitstand_post_start() -> None:
+    global _leitstand_post_task
+    _leitstand_post_task = asyncio.create_task(_leitstand_post_schleife())
+
+
 @app.on_event("startup")
 async def _erinnerungen_start() -> None:
     global _erinnerung_task
@@ -446,6 +496,10 @@ class ChatIn(BaseModel):
     # der Unterhaltung gemerkt ist, "" = Standard aus den Einstellungen.
     model: str | None = None
     reasoning: str | None = None
+    # Wer antwortet (Issue #80 B): "leitstand" | "" (eingebauter Orchestrator).
+    # Gilt nur für eine NEUE Unterhaltung; None = Vorgabe (Leitstand, wenn
+    # eingerichtet). Danach steht es an der Unterhaltung fest.
+    art: str | None = None
 
 
 def _chat_text(body: "ChatIn") -> str:
@@ -483,6 +537,104 @@ def _pruefe_chat_wahl(model: str | None, reasoning: str | None) -> None:
         raise HTTPException(400, "Modell: nur Buchstaben, Ziffern und . _ : / @ - (höchstens 200 Zeichen).")
     if reasoning and not llm.reasoning_ok(reasoning):
         raise HTTPException(400, f"Reasoning-Stufe: {', '.join(llm.REASONING_STUFEN)} — oder leer für den Standard.")
+
+
+async def _chat_art(body: "ChatIn") -> str:
+    """Wer antwortet: an einer bestehenden Unterhaltung fest, bei einer neuen
+    die Wahl bzw. die Vorgabe (Leitstand, sobald einer eingerichtet ist)."""
+    stand = await asyncio.to_thread(chat_store.leitstand_stand, body.session_id)
+    ls = await asyncio.to_thread(leitstand.einstellung)
+    if stand["neu"]:
+        art = body.art if body.art is not None else ("leitstand" if ls["an"] else "")
+    else:
+        art = stand["art"]
+    if art not in ("", "leitstand"):
+        raise HTTPException(400, 'art: "leitstand" oder leer.')
+    if art == "leitstand":
+        if not ls["an"]:
+            raise HTTPException(400, "Es ist kein Leitstand eingerichtet (Einstellungen → Leitstand).")
+        if body.model and body.model not in leitstand.MODELLE:
+            raise HTTPException(400, f"Modell für den Leitstand: {', '.join(leitstand.MODELLE)} — oder leer.")
+        if body.reasoning and body.reasoning not in leitstand.STUFEN:
+            raise HTTPException(400, f"Stufe für den Leitstand: {', '.join(leitstand.STUFEN)} — oder leer.")
+    return art
+
+
+class _Lesequelle:
+    """Lokale Datei als asynchrone Quelle für remote_files.eingang_upload."""
+
+    def __init__(self, f) -> None:
+        self.f = f
+
+    async def read(self, n: int) -> bytes:
+        return await asyncio.to_thread(self.f.read, n)
+
+
+async def _leitstand_text(body: "ChatIn", maschine: str) -> str:
+    """Nachricht für den Leitstand; Anhänge kommen vorher in den Eingang der
+    Leitstand-Maschine (~/.agent-dashboard/eingang/…) — dort liest die Sitzung."""
+    pfade = []
+    for rel in (body.files or [])[:20]:
+        try:
+            p = ws_files._safe(str(rel))
+            if not p.is_file() or p.relative_to(ws_files.WORKSPACE).parts[0] != "uploads":
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        with open(p, "rb") as f:
+            try:
+                erg = await remote_files.eingang_upload(maschine, p.name, _Lesequelle(f))
+            except RemoteFilesError as exc:
+                raise leitstand.LeitstandFehler(str(exc)) from exc
+        pfade.append(f"- {erg['path']} ({_medientyp(p.name)})")
+    if not pfade:
+        return body.message
+    return (body.message + ("\n\n" if body.message else "")
+            + "Anhänge (liegen auf dieser Maschine):\n" + "\n".join(pfade))
+
+
+async def _leitstand_turn(session_id: str, messages: list[dict], body: "ChatIn",
+                          wahl_modell: str, wahl_stufe: str, on_tool=None,
+                          ist_abgebrochen=None, lauf_id: str | None = None) -> dict:
+    """Eine Nachricht an die Leitstand-Sitzung (Issue #80 B). `messages` ist
+    der gespeicherte Verlauf samt der neuen user-Nachricht; er wird hier
+    fortgeschrieben und gespeichert. Rückgabe wie run_turn plus Extras."""
+    ls = await asyncio.to_thread(leitstand.einstellung)
+    stand = await asyncio.to_thread(chat_store.leitstand_stand, session_id)
+    try:
+        text = await _leitstand_text(body, ls["maschine"])
+        messages[-1]["content"] = text
+        erg = await leitstand.lauf(text, stand["sid"] or None, wahl_modell, wahl_stufe,
+                                   on_tool, ist_abgebrochen, lauf_id)
+    except leitstand.LeitstandFehler:
+        await asyncio.to_thread(chat_store.save, session_id, messages)
+        await asyncio.to_thread(chat_store.setze_leitstand, session_id, "leitstand")
+        await asyncio.to_thread(chat_store.setze_einstellung, session_id, wahl_modell, wahl_stufe)
+        raise
+    inhalt = erg.get("text") or ""
+    if erg.get("abgebrochen"):
+        inhalt = (inhalt + "\n\n" if inhalt else "") + "_(abgebrochen)_"
+    elif erg.get("fehler"):
+        inhalt = (inhalt + "\n\n" if inhalt else "") + f"⚠ {erg['fehler']}"
+    if erg.get("neu_begonnen"):
+        inhalt = "_(Die bisherige Sitzung gab es auf der Maschine nicht mehr — neu begonnen.)_\n\n" + inhalt
+    eintrag = {"role": "assistant", "content": inhalt,
+               "tool_calls": erg.get("tool_calls") or [],
+               "modell": erg.get("modell") or wahl_modell or "", "reasoning": wahl_stufe,
+               "maschine": ls["maschine"], "kosten": erg.get("kosten"),
+               "sitzung": erg.get("session_id") or stand["sid"],
+               "verweigert": erg.get("verweigert") or []}
+    messages.append(eintrag)
+    await asyncio.to_thread(chat_store.save, session_id, messages)
+    await asyncio.to_thread(chat_store.setze_leitstand, session_id, "leitstand",
+                            erg.get("session_id") or stand["sid"] or "")
+    await asyncio.to_thread(chat_store.setze_einstellung, session_id, wahl_modell, wahl_stufe)
+    return {"text": inhalt, "tool_calls": [{"name": c["name"], "input": c["input"]}
+                                           for c in eintrag["tool_calls"]],
+            "modell": eintrag["modell"], "reasoning": wahl_stufe,
+            "abgebrochen": bool(erg.get("abgebrochen")), "leitstand": True,
+            "maschine": ls["maschine"], "kosten": erg.get("kosten"), "sitzung": eintrag["sitzung"],
+            "workdir": ls["workdir"]}
 
 
 async def _chat_cfg(session_id: str | None, model: str | None,
@@ -1271,6 +1423,20 @@ async def requeue_task(agent: str, task_id: str) -> dict:
 
 @app.post("/api/chat", response_model=ChatOut)
 async def chat(body: ChatIn) -> ChatOut:
+    if await _chat_art(body) == "leitstand":
+        session_id = body.session_id or uuid.uuid4().hex
+        gemerkt = await asyncio.to_thread(chat_store.einstellung, body.session_id)
+        modell = gemerkt["model"] if body.model is None else body.model
+        stufe = gemerkt["reasoning"] if body.reasoning is None else body.reasoning
+        async with _lock_for(session_id):
+            messages = await asyncio.to_thread(chat_store.load, session_id)
+            messages.append({"role": "user", "content": body.message})
+            try:
+                erg = await _leitstand_turn(session_id, messages, body, modell or "", stufe or "")
+            except leitstand.LeitstandFehler as exc:
+                raise HTTPException(502, f"Leitstand: {exc}") from exc
+        return ChatOut(session_id=session_id, reply=erg["text"], tool_calls=erg["tool_calls"],
+                       modell=erg["modell"], stufe=erg["reasoning"])
     # Env-Default + Live-Override aus den Settings (Modellwahl im Dashboard),
     # darüber die Wahl dieser Unterhaltung (Issue #80).
     cfg, wahl_modell, wahl_stufe = await _chat_cfg(body.session_id, body.model, body.reasoning)
@@ -1310,13 +1476,25 @@ async def chat_sessions() -> dict:
 
 
 @app.get("/api/chat/einstellung")
-async def chat_einstellung(session_id: str | None = None, model: str | None = None) -> dict:
+async def chat_einstellung(session_id: str | None = None, model: str | None = None,
+                           art: str | None = None) -> dict:
     """Alles für den Knopf im Chat-Kopf (Issue #80): Modelle des Providers,
     der Standard, was an der Unterhaltung gemerkt ist — und welche Stufen das
     wirksame Modell annimmt. `model` fragt die Stufen eines anderen Modells
     ab (beim Umschalten im Dialog), ohne etwas zu speichern.
     Steht VOR /api/chat/{session_id}, sonst hielte FastAPI „einstellung" für
     eine Unterhaltung."""
+    ls = await asyncio.to_thread(leitstand.einstellung)
+    stand = await asyncio.to_thread(chat_store.leitstand_stand, session_id)
+    art_jetzt = (art if art is not None else ("leitstand" if ls["an"] else "")) if stand["neu"] else stand["art"]
+    leit = {"an": ls["an"], "maschine": ls["maschine"], "workdir": ls["workdir"]}
+    if art_jetzt == "leitstand":
+        gemerkt = await asyncio.to_thread(chat_store.einstellung, session_id)
+        return {"art": "leitstand", "art_fest": not stand["neu"], "leitstand": leit,
+                "provider": "claude-code", "standard_modell": "", "modelle": leitstand.MODELLE,
+                "model": gemerkt["model"], "reasoning": gemerkt["reasoning"],
+                "wirksam": model or gemerkt["model"], "stufen": leitstand.STUFEN,
+                "stufen_bekannt": True}
     _pruefe_chat_wahl(model, None)
     cfg = llm.apply_settings(llm.provider_from_env(), load_settings())
     gemerkt = await asyncio.to_thread(chat_store.einstellung, session_id)
@@ -1325,6 +1503,7 @@ async def chat_einstellung(session_id: str | None = None, model: str | None = No
         asyncio.to_thread(llm.list_models, cfg),
         asyncio.to_thread(llm.modell_faehigkeiten, cfg, wirksam))
     return {
+        "art": "", "art_fest": not stand["neu"], "leitstand": leit,
         "provider": cfg["provider"],
         "standard_modell": cfg.get("model", ""),
         "modelle": modelle,
@@ -1357,7 +1536,8 @@ async def chat_history(session_id: str) -> dict:
     return {
         "session_id": session_id,
         "messages": await asyncio.to_thread(chat_store.display_messages, session_id),
-        "einstellung": await asyncio.to_thread(chat_store.einstellung, session_id),
+        "einstellung": {**(await asyncio.to_thread(chat_store.einstellung, session_id)),
+                        "art": (await asyncio.to_thread(chat_store.leitstand_stand, session_id))["art"]},
     }
 
 
@@ -1392,11 +1572,17 @@ async def chat_stream(body: ChatIn) -> StreamingResponse:
     Turn serverseitig weiter und speichert — die Antwort steht dann wie beim
     alten Endpunkt im gespeicherten Verlauf.
     """
-    cfg, wahl_modell, wahl_stufe = await _chat_cfg(body.session_id, body.model, body.reasoning)
-    if llm.needs_api_key(cfg) and not os.environ.get("ANTHROPIC_API_KEY"):
-        raise HTTPException(
-            503, "ANTHROPIC_API_KEY fehlt — oder ORCH_PROVIDER=ollama setzen."
-        )
+    art = await _chat_art(body)
+    if art == "leitstand":
+        gemerkt = await asyncio.to_thread(chat_store.einstellung, body.session_id)
+        wahl_modell = (gemerkt["model"] if body.model is None else body.model) or ""
+        wahl_stufe = (gemerkt["reasoning"] if body.reasoning is None else body.reasoning) or ""
+    else:
+        cfg, wahl_modell, wahl_stufe = await _chat_cfg(body.session_id, body.model, body.reasoning)
+        if llm.needs_api_key(cfg) and not os.environ.get("ANTHROPIC_API_KEY"):
+            raise HTTPException(
+                503, "ANTHROPIC_API_KEY fehlt — oder ORCH_PROVIDER=ollama setzen."
+            )
     session_id = body.session_id or uuid.uuid4().hex
     stream_id = uuid.uuid4().hex
 
@@ -1409,6 +1595,28 @@ async def chat_stream(body: ChatIn) -> StreamingResponse:
         try:
             async with _lock_for(session_id):
                 messages = await asyncio.to_thread(chat_store.load, session_id)
+                if art == "leitstand":
+                    messages.append({"role": "user", "content": body.message})
+                    try:
+                        erg = await _leitstand_turn(
+                            session_id, messages, body, wahl_modell, wahl_stufe,
+                            on_tool=lambda name: queue.put({"type": "tool", "name": name}),
+                            ist_abgebrochen=lambda: _stream_abbruch.get(stream_id, False),
+                            lauf_id=stream_id)
+                    except leitstand.LeitstandFehler as exc:
+                        await queue.put({"type": "error", "detail": f"Leitstand: {exc}",
+                                         "session_id": session_id})
+                        return
+                    if erg["abgebrochen"]:
+                        await queue.put({"type": "aborted", "session_id": session_id})
+                        return
+                    await queue.put({
+                        "type": "done", "session_id": session_id, "reply": erg["text"],
+                        "tool_calls": erg["tool_calls"], "modell": erg["modell"],
+                        "stufe": erg["reasoning"], "stufe_ignoriert": False,
+                        "leitstand": True, "maschine": erg["maschine"],
+                        "kosten": erg["kosten"], "sitzung": erg["sitzung"]})
+                    return
                 messages.append({"role": "user", "content": _chat_text(body)})
                 try:
                     async with mcp_session() as (session, tools):
@@ -2472,6 +2680,20 @@ class LeitstandIn(BaseModel):
     workdir: str = ""
     port: int | None = None
     post: bool | None = None
+
+
+class LeitstandPostIn(BaseModel):
+    an: bool
+
+
+@app.put("/api/leitstand/post")
+async def leitstand_post_schalter(body: LeitstandPostIn) -> dict:
+    """Schalter 📬 im Chat: neue Post von selbst zustellen — ohne die
+    Maschine neu zu prüfen."""
+    e = await asyncio.to_thread(leitstand.einstellung)
+    await asyncio.to_thread(save_settings, {"leitstand": {
+        "maschine": e["maschine"], "workdir": e["workdir"], "port": e["port"], "post": body.an}})
+    return await asyncio.to_thread(leitstand.einstellung)
 
 
 @app.put("/api/leitstand")
