@@ -555,6 +555,9 @@ export const cancelChatStream = (streamId) =>
 // den Knopf (cancelChatStream).
 const ANTWORT_FRIST_S = 30;
 
+// Leitstand (Issue #80 B)
+export const getLeitstand = () => jget("/api/leitstand");
+export const setLeitstand = (daten) => jsend("/api/leitstand", "PUT", daten);
 // Modell + Reasoning-Stufe je Unterhaltung (Issue #80)
 export const getChatEinstellung = (sessionId, model) => {
   const q = new URLSearchParams();

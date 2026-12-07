@@ -1536,7 +1536,7 @@ def aktuelle_scopes(frisch: bool = False) -> dict:
     jetzt = time.monotonic()
     if frisch or jetzt - _scopes_stand[0] > SCOPES_TTL:
         try:
-            scopes, _warnungen = mcp_scope.compute_scopes(load_agents_full())
+            scopes, _warnungen = mcp_scope.compute_scopes(mcp_scope.agenten_fuer_kanaele())
             _scopes_stand[1] = scopes
         except Exception as exc:  # noqa: BLE001
             print(f"[mcp] Scopes nicht ladbar ({exc}) — letzter Stand gilt weiter", flush=True)
@@ -1693,7 +1693,7 @@ async def _serve() -> None:
             break  # der freie Kanal ist weg (Port belegt, Absturz) → Prozess endet
         try:
             scopes, warnungen = await asyncio.to_thread(
-                mcp_scope.compute_scopes, load_agents_full())
+                lambda: mcp_scope.compute_scopes(mcp_scope.agenten_fuer_kanaele()))
             _scopes_stand[0], _scopes_stand[1] = time.monotonic(), scopes
         except Exception as exc:  # noqa: BLE001 — kaputte agents.yaml darf nichts abreißen
             print(f"[mcp] Scopes nicht ladbar ({exc}) — Kanäle bleiben, wie sie sind", flush=True)

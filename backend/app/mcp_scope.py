@@ -57,7 +57,7 @@ KNOWN_TOOLS = frozenset({
 #           Notebook hinter NAT, ein Gerät mal im LAN und mal im VPN. Es gibt
 #           keinen Tunnel, die Identität kommt aus dem Token statt aus dem
 #           Kanalaufbau — der Port bleibt derselbe Mechanismus.
-KANAL_TYPEN = frozenset({"ssh", "token"})
+KANAL_TYPEN = frozenset({"ssh", "token", "leitstand"})
 
 # Grundmenge für Token-Agenten ohne eigene `tools:`-Liste. Anders als bei SSH
 # gibt es hier NICHT alles: Ein Token liegt in einer Datei auf einem Gerät, das
@@ -99,6 +99,20 @@ def _tools_of(agent: dict[str, Any]) -> list[str] | None:
         if quelle is not None:
             return [str(t) for t in quelle]
     return None
+
+
+def agenten_fuer_kanaele() -> list[dict[str, Any]]:
+    """Alle Einträge, die einen gebundenen Kanal bekommen: die konfigurierten
+    Agenten und — ist ein Leitstand eingerichtet (Issue #80 B) — der Kanal
+    mit Orchestrator-Identität, den nur die Leitstand-Läufe benutzen."""
+    from app import leitstand
+    from app.config import load_agents_full
+
+    agenten = list(load_agents_full())
+    eintrag = leitstand.kanal_agent()
+    if eintrag and not any(a.get("name") == eintrag["name"] for a in agenten):
+        agenten.append(eintrag)
+    return agenten
 
 
 def compute_scopes(

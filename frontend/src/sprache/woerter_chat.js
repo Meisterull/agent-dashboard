@@ -83,4 +83,16 @@ export default {
   "Gilt für diese Unterhaltung, ab der nächsten Nachricht.": "Applies to this conversation, from the next message on.",
   "„aus“ schaltet das Denken ab; ob ein Modell die Stufen unterscheidet, entscheidet es selbst.": "“off” disables thinking; whether a model distinguishes the levels is up to the model.",
   "Welche Stufen das Modell annimmt, hat der Anbieter nicht verraten.": "The provider did not reveal which levels the model accepts.",
+  // Issue #80 B — Leitstand
+  "Leitstand": "Control room",
+  "Im Chat antwortet dann eine echte Claude-Code-Sitzung auf dieser Maschine — als Orchestrator, mit denselben Werkzeugen und Skills wie jede Sitzung dort. Lesen und Dashboard-Werkzeuge sind frei; Schreiben und Befehle fragt sie im Chat an.": "The chat is then answered by a real Claude Code session on this machine — as the orchestrator, with the same tools and skills as any session there. Reading and dashboard tools are free; writing and commands are requested in the chat.",
+  "— keine (Leitstand aus) —": "— none (control room off) —",
+  "Arbeitsverzeichnis, z. B. /home/dev/leitstand": "Working directory, e.g. /home/dev/leitstand",
+  "Port auf der Maschine": "Port on the machine",
+  "neue Post von selbst zustellen": "deliver new mail automatically",
+  "prüfen und übernehmen": "check and apply",
+  "Leitstand ausschalten": "Switch off control room",
+  "an: {0} · Kanal bereit": "on: {0} · channel ready",
+  "an: {0} · Kanal entsteht (bis 20 s)": "on: {0} · channel starting (up to 20 s)",
+  "{0} gefunden, Claude Code {1}": "{0} found, Claude Code {1}",
 };

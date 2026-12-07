@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import AGENTS_YAML
+from app.mailbox import ORCHESTRATOR
 
 MCP_PORT = int(os.environ.get("MCP_PORT", "9000"))
 REMOTE_PORT_DEFAULT = int(os.environ.get("MCP_TUNNEL_REMOTE_PORT", str(MCP_PORT)))
@@ -74,6 +75,18 @@ def _load_ssh_agents() -> dict[str, dict[str, Any]]:
             "remote_port": int(conn.get("mcp_port", REMOTE_PORT_DEFAULT)),
             "ziel_port": port_map.get(name),
         }
+    # Leitstand (Issue #80 B): ein ZWEITER Tunnel auf die Leitstand-Maschine,
+    # dort auf eigenem Port zum Kanal mit Orchestrator-Identität. Nur diese
+    # eine Maschine bekommt ihn.
+    try:
+        from app import leitstand
+        ziel = leitstand.tunnel_eintrag()
+    except Exception:  # noqa: BLE001 — kaputte Einstellung: kein Leitstand-Tunnel
+        ziel = None
+    if ziel and ziel[0] in out:
+        maschine, port = ziel
+        out[f"{ORCHESTRATOR}@{maschine}"] = {**out[maschine], "remote_port": port,
+                                            "ziel_port": port_map.get(ORCHESTRATOR)}
     return out
 
 

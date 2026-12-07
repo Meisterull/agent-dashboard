@@ -128,6 +128,7 @@ from app import profil
 from app import gesundheit
 from app import telemetrie
 from app import einrichtung
+from app import leitstand
 from app import upload
 from app.austausch import AustauschError
 from app.integrations import list_integrations
@@ -2455,6 +2456,32 @@ class AutomatikIn(BaseModel):
 
 class WecktIn(BaseModel):
     arten: list[str]
+
+
+# --- Leitstand (Issue #80 B) ------------------------------------------------
+
+@app.get("/api/leitstand")
+async def leitstand_stand() -> dict:
+    e = await asyncio.to_thread(leitstand.einstellung)
+    kanal = (await asyncio.to_thread(mcp_scope.read_port_map)).get(ORCHESTRATOR)
+    return {**e, "kanal": kanal if e["an"] else None}
+
+
+class LeitstandIn(BaseModel):
+    maschine: str = ""
+    workdir: str = ""
+    port: int | None = None
+    post: bool | None = None
+
+
+@app.put("/api/leitstand")
+async def leitstand_setzen(body: LeitstandIn) -> dict:
+    """Leitstand festlegen (leere Maschine = aus). Prüft die Maschine per SSH;
+    Kanal und Tunnel folgen von selbst (MCP-Dienst ≤ 20 s, Tunnel ≤ 60 s)."""
+    try:
+        return await leitstand.richte_ein(body.maschine, body.workdir, body.port, body.post)
+    except leitstand.LeitstandFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/automatik")

@@ -100,6 +100,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Container-Fenster (Issue #49, app/container.py): {name: {docker, proxmox}}.
     # Gepflegt über /api/container/{name}/schalter (Verbindungen-Dialog).
     "container": {},
+    # Leitstand (Issue #80 B, app/leitstand.py): {maschine, workdir, port,
+    # post}. Gepflegt über /api/leitstand (prüft die Maschine und schaltet
+    # die Freigaben des Orchestrators ein), nicht über das Settings-Formular.
+    "leitstand": {},
 }
 
 # Editierbare Felder (Whitelist) — verhindert, dass das UI beliebige Keys setzt.
