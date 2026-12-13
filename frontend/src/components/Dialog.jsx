@@ -12,6 +12,7 @@ import { t } from "../sprache";
 // Nutzung: await bestaetigen({…}) → true/false
 //          await nachfragen({…})  → String ("" erlaubt bei allowEmpty) oder null (Abbruch)
 //          await melden({…})      → nur zur Kenntnis, Promise fürs Warten
+//          await waehlen({…})     → `wert` der gewählten Option oder null (Abbruch)
 // Der DialogHost ist genau einmal in App.jsx gemountet — als LETZTES Kind,
 // damit er über Settings/Editor (gleiches z-50) liegt. Solange er (noch)
 // nicht da ist, fallen die Funktionen auf die window-Dialoge zurück:
@@ -42,6 +43,21 @@ export function nachfragen({
   if (!zeigeDialog)
     return Promise.resolve(window.prompt(text || label, initial));
   return zeigeDialog({ kind: "prompt", title, text, label, initial, ok, danger, allowEmpty });
+}
+
+// Mehrere Wege zur Wahl (#84: Ordner existiert schon → zusammenführen /
+// umbenennen / überspringen). `optionen: [{wert, label, text?, danger?}]`;
+// liefert den `wert` der gewählten Option, null bei Abbruch.
+export function waehlen({ title, text, optionen }) {
+  if (!zeigeDialog) {
+    const nr = window.prompt(
+      `${text}\n\n${optionen.map((o, i) => `${i + 1}: ${o.label}`).join("\n")}`,
+      "1",
+    );
+    const o = optionen[Number(nr) - 1];
+    return Promise.resolve(o ? o.wert : null);
+  }
+  return zeigeDialog({ kind: "wahl", title, text, optionen });
 }
 
 export function melden({ title, text }) {
@@ -77,10 +93,11 @@ export function DialogHost() {
   };
   // Abbruch (Backdrop, Escape, ✕): confirm → false, prompt → null
   const abbrechen = () =>
-    fertig(dlg.kind === "confirm" ? false : dlg.kind === "prompt" ? null : undefined);
+    fertig(dlg.kind === "confirm" ? false : dlg.kind === "prompt" || dlg.kind === "wahl" ? null : undefined);
 
   const submit = (e) => {
     e.preventDefault();
+    if (dlg.kind === "wahl") return; // Enter wählt nichts — nur ein Knopf
     if (dlg.kind === "prompt") {
       const wert = (inputRef.current?.value || "").trim();
       if (!wert && !dlg.allowEmpty) return;
@@ -130,6 +147,24 @@ export function DialogHost() {
             <span>{dlg.haken.label}</span>
           </label>
         )}
+        {dlg.kind === "wahl" && (
+          <div className="space-y-2" data-dialog-wahl>
+            {dlg.optionen.map((o) => (
+              <button
+                key={o.wert}
+                type="button"
+                data-wahl={o.wert}
+                onClick={() => fertig(o.wert)}
+                className={`block w-full rounded border px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 ${
+                  o.danger ? "border-red-300 dark:border-red-700" : "border-slate-300 dark:border-slate-600"
+                }`}
+              >
+                <span className={`block font-medium ${o.danger ? "text-red-700 dark:text-red-400" : ""}`}>{o.label}</span>
+                {o.text && <span className="block text-xs text-slate-500 dark:text-slate-400">{o.text}</span>}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex justify-end gap-2">
           {dlg.kind !== "alert" && (
             <button
@@ -140,14 +175,14 @@ export function DialogHost() {
               {t("Abbrechen")}
             </button>
           )}
-          <button
+          {dlg.kind !== "wahl" && <button
             type="submit"
             className={`rounded px-3 py-1 font-medium text-white ${
               dlg.danger ? "bg-red-600 hover:bg-red-700" : "bg-blue-600 hover:bg-blue-700"
             }`}
           >
             {dlg.ok || t("OK")}
-          </button>
+          </button>}
         </div>
       </form>
     </Modal>

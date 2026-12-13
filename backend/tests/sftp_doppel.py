@@ -59,6 +59,13 @@ class SftpDoppel:
     async def makedirs(self, pfad, exist_ok=False):
         self._lokal(pfad).mkdir(parents=True, exist_ok=exist_ok)
 
+    async def mkdir(self, pfad):
+        self._lokal(pfad).mkdir()  # scheitert, wenn es ihn gibt — wie SFTP
+
+    async def lstat(self, pfad):
+        st = self._lokal(pfad).lstat()
+        return SimpleNamespace(permissions=st.st_mode, size=st.st_size)
+
     async def open(self, pfad, modus="rb"):
         await asyncio.sleep(0)  # wie ein echter Netz-Roundtrip: andere dürfen dran
         f = open(self._lokal(pfad), modus)  # 'xb' wirft FileExistsError wie SFTP

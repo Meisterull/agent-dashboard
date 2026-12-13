@@ -358,64 +358,127 @@ function ladeEineDatei(url, datei, { onProgress, signal }, maxMb) {
   });
 }
 
-/**
- * Lädt Dateien nacheinander hoch. `onProgress({datei, index, anzahl, geladen,
- * gesamt})` meldet den Stand über ALLE Dateien (Bytes), `signal` bricht ab.
- * Antwort wie früher: {saved: [...]}.
- */
-// Upload aus dem Terminal (Issue #53): in den Eingangsordner der Maschine,
-// Antwort trägt die absoluten Pfade dort.
-export async function uploadEingang(maschine, fileList, { onProgress, signal } = {}) {
-  const dateien = Array.from(fileList);
-  const { max_mb: maxMb } = await getUploadGrenze();
-  const gesamt = dateien.reduce((summe, d) => summe + d.size, 0);
-  const saved = [];
-  let davor = 0;
-  for (let index = 0; index < dateien.length; index++) {
-    const datei = dateien[index];
-    // eingefügte Bilder heißen alle „image.png" — der Server nummeriert durch
-    const url = `/api/remote/${encodeURIComponent(maschine)}/eingang?datei=${encodeURIComponent(datei.name || "bild.png")}`;
-    const melde = (geladen) =>
-      onProgress?.({ datei: datei.name, index, anzahl: dateien.length, geladen: davor + geladen, gesamt });
-    melde(0);
-    const antwort = await ladeEineDatei(url, datei, { onProgress: melde, signal }, maxMb);
-    saved.push(...(antwort.saved || []));
-    davor += datei.size;
-  }
-  return { saved };
+// Ordner-Upload (Issue #84): Einträge {datei, relpath} — relpath legt die
+// Unterordner am Ziel fest (der Server prüft jeden Teil). Bei Ordnern läuft
+// der Upload über Einzelfehler hinweg weiter (eine zu große Datei kippt nicht
+// den ganzen Projektordner); bei einem Abbruch trägt der Fehler `teilstand`
+// mit, damit die Oberfläche sagen kann, was schon angekommen ist.
+function eintraegeVon(liste) {
+  return Array.from(liste || []).map((x) =>
+    x && x.datei ? x : { datei: x, relpath: x?.webkitRelativePath || null },
+  );
 }
 
-export async function uploadFiles(source, path, fileList, { onProgress, signal } = {}) {
-  const dateien = Array.from(fileList);
+const anzeigeName = (e) => e.relpath || e.datei.name || "upload";
+
+async function ladeNacheinander(eintraege, urlFuer, { onProgress, signal } = {}) {
   const { max_mb: maxMb } = await getUploadGrenze();
+  const ordnerModus = eintraege.some((e) => e.relpath);
+  const zuGross = (e) => maxMb && e.datei.size > maxMb * 1024 * 1024;
+  const meldungZuGross = (e) =>
+    t("„{0}“ ist zu groß ({1}) — erlaubt sind {2} MB je Datei.", anzeigeName(e), dateiGroesse(e.datei.size), maxMb);
   // Vor dem Senden prüfen: wer 2 GB auswählt, soll es nicht erst nach
-  // Minuten erfahren.
-  if (maxMb) {
-    const zuGross = dateien.find((d) => d.size > maxMb * 1024 * 1024);
-    if (zuGross) {
-      throw new Error(
-        t("„{0}“ ist zu groß ({1}) — erlaubt sind {2} MB je Datei.", zuGross.name, dateiGroesse(zuGross.size), maxMb),
-      );
-    }
+  // Minuten erfahren. Nur einzelne Dateien: wie bisher sofort abbrechen.
+  if (!ordnerModus) {
+    const gross = eintraege.find(zuGross);
+    if (gross) throw new Error(meldungZuGross(gross));
   }
-  const gesamt = dateien.reduce((summe, d) => summe + d.size, 0);
+  const gesamt = eintraege.reduce((summe, e) => summe + e.datei.size, 0);
   const saved = [];
+  const uebersprungen = [];
+  const fehler = [];
   let davor = 0;
-  for (let index = 0; index < dateien.length; index++) {
-    const datei = dateien[index];
-    const url =
-      source === "ws"
-        ? `/api/files/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(datei.name)}`
-        : `/api/remote/${encodeURIComponent(source)}/upload?path=${encodeURIComponent(path)}&datei=${encodeURIComponent(datei.name)}`;
+  for (let index = 0; index < eintraege.length; index++) {
+    const e = eintraege[index];
     const melde = (geladen) =>
-      onProgress?.({ datei: datei.name, index, anzahl: dateien.length, geladen: davor + geladen, gesamt });
+      onProgress?.({ datei: anzeigeName(e), index, anzahl: eintraege.length, geladen: davor + geladen, gesamt });
     melde(0);
-    const antwort = await ladeEineDatei(url, datei, { onProgress: melde, signal }, maxMb);
-    saved.push(...(antwort.saved || []));
-    davor += datei.size;
+    try {
+      if (zuGross(e)) throw new Error(meldungZuGross(e));
+      const antwort = await ladeEineDatei(urlFuer(e), e.datei, { onProgress: melde, signal }, maxMb);
+      saved.push(...(antwort.saved || []));
+      uebersprungen.push(...(antwort.uebersprungen || []));
+    } catch (err) {
+      if (signal?.aborted || !ordnerModus) {
+        err.teilstand = { saved, uebersprungen, fehler, anzahl: eintraege.length };
+        throw err;
+      }
+      fehler.push({ datei: anzeigeName(e), fehler: err.message || String(err) });
+    }
+    davor += e.datei.size;
   }
-  return { saved };
+  return { saved, uebersprungen, fehler, anzahl: eintraege.length };
 }
+
+/**
+ * Lädt Dateien (oder Ordner-Einträge) nacheinander hoch. `onProgress({datei,
+ * index, anzahl, geladen, gesamt})` meldet den Stand über ALLE Dateien
+ * (Bytes), `signal` bricht ab, `vorhanden` ("ersetzen" | "behalten", auch
+ * als Funktion je Eintrag) regelt gleichnamige Dateien am Ziel. Antwort: {saved, uebersprungen, fehler, anzahl}.
+ */
+export async function uploadFiles(source, path, liste, { onProgress, signal, vorhanden } = {}) {
+  // `vorhanden` darf eine Funktion je Eintrag sein (Wahl je Ordner, #84)
+  const zusatz = (e) => {
+    const v = typeof vorhanden === "function" ? vorhanden(e) : vorhanden;
+    return (e.relpath ? `&relpath=${encodeURIComponent(e.relpath)}` : "") +
+      (v ? `&vorhanden=${encodeURIComponent(v)}` : "");
+  };
+  return ladeNacheinander(
+    eintraegeVon(liste),
+    (e) =>
+      (source === "ws"
+        ? `/api/files/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(e.datei.name)}`
+        : `/api/remote/${encodeURIComponent(source)}/upload?path=${encodeURIComponent(path)}&datei=${encodeURIComponent(e.datei.name)}`) +
+      zusatz(e),
+    { onProgress, signal },
+  );
+}
+
+/** Welche relativen Pfade unter `path` es schon gibt (#84). */
+export const pruefeVorhanden = (source, path, namen) =>
+  jsend(
+    source === "ws" ? "/api/files/vorhanden" : `/api/remote/${encodeURIComponent(source)}/vorhanden`,
+    "POST",
+    { path, namen },
+  ).then((r) => r.vorhanden || []);
+
+// Upload aus dem Terminal (Issue #53): in den Eingangsordner der Maschine,
+// Antwort trägt die absoluten Pfade dort. Ordner (#84) bekommen dort einen
+// FREIEN Ordner (name, name-2 …); in die Eingabe kommt dann der Ordnerpfad,
+// nicht jede einzelne Datei → `pfade`.
+export async function uploadEingang(maschine, liste, { onProgress, signal } = {}) {
+  const eintraege = eintraegeVon(liste);
+  const m = encodeURIComponent(maschine);
+  const ziele = new Map(); // oberster Ordner → {path, anzeige, name}
+  for (const e of eintraege) {
+    if (!e.relpath) continue;
+    const oben = e.relpath.split("/")[0];
+    if (!ziele.has(oben))
+      ziele.set(oben, await jsend(`/api/remote/${m}/eingang-ordner?ordner=${encodeURIComponent(oben)}`, "POST"));
+  }
+  const lose = [];
+  const erg = await ladeNacheinander(
+    eintraege,
+    (e) => {
+      if (!e.relpath)
+        // eingefügte Bilder heißen alle „image.png" — der Server nummeriert durch
+        return `/api/remote/${m}/eingang?datei=${encodeURIComponent(e.datei.name || "bild.png")}`;
+      const [oben, ...rest] = e.relpath.split("/");
+      return (
+        `/api/remote/${m}/upload?path=${encodeURIComponent(ziele.get(oben).path)}` +
+        `&datei=${encodeURIComponent(e.datei.name)}&relpath=${encodeURIComponent(rest.join("/"))}&vorhanden=behalten`
+      );
+    },
+    {
+      signal,
+      onProgress,
+    },
+  );
+  // Lose Dateien: die Antwort des Eingangs trägt `name` (der Ordner-Upload nicht)
+  for (const s of erg.saved) if (s.name !== undefined) lose.push(s.path);
+  return { ...erg, pfade: [...lose, ...[...ziele.values()].map((z) => z.anzeige)] };
+}
+
 // Austausch-Ordner je Maschine (backend/app/austausch.py): wer einen hat,
 // empfängt Dateien anderer Maschinen unter <ordner>/von-<absender>/. Das
 // Kopieren läuft serverseitig per SFTP von Maschine zu Maschine.

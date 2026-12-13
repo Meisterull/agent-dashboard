@@ -21,8 +21,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from app.files import (
-    SUCHE_MAX_SEKUNDEN, SUCHE_MAX_TREFFER, FilesError, decode_text, encode_text,
-    pruefe_suchbegriff,
+    SUCHE_MAX_SEKUNDEN, SUCHE_MAX_TREFFER, VORHANDEN_MAX, FilesError, SchonDa, decode_text,
+    encode_text, pruefe_suchbegriff, relpfad_teile,
 )
 from app.ssh_bridge import _agent_connection
 from app.ssh_connect import connect_ssh
@@ -381,18 +381,48 @@ async def eingang_upload(agent_name: str, filename: str, src) -> dict[str, Any]:
     return {"path": austausch.anzeige_pfad(ziel), "size": written, "name": posixpath.basename(ziel)}
 
 
-async def upload_file(agent_name: str, directory: str, filename: str, src) -> dict[str, Any]:
-    """Upload in ein Zielverzeichnis; `src` ist ein async Reader (UploadFile)."""
+def _ist_windows_pfad(pfad: str) -> bool:
+    """OpenSSH für Windows adressiert Laufwerke über SFTP als /C:/… — das
+    reicht, um ein Windows-Ziel zu erkennen, ohne einen Befehl abzusetzen."""
+    return bool(_WIN_SFTP.match(pfad.rstrip("/") + "/"))
+
+
+async def _relpfad_ziel(sftp, directory: str, relpath: str) -> str:
+    """Ordner-Upload (#84): relativen Pfad prüfen (Windows-Regeln auf
+    Windows-Zielen), Unterordner anlegen, Zielpfad der Datei liefern."""
+    basis = str(await sftp.realpath(directory or "."))
+    try:
+        teile = relpfad_teile(relpath, windows=_ist_windows_pfad(basis))
+    except FilesError as exc:
+        raise RemoteFilesError(str(exc)) from exc
+    ordner = posixpath.join(basis, *teile[:-1])
+    if len(teile) > 1:
+        try:
+            await sftp.makedirs(ordner, exist_ok=True)
+        except Exception as exc:  # noqa: BLE001
+            raise RemoteFilesError(f"Ordner nicht anlegbar: {ordner} ({exc})") from exc
+    return posixpath.join(ordner, teile[-1])
+
+
+async def upload_file(agent_name: str, directory: str, filename: str, src,
+                      relpath: str | None = None, vorhanden: str = "ersetzen") -> dict[str, Any]:
+    """Upload in ein Zielverzeichnis; `src` ist ein async Reader (UploadFile).
+    `relpath` = Ordner-Upload (#84, Unterordner werden angelegt);
+    `vorhanden="behalten"` legt exklusiv an und wirft SchonDa."""
     # Nur Basename verwenden — kein Pfad-Schmuggel über den Dateinamen. Auf
     # Windows-Zielen trennt auch "\" (N12), deshalb beide Konventionen.
     safe_name = ntpath.basename(posixpath.basename(filename or ""))
     if safe_name in ("", ".", ".."):
         safe_name = "upload"
-    dest = posixpath.join(directory, safe_name)
+    modus = "xb" if vorhanden == "behalten" else "wb"
     written = 0
     async with sftp_client(agent_name) as sftp:
+        dest = (await _relpfad_ziel(sftp, directory, relpath) if relpath
+                else posixpath.join(directory, safe_name))
+        geoeffnet = False
         try:
-            async with sftp.open(dest, "wb") as f:
+            async with sftp.open(dest, modus) as f:
+                geoeffnet = True
                 while True:
                     chunk = await src.read(CHUNK)
                     if not chunk:
@@ -400,6 +430,14 @@ async def upload_file(agent_name: str, directory: str, filename: str, src) -> di
                     await f.write(chunk)
                     written += len(chunk)
         except BaseException as exc:  # noqa: BLE001
+            if not geoeffnet:
+                # Nichts angelegt — eine VORHANDENE Datei (exklusiv
+                # gescheitert) darf das Aufräumen nicht treffen.
+                if modus == "xb" and isinstance(exc, Exception) and await _existiert(sftp, dest):
+                    raise SchonDa(dest) from exc
+                if not isinstance(exc, Exception):
+                    raise
+                raise RemoteFilesError(f"Upload fehlgeschlagen: {dest} ({exc})") from exc
             # Abgebrochen (Grenze, Verbindung weg, Abbrechen im Browser, #48):
             # kein Bruchstück unter dem Zielnamen liegen lassen — eine halbe
             # 2-GB-Datei sieht im Listing aus wie eine fertige.
@@ -411,6 +449,69 @@ async def upload_file(agent_name: str, directory: str, filename: str, src) -> di
                 raise
             raise RemoteFilesError(f"Upload fehlgeschlagen: {dest} ({exc})") from exc
     return {"path": dest, "size": written}
+
+
+async def _existiert(sftp, pfad: str) -> bool:
+    try:
+        await sftp.lstat(pfad)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def vorhanden(agent_name: str, directory: str, namen: list[str]) -> list[str]:
+    """Welche relativen Pfade unter `directory` schon existieren (#84)."""
+    async with sftp_client(agent_name) as sftp:
+        try:
+            basis = str(await sftp.realpath(directory or "."))
+        except Exception as exc:  # noqa: BLE001
+            raise RemoteFilesError(f"Ordner nicht lesbar: {directory} ({exc})") from exc
+        windows = _ist_windows_pfad(basis)
+        tor = asyncio.Semaphore(16)
+
+        async def pruefe(name: str) -> str | None:
+            try:
+                teile = relpfad_teile(name, windows=windows)
+            except FilesError:
+                return None
+            async with tor:
+                return name if await _existiert(sftp, posixpath.join(basis, *teile)) else None
+
+        treffer = await asyncio.gather(*(pruefe(n) for n in namen[:VORHANDEN_MAX]))
+    return [n for n in treffer if n]
+
+
+async def eingang_ordner(agent_name: str, name: str) -> dict[str, Any]:
+    """Ordner aus dem Terminal (#84): einen FREIEN Ordner im Eingang der
+    Maschine (~/.agent-dashboard/eingang/<Datum>/<name>[-2 …]) exklusiv
+    anlegen. Die Dateien folgen über upload_file mit relpath; der Pfad des
+    Ordners kommt einmal in die Terminal-Eingabe."""
+    from datetime import date
+
+    from app import austausch
+
+    try:
+        sauber = austausch.sicherer_name(name)
+    except austausch.AustauschError:
+        sauber = "ordner"
+    async with sftp_client(agent_name) as sftp:
+        try:
+            ordner = posixpath.join(EINGANG_ORDNER, date.today().isoformat())
+            await sftp.makedirs(ordner, exist_ok=True)
+            ordner = str(await sftp.realpath(ordner))
+        except Exception as exc:  # noqa: BLE001
+            raise RemoteFilesError(f"Eingangsordner nicht nutzbar: {exc}") from exc
+        for nummer in range(1, 1000):
+            kandidat = sauber if nummer == 1 else f"{sauber}-{nummer}"
+            ziel = posixpath.join(ordner, kandidat)
+            try:
+                await sftp.mkdir(ziel)  # scheitert, wenn es ihn gibt — das ist der Anspruch
+            except Exception as exc:  # noqa: BLE001
+                if await _existiert(sftp, ziel):
+                    continue
+                raise RemoteFilesError(f"Ordner nicht anlegbar: {ziel} ({exc})") from exc
+            return {"path": ziel, "anzeige": austausch.anzeige_pfad(ziel), "name": kandidat}
+    raise RemoteFilesError(f"kein freier Ordnername für {sauber!r}")
 
 
 # --- Suche auf der Maschine (Issue #45) ---------------------------------------

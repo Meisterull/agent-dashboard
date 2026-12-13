@@ -232,6 +232,7 @@ cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennu
 #   tests/test_einrichtung_browser.cjs   Einrichtungs-Assistent (#79): sechs Schritte, Token-Weg, geänderter Host-Key (?panel=einrichtung)
 #   tests/test_chat_browser.cjs          Chat (#80 A): Modell + Reasoning je Unterhaltung, Angabe an jeder Antwort (?panel=chat)
 #   tests/test_leitstand_browser.cjs     Leitstand im Chat (#80 B): Wer antwortet, Freigabe, Zustellung (?panel=chat&leitstand=1)
+#   tests/test_ordner_browser.cjs        Ordner hochladen (#84): Drop mit Ordnern, Konflikt-Rückfrage, Chat, Eingang, iOS (?panel=ordner)
 #   tests/test_wachhalten_browser.cjs    Bildschirm wachhalten: Standard je Gerät, Sichtbarkeit, Ablehnung (?panel=wachhalten)
 #   (test_gesundheit_browser.cjs prüft auch die Claude-Sitzungen + „Frische Sitzung“ (#82),
 #    test_einstellungen_browser.cjs den Abschnitt „Handbetrieb“ (#81))
@@ -255,6 +256,7 @@ cd backend && python -m tests.test_issue_67_tmux   # dasselbe im Prüfstand: ech
 cd backend && python -m tests.test_issues_69_76    # Issues #69–#76 (Pflege, Tagesbilanz, Erinnerungen an den Menschen, Effort, Kostendeckel)
 cd backend && python -m tests.test_issues_73_80    # Issues #73–#80 (Einstellungen, Profil, Subagenten, Gesundheit, Verbrauchsmeldung, Assistent, Chat-Wahl)
 cd backend && python -m tests.test_leitstand       # Leitstand (#80 B): Kanal, Tunnel, Befehlszeile, Brücke, Post-Zustellung
+cd backend && python -m tests.test_issue_84        # Ordner hochladen: Pfadprüfung, Unterordner, behalten, Remote/Windows, Zustellen
 
 # Ganzer Stack
 docker compose up --build                      # nginx+api+mcp(+tunnel) via supervisord
@@ -911,6 +913,30 @@ Aufruf — niemand merkte es. Per /ausfragen abgenommen (alle Empfehlungen).
   Mensch; die Wache in der Sitzung sieht `TMUX_PANE` und `CLAUDE_CODE_SESSION_ID` und löst den
   Helfer aus. Achtung beim Testen: die frische Sitzung startet auf Bitte eine Wache — ohne
   `--mcp-url` spricht die mit dem echten Kanal der Maschine.
+
+## Ordner hochladen (Issue #84, 13.12.2026) — Tests `tests/test_issue_84.py`, Browser `test_ordner_browser.cjs`
+
+Ein Ordner ist weiter eine Folge einzelner Datei-Uploads (#48), jede mit `relpath=projekt/sub/datei.txt`.
+- **Prüfung serverseitig je Teil** (`files.relpfad_teile`): kein `..`/`.`/leerer Teil, nichts Absolutes, kein
+  Laufwerksbuchstabe/UNC, keine Steuerzeichen, ≤ 32 Ebenen; auf **Windows-Zielen** (erkannt am SFTP-Pfad `/C:/…`,
+  ohne Befehl) zusätzlich reservierte Namen (CON, aux.txt …), `<>:"|?*`, Punkt/Leerzeichen am Ende — abgewiesen,
+  nie still umbenannt. Workspace: Unterordner Schritt für Schritt angelegt, Symlink unterwegs/am Ziel = Fehler.
+- **`vorhanden=behalten`** legt exklusiv an (`xb`), `SchonDa` → `uebersprungen` in der Antwort; geöffnet wird VOR
+  dem Aufräum-try, sonst löschte das Aufräumen die vorhandene Datei. Vorgabe bleibt `ersetzen` (alter Weg).
+  `POST /api/files/vorhanden` bzw. `/api/remote/{n}/vorhanden` sagt vorab, was es gibt.
+- **Frontend** (`frontend/src/ordnerUpload.js`): `<input webkitdirectory>` (Knopf ⇪📁, auf iOS ausgeblendet) und
+  Drag & Drop über `webkitGetAsEntry` (Items IM Ereignis lesen; `readEntries` liefert in Stücken). Datei-Panel:
+  gibt es den obersten Ordner schon → `waehlen` (Dialog.jsx): zusammenführen/behalten (Vorhandenes wird gar nicht
+  erst gesendet), zusammenführen/ersetzen, umbenennen (name-2), überspringen; Abbrechen = nichts. Bei Ordnern
+  läuft der Upload über Einzelfehler weiter, Bilanz am Ende; Abbruch nennt, was schon angekommen ist.
+- **Chat:** ein Chip je Ordner, Upload nach `uploads/chat/<Tag>/<freier Name>`, der Server bekommt den
+  Ordnerpfad (`_chat_text`: eine Zeile mit Umfang); Leitstand legt ihn per `eingang_ordner` + Upload in den
+  Eingang, `deliver_upload` stellt Ordner zu (`austausch.stelle_ordner_zu`: oberster Name frei per `mkdir`, nur
+  SSH-Maschinen, ≤ 2000 Dateien, Symlinks nicht verfolgt).
+- **Terminal:** Drop mit Ordner → `POST /api/remote/{n}/eingang-ordner` (freier Ordner im Eingang), Dateien per
+  `/upload?relpath=…&vorhanden=behalten`; in die Eingabe kommt der Ordnerpfad einmal.
+Nicht gebaut: „als ZIP hochladen und entpacken" (Vorschlag 6 im Issue), Ordnerknopf in der Terminal-KeyBar
+(dort nur Drag & Drop).
 
 ## Bildschirm wachhalten (13.12.2026)
 

@@ -40,6 +40,7 @@ import asyncio
 import functools
 import json
 import os
+import shutil
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1470,7 +1471,9 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                            name: str | None = None, note: str | None = None,
                            keep: bool = False) -> dict:
             """Einen Chat-Anhang aus dem Dashboard an seinen Platz auf einer
-            Maschine legen (Issue #53).
+            Maschine legen (Issue #53). Ein Anhang darf auch ein ORDNER sein
+            (#84): er kommt samt Unterordnern an, unter einem freien Namen
+            (`ordner` in der Rückgabe); nur an SSH-Maschinen.
 
             `upload` = Workspace-Pfad des Anhangs (steht unter „Anhänge:" in
             der Nachricht, beginnt mit uploads/). `to` = Maschine. `dest_dir` =
@@ -1491,6 +1494,27 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 quelle = _safe(WORKSPACE / "uploads", str(upload).removeprefix("uploads/"))
             except Exception as exc:  # noqa: BLE001
                 return {"error": f"ungültiger Upload-Pfad: {exc}"}
+            if quelle.is_dir() and not quelle.is_symlink() and quelle != WORKSPACE / "uploads":
+                # Ordner-Anhang (#84): samt Unterordnern, oberster Ordner frei
+                # gewählt (name-2 …), nie in einen vorhandenen hinein.
+                _log(kanal, "deliver_upload", to=to, upload=str(upload), ziel=dest_dir, ordner=True)
+                try:
+                    ergebnis = austausch.stelle_ordner_zu_sync(
+                        quelle, to, dest_dir, name or quelle.name, nachricht=note)
+                except austausch.AustauschError as exc:
+                    return {"error": str(exc)}
+                if ergebnis.get("zugestellt"):
+                    try:
+                        ereignisse.schreibe(
+                            MAILBOX_ROOT, to, "send_file",
+                            f"Ordner aus dem Chat abgelegt: {ergebnis.get('ordner')} "
+                            f"({len(ergebnis['zugestellt'])} Dateien)",
+                            datei=quelle.name)
+                    except ValueError:
+                        pass
+                    if not keep and not ergebnis.get("fehler"):
+                        shutil.rmtree(quelle, ignore_errors=True)
+                return ergebnis
             if not quelle.is_file():
                 return {"error": f"Anhang nicht gefunden: {upload}"}
             _log(kanal, "deliver_upload", to=to, upload=str(upload), ziel=dest_dir)

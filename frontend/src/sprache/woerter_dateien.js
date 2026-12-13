@@ -109,4 +109,45 @@ export default {
     "Files are copied directly from machine to machine. The recipient gets a message with the path.",
   "überträgt…": "transferring…",
   "Senden": "Send",
+  // Ordner-Upload (Issue #84)
+  "{0} — {1} von {2} Dateien sind angekommen.":
+    "{0} — {1} of {2} files arrived.",
+  "{0} Dateien":
+    "{0} files",
+  "{0} fehlgeschlagen:":
+    "{0} failed:",
+  "„{0}“ gibt es hier schon":
+    "“{0}” already exists here",
+  "{0} nicht hochgeladen (Ordner übersprungen).":
+    "{0} not uploaded (folder skipped).",
+  "{0} übersprungen (gab es schon).":
+    "{0} skipped (already existed).",
+  "{0} von {1} Dateien fehlgeschlagen — {2}":
+    "{0} of {1} files failed — {2}",
+  "{0} von {1} Dateien hochgeladen.":
+    "{0} of {1} files uploaded.",
+  "Der Ordner kommt daneben unter neuem Namen an.":
+    "The folder is placed next to it under a new name.",
+  "Diesen Ordner nicht hochladen.":
+    "Do not upload this folder.",
+  "Im Zielordner liegt bereits „{0}“. Wie soll der hochgeladene Ordner ankommen?":
+    "The target folder already contains “{0}”. How should the uploaded folder arrive?",
+  "lädt Ordner {0} ({1} Dateien) auf {2} …":
+    "uploading folder {0} ({1} files) to {2} …",
+  "Neue Dateien kommen dazu, gleichnamige bleiben unverändert.":
+    "New files are added, files with the same name stay unchanged.",
+  "Neue Dateien kommen dazu, gleichnamige werden überschrieben.":
+    "New files are added, files with the same name are overwritten.",
+  "Ordner hochgeladen":
+    "Folder uploaded",
+  "Ordner samt Unterordnern in dieses Verzeichnis hochladen":
+    "Upload a folder with its subfolders into this directory",
+  "Umbenennen in „{0}“":
+    "Rename to “{0}”",
+  "und {0} weitere":
+    "and {0} more",
+  "Zusammenführen — gleichnamige ersetzen":
+    "Merge — replace files with the same name",
+  "Zusammenführen — vorhandene Dateien behalten":
+    "Merge — keep existing files",
 };

@@ -96,12 +96,33 @@ class KoerperLeser:
         return out
 
 
-async def schreibe_lokal(rel_dir: str, filename: str, leser) -> dict[str, Any]:
+VORHANDEN = ("ersetzen", "behalten")
+
+
+def pruefe_vorhanden(wert: str | None) -> str:
+    """`vorhanden` eines Uploads: ersetzen (bisheriges Verhalten) oder
+    behalten (#84 — existiert das Ziel, wird die Datei übersprungen)."""
+    wert = wert or "ersetzen"
+    if wert not in VORHANDEN:
+        raise files.FilesError(f"vorhanden: {' oder '.join(VORHANDEN)}")
+    return wert
+
+
+async def schreibe_lokal(rel_dir: str, filename: str, leser, relpath: str | None = None,
+                         vorhanden: str = "ersetzen") -> dict[str, Any]:
     """Streamt `leser` in eine Workspace-Datei. Bricht der Upload ab (Grenze,
-    Verbindung weg, Abbrechen im Browser), bleibt kein Bruchstück liegen."""
-    ziel = files.upload_ziel(rel_dir, filename)
+    Verbindung weg, Abbrechen im Browser), bleibt kein Bruchstück liegen.
+    `relpath` = Ordner-Upload (#84); `vorhanden="behalten"` legt exklusiv an
+    und wirft files.SchonDa, statt eine vorhandene Datei zu ersetzen."""
+    ziel = await asyncio.to_thread(files.upload_ziel, rel_dir, filename, relpath)
     geschrieben = 0
-    fh = await asyncio.to_thread(open, ziel, "wb")
+    modus = "xb" if pruefe_vorhanden(vorhanden) == "behalten" else "wb"
+    # Öffnen VOR dem try: scheitert „xb" an einer vorhandenen Datei, darf das
+    # Aufräumen unten sie nicht löschen.
+    try:
+        fh = await asyncio.to_thread(open, ziel, modus)
+    except FileExistsError as exc:
+        raise files.SchonDa(str(ziel.relative_to(files.WORKSPACE))) from exc
     try:
         try:
             while True:

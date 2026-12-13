@@ -40,6 +40,8 @@ import ConnectionsModal from "./components/ConnectionsModal";
 import Chat from "./components/Chat";
 import { WachhaltenKnopf, WachhaltenEinstellung } from "./components/Wachhalten";
 import { starteWachhalten } from "./wachhalten";
+import { ausDrop } from "./ordnerUpload";
+import { uploadEingang } from "./api";
 import { DialogHost } from "./components/Dialog";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
@@ -642,11 +644,11 @@ if (welches === "terminal") {
       const fit = new FitAddon();
       term.loadAddon(fit);
       term.open(hostRef.current);
+      const rechtsklickAb = rechtsklickFuerBrowser(hostRef.current);
       fit.fit();
       const lese = () => setCaptured(term.element.classList.contains("enable-mouse-events"));
       const obs = new MutationObserver(lese);
       obs.observe(term.element, { attributes: true, attributeFilter: ["class"] });
-      const rechtsklickAb = rechtsklickFuerBrowser(hostRef.current);
       window.__gesendet = [];
       window.__radGesperrt = [];
       term.onData((d) => window.__gesendet.push(d));
@@ -663,11 +665,11 @@ if (welches === "terminal") {
       for (let i = 1; i <= 12; i++) term.writeln(`Zeile ${i} mit etwas Text zum Markieren`);
       return () => {
         obs.disconnect();
+        rechtsklickAb();
         wisch();
         maus.dispose();
         term.dispose();
       };
-        rechtsklickAb();
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     const umschalten = () => {
@@ -711,6 +713,116 @@ if (welches === "terminal") {
         onSchrift={() => {}}
         onTastatur={() => {}}
       />
+    </div>,
+  );
+} else if (welches === "ordner") {
+  // Ordner hochladen (Issue #84): Datei-Panel (Workspace) + Chat. XHR (der
+  // Upload-Weg) und fetch sind nachgebaut; window.__uploads schneidet jeden
+  // Upload mit (URL + Größe), window.__vorhanden steuert, was „es schon
+  // gibt", window.__drop(selektor, baum) spielt ein Drag & Drop mit Ordnern
+  // über webkitGetAsEntry nach (readEntries liefert in Zweierstücken, wie
+  // Chrome in Stücken liefert).
+  window.__uploads = [];
+  window.__vorhanden = [];
+  window.__aufrufe = [];
+  class XhrDoppel {
+    constructor() {
+      this.upload = {};
+      this.status = 0;
+      this.responseText = "";
+    }
+    open(m, url) {
+      this.url = url;
+    }
+    setRequestHeader() {}
+    abort() {
+      this.onabort?.();
+    }
+    send(datei) {
+      const q = new URL(this.url, location.origin).searchParams;
+      window.__uploads.push({ url: this.url, path: q.get("path"), relpath: q.get("relpath"),
+        name: q.get("name") || q.get("datei"), vorhanden: q.get("vorhanden"), size: datei.size });
+      setTimeout(() => {
+        this.upload.onprogress?.({ loaded: datei.size });
+        if ((q.get("relpath") || "").includes("kaputt")) {
+          this.status = 502;
+          this.responseText = JSON.stringify({ detail: "Platte voll" });
+        } else {
+          this.status = 200;
+          const eingang = this.url.includes("/eingang?");
+          const ziel = eingang
+            ? `/home/u/.agent-dashboard/eingang/heute/${q.get("datei")}`
+            : [q.get("path"), q.get("relpath") || q.get("name")].filter(Boolean).join("/");
+          // der Eingang (#53) nennt `name`, der Ordner-Upload nicht
+          this.responseText = JSON.stringify({ saved: [{ path: ziel, size: datei.size, ...(eingang ? { name: q.get("datei") } : {}) }], uebersprungen: [] });
+        }
+        this.onload?.();
+      }, 5);
+    }
+  }
+  window.XMLHttpRequest = XhrDoppel;
+  window.fetch = (url, opt = {}) => {
+    const json = (data, status = 200) => Promise.resolve({ ok: status < 400, status, body: null, json: async () => data });
+    const methode = opt.method || "GET";
+    const body = opt.body && typeof opt.body === "string" ? JSON.parse(opt.body) : null;
+    const pfad = String(url).split("?")[0];
+    window.__aufrufe.push({ url: String(url), pfad, methode, body });
+    if (pfad === "/api/upload/grenze") return json({ max_mb: 1 });
+    if (pfad === "/api/files/vorhanden") return json({ vorhanden: body.namen.filter((n) => window.__vorhanden.includes(n)) });
+    if (pfad === "/api/files")
+      return json({ path: "", entries: [{ name: "projekt", path: "projekt", type: "dir", size: null }] });
+    if (pfad === "/api/connections") return json({ connections: [] });
+    if (pfad === "/api/austausch") return json({ maschinen: [], max_mb: 200, standard_ordner: "austausch" });
+    if (pfad === "/api/chat/sessions") return json({ sessions: [] });
+    if (pfad === "/api/chat/einstellung")
+      return json({ art: "", art_fest: false, leitstand: { an: false }, provider: "ollama", standard_modell: "m",
+        modelle: ["m"], model: "", reasoning: "", wirksam: "m", stufen: [], stufen_bekannt: true });
+    if (pfad === "/api/chat/stream") return json({ detail: "Prüfstand: kein Chat" }, 500);
+    if (pfad.endsWith("/eingang-ordner")) {
+      const name = new URL(String(url), location.origin).searchParams.get("ordner");
+      const p = `/home/u/.agent-dashboard/eingang/heute/${name}-2`;
+      return json({ path: p, anzeige: p, name: `${name}-2` });
+    }
+    return json({});
+  };
+  // Terminal-Weg (#53/#84) ohne xterm: dieselbe Funktion, die Terminal.jsx ruft
+  window.__eingang = (baum) =>
+    new Promise((ok) => {
+      const z = document.createElement("div");
+      document.body.appendChild(z);
+      z.addEventListener("drop", (e) => ausDrop(e.dataTransfer).then((l) => uploadEingang("werkstatt", l)).then(ok));
+      z.id = "eingangziel";
+      window.__drop("#eingangziel", baum);
+    });
+  const eintrag = (name, inhalt) =>
+    typeof inhalt === "object" && !(inhalt instanceof Uint8Array)
+      ? {
+          isFile: false, isDirectory: true, name,
+          createReader() {
+            const kinder = Object.entries(inhalt).map(([n, i]) => eintrag(n, i));
+            let pos = 0;
+            return { readEntries(ok) { setTimeout(() => { ok(kinder.slice(pos, pos + 2)); pos += 2; }, 0); } };
+          },
+        }
+      : {
+          isFile: true, isDirectory: false, name,
+          file(ok) { ok(new File([inhalt], name)); },
+        };
+  window.__drop = (selektor, baum) => {
+    const ziel = document.querySelector(selektor);
+    const items = Object.entries(baum).map(([n, i]) => ({ kind: "file", webkitGetAsEntry: () => eintrag(n, i) }));
+    const dt = { types: ["Files"], items, files: [] };
+    for (const art of ["dragover", "drop"]) {
+      const ev = new Event(art, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "dataTransfer", { value: dt });
+      ziel.dispatchEvent(ev);
+    }
+  };
+  createRoot(document.getElementById("root")).render(
+    <div className="flex h-dvh flex-col">
+      <div className="flex min-h-0 flex-1 flex-col border-b"><FilesPanel refreshKey={0} onOpenFile={() => {}} /></div>
+      <div className="flex min-h-0 flex-1 flex-col"><Chat sessionId={null} setSessionId={() => {}} onActivity={() => {}} onDone={() => {}} /></div>
+      <DialogHost />
     </div>,
   );
 } else if (welches === "dateien") {
@@ -1178,13 +1290,6 @@ if (welches === "terminal") {
       <DialogHost />
     </div>,
   );
-} else {
-  createRoot(document.getElementById("root")).render(
-    <div className="flex h-dvh flex-col">
-      <Workspace tab="chat" viewMode="windows" panels={panels} />
-    </div>,
-  );
-}
 } else if (welches === "wachhalten") {
   // Bildschirm wachhalten: navigator.wakeLock nachgebaut (Headless-Chrome
   // lehnt echte Sperren ohne sichtbares Fenster ab). Der Test zählt
@@ -1231,3 +1336,10 @@ if (welches === "terminal") {
       <WachhaltenEinstellung />
     </div>,
   );
+} else {
+  createRoot(document.getElementById("root")).render(
+    <div className="flex h-dvh flex-col">
+      <Workspace tab="chat" viewMode="windows" panels={panels} />
+    </div>,
+  );
+}

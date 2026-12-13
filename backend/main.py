@@ -31,14 +31,17 @@ Endpunkte (alle unter /api, nginx proxyt /api -> 127.0.0.1:5000):
   GET  /api/files/download?path=   Datei herunterladen
   GET  /api/files/raw?path=        Datei anzeigen/abspielen (inline, echter Typ)
   POST /api/files/upload?path=&name=  Datei hochladen: Rumpf = Bytes, gestreamt
-                                   (#48; multipart mit `files` geht weiter)
+                                   (#48; multipart mit `files` geht weiter;
+                                   &relpath=a/b/c.txt&vorhanden=behalten = Ordner, #84)
+  POST /api/files/vorhanden        welche relativen Pfade es schon gibt (#84)
   GET  /api/upload/grenze          Grenze je Datei in MB (UPLOAD_MAX_MB, 0 = keine)
   POST /api/files/mkdir · /rename  Verzeichnis anlegen / umbenennen
   DEL  /api/files?path=            Datei/Ordner löschen
   GET  /api/remote/{name}/files    dasselbe für Agenten-PCs via SFTP
   GET  /api/remote/{name}/file     (…/file lesen, PUT speichern,
   GET  /api/remote/{name}/download  …/download, …/raw, …/upload,
-                                    …/mkdir, …/rename, DELETE …/files)
+                                    …/mkdir, …/rename, DELETE …/files,
+                                    …/vorhanden, …/eingang-ordner)
   GET  /api/austausch              Austausch-Ordner je Maschine (an? wo?)
   PUT  /api/austausch/{name}       Ordner anlegen + Empfang einschalten
   DEL  /api/austausch/{name}       Empfang ausschalten (löscht nichts)
@@ -85,6 +88,7 @@ import asyncio
 import hashlib
 import json
 import os
+import posixpath
 import re
 import uuid
 from pathlib import Path
@@ -502,20 +506,48 @@ class ChatIn(BaseModel):
     art: str | None = None
 
 
-def _chat_text(body: "ChatIn") -> str:
+def _mb(groesse: int) -> str:
+    return (f"{groesse / 1048576:.1f} MB" if groesse >= 1048576
+            else f"{max(1, groesse // 1024)} KB")
+
+
+def _ist_anhang_ordner(p) -> bool:
+    """Ordner unterhalb von uploads/ (nie uploads/ oder uploads/chat selbst)."""
+    teile = p.relative_to(ws_files.WORKSPACE).parts
+    return p.is_dir() and not p.is_symlink() and len(teile) >= 4 and teile[0] == "uploads"
+
+
+def _ordner_umfang(p) -> tuple[int, int]:
+    anzahl = groesse = 0
+    for ordner, _unter, dateien in os.walk(p, followlinks=False):
+        for d in dateien:
+            f = os.path.join(ordner, d)
+            if os.path.isfile(f) and not os.path.islink(f):
+                anzahl += 1
+                groesse += os.path.getsize(f)
+    return anzahl, groesse
+
+
+async def _chat_text(body: "ChatIn") -> str:
     """Nachricht samt Anhang-Liste (Name, Typ, Größe) für den Orchestrator."""
     zeilen = []
     for rel in (body.files or [])[:20]:
         try:
             p = ws_files._safe(str(rel))
-            if not p.is_file() or p.relative_to(ws_files.WORKSPACE).parts[0] != "uploads":
+            if p.relative_to(ws_files.WORKSPACE).parts[0] != "uploads":
+                continue
+            if _ist_anhang_ordner(p):
+                # Ordner-Anhang (#84): eine Zeile mit Umfang statt jeder Datei
+                anzahl, groesse = await asyncio.to_thread(_ordner_umfang, p)
+                zeilen.append(f"- {p.relative_to(ws_files.WORKSPACE)}/ (Ordner, {anzahl} Dateien, "
+                              f"{_mb(groesse)})")
+                continue
+            if not p.is_file():
                 continue
             groesse = p.stat().st_size
         except Exception:  # noqa: BLE001 — ein kaputter Pfad kippt den Chat nicht
             continue
-        mb = (f"{groesse / 1048576:.1f} MB" if groesse >= 1048576
-              else f"{max(1, groesse // 1024)} KB")
-        zeilen.append(f"- {p.relative_to(ws_files.WORKSPACE)} ({_medientyp(p.name)}, {mb})")
+        zeilen.append(f"- {p.relative_to(ws_files.WORKSPACE)} ({_medientyp(p.name)}, {_mb(groesse)})")
     if not zeilen:
         return body.message
     return (body.message + ("\n\n" if body.message else "") + "Anhänge:\n"
@@ -570,6 +602,22 @@ class _Lesequelle:
         return await asyncio.to_thread(self.f.read, n)
 
 
+async def _ordner_in_eingang(maschine: str, ordner) -> str:
+    """Ordner-Anhang (#84) samt Unterordnern in den Eingang der Leitstand-
+    Maschine; liefert den Anzeigepfad des (frei benannten) Ordners dort."""
+    try:
+        ziel = await remote_files.eingang_ordner(maschine, ordner.name)
+        dateien = await asyncio.to_thread(austausch.ordner_dateien, ordner)
+        for pfad, teile in dateien:
+            rel = "/".join([*teile, os.path.basename(pfad)])
+            with open(pfad, "rb") as f:
+                await remote_files.upload_file(maschine, ziel["path"], os.path.basename(pfad),
+                                               _Lesequelle(f), rel, "behalten")
+    except (RemoteFilesError, austausch.AustauschError, FilesError) as exc:
+        raise leitstand.LeitstandFehler(str(exc)) from exc
+    return ziel["anzeige"]
+
+
 async def _leitstand_text(body: "ChatIn", maschine: str) -> str:
     """Nachricht für den Leitstand; Anhänge kommen vorher in den Eingang der
     Leitstand-Maschine (~/.agent-dashboard/eingang/…) — dort liest die Sitzung."""
@@ -577,8 +625,15 @@ async def _leitstand_text(body: "ChatIn", maschine: str) -> str:
     for rel in (body.files or [])[:20]:
         try:
             p = ws_files._safe(str(rel))
-            if not p.is_file() or p.relative_to(ws_files.WORKSPACE).parts[0] != "uploads":
+            if p.relative_to(ws_files.WORKSPACE).parts[0] != "uploads":
                 continue
+            if _ist_anhang_ordner(p):
+                pfade.append(f"- {await _ordner_in_eingang(maschine, p)}/ (Ordner)")
+                continue
+            if not p.is_file():
+                continue
+        except leitstand.LeitstandFehler:
+            raise
         except Exception:  # noqa: BLE001
             continue
         with open(p, "rb") as f:
@@ -1472,7 +1527,7 @@ async def chat(body: ChatIn) -> ChatOut:
     async with _lock_for(session_id):
         # SQLite-I/O nicht im Event-Loop (Review P2)
         messages = await asyncio.to_thread(chat_store.load, session_id)
-        messages.append({"role": "user", "content": _chat_text(body)})
+        messages.append({"role": "user", "content": await _chat_text(body)})
         try:
             async with mcp_session() as (session, tools):
                 result = await run_turn(session, tools, messages, cfg)
@@ -1641,7 +1696,7 @@ async def chat_stream(body: ChatIn) -> StreamingResponse:
                         "leitstand": True, "maschine": erg["maschine"],
                         "kosten": erg["kosten"], "sitzung": erg["sitzung"]})
                     return
-                messages.append({"role": "user", "content": _chat_text(body)})
+                messages.append({"role": "user", "content": await _chat_text(body)})
                 try:
                     async with mcp_session() as (session, tools):
                         result = await run_turn(
@@ -1872,16 +1927,39 @@ async def _upload_quellen(request: Request, name: str | None):
 
 
 @app.post("/api/files/upload")
-async def file_upload(request: Request, path: str = "", name: str | None = None) -> dict:
-    saved = []
-    for dateiname, leser in await _upload_quellen(request, name):
+async def file_upload(request: Request, path: str = "", name: str | None = None,
+                      relpath: str | None = None, vorhanden: str | None = None) -> dict:
+    # relpath/vorhanden: Ordner-Upload (#84) — Unterordner anlegen; mit
+    # vorhanden=behalten wird eine existierende Datei übersprungen statt ersetzt.
+    try:
+        modus = upload.pruefe_vorhanden(vorhanden)
+    except FilesError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    saved, uebersprungen = [], []
+    for dateiname, leser in await _upload_quellen(request, name or (relpath and posixpath.basename(relpath))):
         try:
-            saved.append(await upload.schreibe_lokal(path, dateiname, leser))
+            saved.append(await upload.schreibe_lokal(path, dateiname, leser, relpath, modus))
         except upload.UploadZuGross as exc:
             raise HTTPException(413, str(exc)) from exc
+        except ws_files.SchonDa as exc:
+            uebersprungen.append(str(exc))
         except FilesError as exc:
             raise HTTPException(400, str(exc)) from exc
-    return {"saved": saved}
+    return {"saved": saved, "uebersprungen": uebersprungen}
+
+
+class VorhandenIn(BaseModel):
+    path: str = ""
+    namen: list[str]
+
+
+@app.post("/api/files/vorhanden")
+async def file_vorhanden(body: VorhandenIn) -> dict:
+    """Welche relativen Pfade unter `path` es schon gibt (Ordner-Upload, #84)."""
+    try:
+        return {"vorhanden": await asyncio.to_thread(ws_files.vorhanden, body.path, body.namen)}
+    except FilesError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 class MkdirIn(BaseModel):
@@ -2041,18 +2119,45 @@ async def remote_delete(name: str, path: str) -> dict:
 
 @app.post("/api/remote/{name}/upload")
 async def remote_upload(request: Request, name: str, path: str,
-                        datei: str | None = None) -> dict:
+                        datei: str | None = None, relpath: str | None = None,
+                        vorhanden: str | None = None) -> dict:
     # `name` ist hier die Maschine — der Dateiname des Roh-Uploads heißt
-    # deshalb `datei` (bei /api/files/upload: `name`).
-    saved = []
-    for dateiname, leser in await _upload_quellen(request, datei):
+    # deshalb `datei` (bei /api/files/upload: `name`). relpath/vorhanden wie
+    # bei /api/files/upload (#84).
+    try:
+        modus = upload.pruefe_vorhanden(vorhanden)
+    except FilesError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    saved, uebersprungen = [], []
+    for dateiname, leser in await _upload_quellen(request, datei or (relpath and posixpath.basename(relpath))):
         try:
-            saved.append(await remote_files.upload_file(name, path, dateiname, leser))
+            saved.append(await remote_files.upload_file(name, path, dateiname, leser,
+                                                        relpath, modus))
+        except ws_files.SchonDa as exc:
+            uebersprungen.append(str(exc))
         except RemoteFilesError as exc:
             if getattr(leser, "zu_gross", False):
                 raise HTTPException(413, str(upload.UploadZuGross())) from exc
             raise HTTPException(502, str(exc)) from exc
-    return {"saved": saved}
+    return {"saved": saved, "uebersprungen": uebersprungen}
+
+
+@app.post("/api/remote/{name}/vorhanden")
+async def remote_vorhanden(name: str, body: VorhandenIn) -> dict:
+    try:
+        return {"vorhanden": await remote_files.vorhanden(name, body.path, body.namen)}
+    except RemoteFilesError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/remote/{name}/eingang-ordner")
+async def remote_eingang_ordner(name: str, ordner: str) -> dict:
+    """Ordner aus dem Terminal (#84): freien Ordner im Eingang anlegen; die
+    Dateien folgen über /api/remote/{name}/upload mit path=<path> und relpath."""
+    try:
+        return await remote_files.eingang_ordner(name, ordner)
+    except RemoteFilesError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @app.post("/api/remote/{name}/eingang")

@@ -204,10 +204,69 @@ def delete(relpath: str) -> dict[str, Any]:
     return {"deleted": relpath}
 
 
-def upload_ziel(rel_dir: str, filename: str) -> Path:
+# --- Ordner-Upload (Issue #84) -------------------------------------------------
+# Ein Ordner kommt als Folge einzelner Datei-Uploads, jede mit ihrem Pfad
+# relativ zum Zielordner (`relpath=projekt/sub/datei.txt`). Jeder Teil wird
+# EINZELN geprüft — kein „..", nichts Absolutes, keine Laufwerksbuchstaben,
+# keine Steuerzeichen — und erst dann unterhalb des Ziels angelegt. Für
+# Windows-Ziele kommen die reservierten Namen und verbotenen Zeichen dazu:
+# abgewiesen, nicht still umbenannt (sonst stimmt die Struktur nicht mehr).
+RELPFAD_MAX_TIEFE = 32
+_STEUERZEICHEN_PFAD = re.compile(r"[\x00-\x1f\x7f]")
+_WINDOWS_VERBOTEN = re.compile(r'[<>:"|?*]')
+_WINDOWS_RESERVIERT = re.compile(r"^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$", re.I)
+_LAUFWERK = re.compile(r"^[A-Za-z]:")
+
+
+class SchonDa(FilesError):
+    """Ziel existiert, und der Upload soll Vorhandenes behalten (#84)."""
+
+
+def relpfad_teile(relpath: str, windows: bool = False) -> list[str]:
+    """Relativen Upload-Pfad in geprüfte Teile zerlegen (Trenner / und \\)."""
+    roh = str(relpath or "")
+    if not roh.strip():
+        raise FilesError("relativer Pfad fehlt")
+    if roh.startswith(("/", "\\")) or _LAUFWERK.match(roh):
+        raise FilesError(f"absoluter Pfad nicht erlaubt: {relpath}")
+    if _STEUERZEICHEN_PFAD.search(roh):
+        raise FilesError(f"Steuerzeichen im Pfad: {relpath!r}")
+    teile = re.split(r"[/\\]", roh)
+    if len(teile) > RELPFAD_MAX_TIEFE:
+        raise FilesError(f"Pfad zu tief verschachtelt (höchstens {RELPFAD_MAX_TIEFE} Ebenen): {relpath}")
+    for teil in teile:
+        if teil in ("", ".", ".."):
+            raise FilesError(f"ungültiger Pfadteil {teil!r} in {relpath}")
+        if len(teil.encode("utf-8")) > 255:
+            raise FilesError(f"Name zu lang: {teil[:40]}…")
+        if windows and (_WINDOWS_VERBOTEN.search(teil) or _WINDOWS_RESERVIERT.match(teil)
+                        or teil != teil.rstrip(" .")):
+            raise FilesError(f"auf Windows nicht erlaubter Name: {teil}")
+    return teile
+
+
+def _unterordner(base: Path, teile: list[str]) -> Path:
+    """Unterordner Schritt für Schritt anlegen. Ein Symlink unterwegs wird
+    nicht verfolgt (er könnte aus dem Workspace führen) — erst prüfen, dann
+    anlegen, nie umgekehrt."""
+    aktuell = base
+    for teil in teile:
+        aktuell = aktuell / teil
+        if aktuell.is_symlink():
+            raise FilesError(f"Symlink im Zielpfad: {aktuell.relative_to(WORKSPACE)}")
+        try:
+            aktuell.mkdir(exist_ok=True)
+        except FileExistsError as exc:
+            raise FilesError(f"kein Ordner, sondern eine Datei: {aktuell.relative_to(WORKSPACE)}") from exc
+    return aktuell
+
+
+def upload_ziel(rel_dir: str, filename: str, relpath: str | None = None) -> Path:
     """Zielpfad eines Uploads in einem Workspace-Verzeichnis; der Dateiname
     wird auf den Basename gekürzt. Getrennt von save_upload, damit der
-    gestreamte Upload (app/upload.py, #48) dieselben Prüfungen durchläuft."""
+    gestreamte Upload (app/upload.py, #48) dieselben Prüfungen durchläuft.
+    Mit `relpath` (Ordner-Upload, #84) entscheidet der relative Pfad über
+    Unterordner und Namen; die Unterordner werden angelegt."""
     base = _safe(rel_dir)
     if not base.exists():
         # Zielordner anlegen (Bug-Hunt 22.10.2026): der Chat lädt nach
@@ -216,6 +275,15 @@ def upload_ziel(rel_dir: str, filename: str) -> Path:
         base.mkdir(parents=True, exist_ok=True)
     if not base.is_dir():
         raise FilesError(f"kein Verzeichnis: {rel_dir}")
+    if relpath:
+        teile = relpfad_teile(relpath)
+        if base == WORKSPACE and teile[0] in GESPERRT:
+            raise FilesError(f"gesperrter Bereich: {teile[0]}")
+        ordner = _safe(str(_unterordner(base, teile[:-1]).relative_to(WORKSPACE)))
+        dest = ordner / teile[-1]
+        if dest.is_symlink():
+            raise FilesError(f"Symlink am Ziel: {dest.relative_to(WORKSPACE)}")
+        return dest
     # Review N: Path.name schützt nur vor "/" — Windows-Clients schicken
     # Backslash-Pfade, und "." / ".." wären sonst gültige Zielnamen.
     safe_name = Path(filename or "upload").name.replace("\\", "_").strip()
@@ -227,6 +295,34 @@ def upload_ziel(rel_dir: str, filename: str) -> Path:
         # oder keys/ überschreiben — _safe prüfte nur das Zielverzeichnis.
         raise FilesError(f"gesperrter Bereich: {safe_name}")
     return dest
+
+
+def vorhanden(rel_dir: str, namen: list[str]) -> list[str]:
+    """Welche der relativen Pfade unter `rel_dir` schon existieren (#84) — für
+    die Rückfrage vor einem Ordner-Upload und für „Vorhandenes behalten".
+    Ungültige Pfade gelten als nicht vorhanden (der Upload weist sie ab)."""
+    base = _safe(rel_dir)
+    da = []
+    for name in namen[:VORHANDEN_MAX]:
+        try:
+            teile = relpfad_teile(name)
+        except FilesError:
+            continue
+        p = base.joinpath(*teile)
+        if p.is_symlink():
+            da.append(name)  # belegt — aber nie dahinter nachsehen
+            continue
+        try:
+            # über einen Symlink unterwegs nicht verraten, was draußen liegt
+            p = _safe(str(p.relative_to(WORKSPACE)))
+        except FilesError:
+            continue
+        if p.exists():
+            da.append(name)
+    return da
+
+
+VORHANDEN_MAX = 20000
 
 
 def save_upload(rel_dir: str, filename: str, data: bytes) -> dict[str, Any]:

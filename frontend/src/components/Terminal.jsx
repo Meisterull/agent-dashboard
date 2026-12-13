@@ -16,6 +16,7 @@ import { kopierSauber, zeilenEnden } from "../termKopie";
 import { Herzschlag, Warteschlange, istSichtbar, plausibleGroesse } from "../termVerbindung";
 import { encodeKey, encodeChar } from "../keys";
 import { getSshBuffer, uploadEingang } from "../api";
+import { alsEintraege, ausDrop, obersteOrdner } from "../ordnerUpload";
 import { mausSchalter, mausStandard, rechtsklickFuerBrowser } from "../termMaus";
 import MausHinweis from "./MausHinweis";
 import { t } from "../sprache";
@@ -215,12 +216,19 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
   const anhangRef = useRef(null);
   const [anhang, setAnhang] = useState(null); // {text} während des Uploads | {fehler}
   const [zieht, setZieht] = useState(false);
+  // Ordner (#84) kommen per Drag & Drop als Einträge mit relpath — sie landen
+  // als eigener Ordner im Eingang, in die Eingabe kommt der Ordnerpfad.
   const dateienHochladen = async (liste) => {
-    const dateien = Array.from(liste || []);
+    const dateien = alsEintraege(liste).filter((x) => x.datei);
     if (!dateien.length || !anhangMoeglich) return;
-    setAnhang({ text: t("lädt {0} Datei(en) auf {1} …", dateien.length, name) });
+    const ordner = obersteOrdner(dateien);
+    setAnhang({
+      text: ordner.length
+        ? t("lädt Ordner {0} ({1} Dateien) auf {2} …", ordner.join(", "), dateien.length, name)
+        : t("lädt {0} Datei(en) auf {1} …", dateien.length, name),
+    });
     try {
-      const { saved } = await uploadEingang(name, dateien, {
+      const { pfade, fehler } = await uploadEingang(name, dateien, {
         onProgress: (p) =>
           setAnhang({
             text: t("lädt {0} ({1}/{2}) — {3} %", p.datei, p.index + 1, p.anzahl,
@@ -230,8 +238,8 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
       // Pfade wie bei Drag & Drop in ein lokales Terminal: in Anführungs-
       // zeichen bei Leerzeichen, durch Leerzeichen getrennt, OHNE Enter —
       // der Mensch schreibt noch dazu, was damit geschehen soll.
-      const text = saved
-        .map((s) => (/[\s'"]/.test(s.path) ? `'${s.path.replace(/'/g, "'\\''")}'` : s.path))
+      const text = pfade
+        .map((p) => (/[\s'"]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p))
         .join(" ");
       if (textZeile && zeileRef.current) {
         const el = zeileRef.current;
@@ -241,7 +249,11 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
         sendRaw(text + " ");
         termRef.current?.focus();
       }
-      setAnhang(null);
+      if (fehler?.length) {
+        setAnhang({ fehler: t("{0} von {1} Dateien fehlgeschlagen — {2}", fehler.length, dateien.length,
+          `${fehler[0].datei}: ${fehler[0].fehler}`) });
+        setTimeout(() => setAnhang((a) => (a?.fehler ? null : a)), 8000);
+      } else setAnhang(null);
     } catch (e) {
       setAnhang({ fehler: t("Upload fehlgeschlagen: {0}", e.message || e) });
       setTimeout(() => setAnhang((a) => (a?.fehler ? null : a)), 6000);
@@ -393,6 +405,8 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
     };
     termEl.addEventListener("mousedown", onTermMouseDown);
     document.addEventListener("mouseup", handleMouseUp);
+    // Rechtsklick → Browser-Menü statt tmux-Menü (termMaus.js)
+    const rechtsklickAb = rechtsklickFuerBrowser(termEl);
     term.attachCustomKeyEventHandler((e) => {
       if (
         e.type === "keydown" &&
@@ -405,8 +419,6 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
         return false;
       }
       return true;
-    // Rechtsklick → Browser-Menü statt tmux-Menü (termMaus.js)
-    const rechtsklickAb = rechtsklickFuerBrowser(termEl);
     });
 
     let gone = false; // Komponente weg oder Session endgültig zu
@@ -684,6 +696,7 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
       ime.abraeumen();
       imeRef.current = null;
       termEl.removeEventListener("mousedown", onTermMouseDown);
+      rechtsklickAb();
       document.removeEventListener("mouseup", handleMouseUp);
       window.removeEventListener("resize", onResize);
       window.visualViewport?.removeEventListener("resize", onResize);
@@ -696,7 +709,6 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
       window.removeEventListener("online", onVisible);
       try {
         wsRef.current?.close();
-      rechtsklickAb();
       } catch {
         /* egal */
       }
@@ -861,9 +873,10 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
         onDragLeave={() => setZieht(false)}
         onDrop={(e) => {
           setZieht(false);
-          if (!anhangMoeglich || !e.dataTransfer?.files?.length) return;
+          if (!anhangMoeglich || !Array.from(e.dataTransfer?.types || []).includes("Files")) return;
           e.preventDefault();
-          dateienHochladen(e.dataTransfer.files);
+          ausDrop(e.dataTransfer).then(dateienHochladen, (err) =>
+            setAnhang({ fehler: t("Upload fehlgeschlagen: {0}", err.message || err) }));
         }}
         onPasteCapture={(e) => {
           const dateien = e.clipboardData?.files;

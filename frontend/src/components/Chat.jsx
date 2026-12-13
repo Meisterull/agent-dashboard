@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   uploadFiles,
+  pruefeVorhanden,
   streamChat,
   cancelChatStream,
   getChatSessions,
@@ -18,6 +19,7 @@ import {
 } from "../api";
 import { bestaetigen } from "./Dialog";
 import { t } from "../sprache";
+import { alsEintraege, ausDrop, ausInput, freierName, obersteOrdner, umbenennen } from "../ordnerUpload";
 
 // Orchestrator-Antworten rendern Markdown (Sessions liegen serverseitig in
 // SQLite); die zuletzt aktive Session wird nach Reload/App-Neustart über
@@ -385,9 +387,45 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
     );
   }, []);
 
+  // Anhänge sind Einträge {datei, relpath} (#84): ein Ordner erscheint als
+  // EIN Chip und kommt samt Unterordnern an; der Orchestrator bekommt den
+  // Ordnerpfad (deliver_upload stellt ihn als Ganzes zu).
   function anhaengen(liste) {
-    const dateien = Array.from(liste || []).filter(Boolean);
-    if (dateien.length) setAnhaenge((a) => [...a, ...dateien]);
+    const neu = alsEintraege(liste).filter((x) => x.datei);
+    if (neu.length) setAnhaenge((a) => [...a, ...neu]);
+  }
+
+  const [ziehtChat, setZiehtChat] = useState(false);
+  const chatDrop = {
+    onDragOver: (e) => {
+      if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+      e.preventDefault();
+      setZiehtChat(true);
+    },
+    onDragLeave: (e) => {
+      if (!e.currentTarget.contains(e.relatedTarget)) setZiehtChat(false);
+    },
+    onDrop: (e) => {
+      setZiehtChat(false);
+      if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+      e.preventDefault();
+      ausDrop(e.dataTransfer).then(anhaengen, (err) => setError(String(err.message || err)));
+    },
+  };
+
+  // Chips: lose Dateien einzeln, Ordner je einmal (mit Anzahl)
+  const anhangChips = [];
+  for (const [i, x] of anhaenge.entries()) {
+    if (!x.relpath) {
+      anhangChips.push({ key: `d${i}`, symbol: x.datei.type?.startsWith("image/") ? "🖼️" : "📄",
+        name: x.datei.name, weg: (a) => a.filter((_, k) => k !== i) });
+      continue;
+    }
+    const oben = x.relpath.split("/")[0];
+    const chip = anhangChips.find((c) => c.ordner === oben);
+    if (chip) chip.anzahl++;
+    else anhangChips.push({ key: `o${oben}`, ordner: oben, anzahl: 1, symbol: "📁", name: oben,
+      weg: (a) => a.filter((y) => !y.relpath || y.relpath.split("/")[0] !== oben) });
   }
 
   // Strg+V mit einem Screenshot in der Zwischenablage: am Desktop der
@@ -406,9 +444,30 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
     // Nach Tag sortiert ablegen, sonst wird der Ordner mit der Zeit unlesbar.
     const tag = new Date().toISOString().slice(0, 10);
     const ziel = `uploads/chat/${tag}`;
-    const antwort = await uploadFiles("ws", ziel, anhaenge);
-    const gespeichert = antwort?.saved || [];
-    return gespeichert.map((s) => (typeof s === "string" ? s : s.path));
+    // Ordner (#84) bekommen einen freien Namen im Tagesordner — ein Anhang
+    // landet nie in einem älteren gleichnamigen.
+    let liste = anhaenge;
+    const tops = obersteOrdner(liste);
+    const ordnerPfade = [];
+    if (tops.length) {
+      const belegt = new Set(await pruefeVorhanden("ws", ziel, tops));
+      for (const top of tops) {
+        const frei = freierName(top, belegt);
+        belegt.add(frei);
+        if (frei !== top) liste = umbenennen(liste, top, frei);
+        ordnerPfade.push(`${ziel}/${frei}`);
+      }
+    }
+    const antwort = await uploadFiles("ws", ziel, liste, { vorhanden: (x) => (x.relpath ? "behalten" : undefined) });
+    if (antwort.fehler?.length)
+      throw new Error(
+        t("{0} von {1} Dateien fehlgeschlagen — {2}", antwort.fehler.length, liste.length,
+          antwort.fehler.slice(0, 3).map((f) => `${f.datei}: ${f.fehler}`).join("; ")),
+      );
+    const lose = (antwort?.saved || [])
+      .map((s) => (typeof s === "string" ? s : s.path))
+      .filter((p) => !ordnerPfade.some((o) => p.startsWith(o + "/")));
+    return [...lose, ...ordnerPfade];
   }
 
   async function send() {
@@ -763,19 +822,25 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
           </button>
         )}
       </div>
-      <div className="border-t bg-white p-2 dark:border-slate-700 dark:bg-slate-900">
+      <div
+        data-chat-eingabe
+        className={`border-t bg-white p-2 dark:border-slate-700 dark:bg-slate-900 ${ziehtChat ? "outline-dashed outline-2 -outline-offset-4 outline-sky-400" : ""}`}
+        {...chatDrop}
+      >
         {anhaenge.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1">
-            {anhaenge.map((f, i) => (
+            {anhangChips.map((c) => (
               <span
-                key={`${f.name}-${i}`}
+                key={c.key}
+                data-anhang={c.name}
                 className="flex max-w-[14rem] items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-xs dark:bg-slate-800"
               >
-                <span className="truncate" title={f.name}>
-                  {f.type.startsWith("image/") ? "🖼️" : "📄"} {f.name}
+                <span className="truncate" title={c.name}>
+                  {c.symbol} {c.name}
+                  {c.ordner ? ` (${t("{0} Dateien", c.anzahl)})` : ""}
                 </span>
                 <button
-                  onClick={() => setAnhaenge((a) => a.filter((_, k) => k !== i))}
+                  onClick={() => setAnhaenge(c.weg)}
                   title={t("Anhang entfernen")}
                   className="shrink-0 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 >
@@ -811,7 +876,7 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
               multiple
               accept="image/*,.pdf,.txt,.md,.log,.json,.csv"
               onChange={(e) => {
-                anhaengen(e.target.files);
+                anhaengen(ausInput(e.target.files));
                 e.target.value = ""; // dieselbe Datei soll erneut wählbar sein
               }}
               className="hidden"

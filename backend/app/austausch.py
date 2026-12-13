@@ -627,6 +627,87 @@ async def stelle_zu(
     return await _melde(von, an, zugestellt, [], von, nachricht, mailbox_root)
 
 
+ORDNER_MAX_DATEIEN = 2000
+
+
+def ordner_dateien(wurzel: str | os.PathLike) -> list[tuple[str, list[str]]]:
+    """Dateien eines lokalen Ordners als (pfad, [relative Ordnerteile]) —
+    Symlinks werden nicht verfolgt, versteckte Teil-Dateien ausgelassen."""
+    wurzel = os.fspath(wurzel)
+    out: list[tuple[str, list[str]]] = []
+    for ordner, unter, dateien in os.walk(wurzel, followlinks=False):
+        unter.sort()
+        rel = os.path.relpath(ordner, wurzel)
+        teile = [] if rel == "." else rel.split(os.sep)
+        for d in sorted(dateien):
+            p = os.path.join(ordner, d)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            out.append((p, teile))
+            if len(out) > ORDNER_MAX_DATEIEN:
+                raise AustauschError(
+                    f"Ordner hat mehr als {ORDNER_MAX_DATEIEN} Dateien — bitte packen (zip/tar).")
+    return out
+
+
+async def stelle_ordner_zu(
+    lokaler_ordner: str | os.PathLike, an: str, dest_dir: str | None = None,
+    name: str | None = None, *, von: str = ORCHESTRATOR, nachricht: str | None = None,
+    verbinde: Verbinder | None = None, mailbox_root=None, max_bytes: int = MAX_BYTES,
+) -> dict[str, Any]:
+    """Einen ganzen Ordner (Chat-Upload, #84) samt Unterordnern auf eine
+    SSH-Maschine legen. Der oberste Ordner wird FREI gewählt (name, name-2 …,
+    exklusiv per mkdir) — ein vorhandener Ordner wird nie zusammengeführt
+    oder überschrieben. Dateien einzeln über die Teil-Datei wie `stelle_zu`."""
+    quelle = os.fspath(lokaler_ordner)
+    if not AGENT_NAME_RE.fullmatch(an or "") or an not in _maschinen():
+        raise AustauschError(f"unbekannte Maschine: {an!r}")
+    if ist_token_maschine(an):
+        raise AustauschError("Ordner gehen nur an SSH-Maschinen — für Token-Maschinen bitte packen (zip/tar).")
+    _pruefe_ssh(an, "Empfänger")
+    dateien = await asyncio.to_thread(ordner_dateien, quelle)
+    oben = sicherer_name(name or os.path.basename(quelle.rstrip(os.sep)))
+    ziel_basis = _ablage_ziel(an, dest_dir)
+    lokal = LokalSftp()
+    zugestellt: list[dict[str, Any]] = []
+    fehler: list[dict[str, str]] = []
+    async with (verbinde or frische_verbindung)(an) as sftp_an:
+        try:
+            await sftp_an.makedirs(ziel_basis, exist_ok=True)
+            ziel_basis = str(await sftp_an.realpath(ziel_basis))
+        except Exception as exc:  # noqa: BLE001
+            raise AustauschError(f"Zielordner auf {an} nicht nutzbar ({ziel_basis}): {exc}") from exc
+        wurzel = None
+        for nummer in range(1, MAX_NAMENSVERSUCHE + 1):
+            kandidat = posixpath.join(ziel_basis, oben if nummer == 1 else f"{oben}-{nummer}")
+            try:
+                await sftp_an.mkdir(kandidat)
+            except Exception as exc:  # noqa: BLE001
+                if await sftp_an.exists(kandidat):
+                    continue
+                raise AustauschError(f"Ordner auf {an} nicht anlegbar ({kandidat}): {exc}") from exc
+            wurzel = kandidat
+            break
+        if wurzel is None:
+            raise AustauschError(f"kein freier Ordnername für {oben!r} auf {an}")
+        for pfad, teile in dateien:
+            try:
+                ordner = posixpath.join(wurzel, *(sicherer_name(t) for t in teile))
+                if teile:
+                    await sftp_an.makedirs(ordner, exist_ok=True)
+                zugestellt.append(await _kopiere_als(lokal, sftp_an, pfad, ordner, max_bytes,
+                                                     os.path.basename(pfad)))
+            except Exception as exc:  # noqa: BLE001 — eine Datei kippt nicht den Ordner
+                fehler.append({"datei": os.path.relpath(pfad, quelle), "fehler": str(exc)})
+    ergebnis = await _melde(von, an, zugestellt, fehler, von, nachricht, mailbox_root)
+    ergebnis["ordner"] = anzeige_pfad(wurzel)
+    return ergebnis
+
+
+def stelle_ordner_zu_sync(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return asyncio.run(stelle_ordner_zu(*args, **kwargs))
+
+
 async def _kopiere_als(sftp_von, sftp_an, quelle: str, ordner: str, max_bytes: int,
                        name: str | None) -> dict[str, Any]:
     """`kopiere` mit frei wählbarem Zielnamen (der Speicher-Inhalt heißt

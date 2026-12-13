@@ -9,6 +9,7 @@ import {
   getRemoteFiles,
   downloadUrl,
   uploadFiles,
+  pruefeVorhanden,
   dateiGroesse,
   mkdir,
   renamePath,
@@ -17,6 +18,16 @@ import {
   searchFiles,
 } from "../api";
 import { t } from "../sprache";
+import { melden, waehlen } from "./Dialog";
+import {
+  ausDrop,
+  ausInput,
+  freierName,
+  imOrdner,
+  kannOrdnerWaehlen,
+  obersteOrdner,
+  umbenennen,
+} from "../ordnerUpload";
 
 // Datei-Browser mit umschaltbarer Quelle: Container-Workspace ("ws") oder
 // eine SSH-Verbindung (SFTP auf dem Agenten-PC). Workspace-Pfade sind relativ,
@@ -133,6 +144,9 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
   const [austauschDlg, setAustauschDlg] = useState(false);
   const [senden, setSenden] = useState(null); // Datei, die verschickt werden soll
   const inputRef = useRef(null);
+  const ordnerInputRef = useRef(null);
+  // Ordnerauswahl (#84): iOS kennt keine — dort gar kein Knopf statt eines toten
+  const [ordnerWahl] = useState(kannOrdnerWaehlen);
   // Suche (Issue #45): Stufe 1 filtert das geladene Listing live; Enter
   // startet die rekursive Suche ab dem aktuellen Pfad (Stufe 2: Namen,
   // Stufe 3: „im Inhalt"). Das Ergebnis ist eine eigene Ansicht, der
@@ -281,18 +295,131 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
   }
 
   function onUpload(e) {
-    const files = e.target.files;
-    if (!files?.length) return;
+    const eintraege = ausInput(e.target.files);
+    e.target.value = ""; // dieselbe Auswahl erneut möglich
+    hochladen(eintraege);
+  }
+
+  // Ordner (Issue #84): gibt es einen obersten Ordner am Ziel schon, wird
+  // gefragt — zusammenführen (vorhandene behalten / ersetzen), umbenennen
+  // (name-2) oder überspringen. Nie stillschweigend überschreiben.
+  async function ordnerPlan(eintraege) {
+    let liste = eintraege;
+    const modus = new Map(); // oberster Ordner → "behalten" | "ersetzen"
+    const tops = obersteOrdner(liste);
+    if (!tops.length) return { liste, modus };
+    const da = new Set(await pruefeVorhanden(source, curDir, tops));
+    const belegt = new Set([...da, ...(data?.entries || []).map((x) => x.name)]);
+    for (const top of tops) {
+      if (!da.has(top)) continue;
+      const frei = freierName(top, belegt);
+      const wahl = await waehlen({
+        title: t("„{0}“ gibt es hier schon", top),
+        text: t("Im Zielordner liegt bereits „{0}“. Wie soll der hochgeladene Ordner ankommen?", top),
+        optionen: [
+          { wert: "behalten", label: t("Zusammenführen — vorhandene Dateien behalten"),
+            text: t("Neue Dateien kommen dazu, gleichnamige bleiben unverändert.") },
+          { wert: "ersetzen", label: t("Zusammenführen — gleichnamige ersetzen"),
+            text: t("Neue Dateien kommen dazu, gleichnamige werden überschrieben."), danger: true },
+          { wert: "umbenennen", label: t("Umbenennen in „{0}“", frei),
+            text: t("Der Ordner kommt daneben unter neuem Namen an.") },
+          { wert: "ueberspringen", label: t("Überspringen"), text: t("Diesen Ordner nicht hochladen.") },
+        ],
+      });
+      if (wahl === null) return null; // Abbrechen = gar nichts hochladen
+      if (wahl === "umbenennen") {
+        liste = umbenennen(liste, top, frei);
+        belegt.add(frei);
+      } else if (wahl === "ueberspringen") {
+        liste = liste.filter((x) => !imOrdner([x], top).length);
+      } else {
+        modus.set(top, wahl);
+      }
+    }
+    // „behalten": was es schon gibt, gar nicht erst senden
+    let vorab = 0;
+    for (const [top, m] of modus) {
+      if (m !== "behalten") continue;
+      const namen = imOrdner(liste, top).map((x) => x.relpath);
+      const schon = new Set(await pruefeVorhanden(source, curDir, namen));
+      vorab += schon.size;
+      liste = liste.filter((x) => !schon.has(x.relpath));
+    }
+    return { liste, modus, vorab };
+  }
+
+  async function hochladen(eintraege) {
+    if (!eintraege.length) return;
+    const ordner = eintraege.some((x) => x.relpath);
     const abbruch = new AbortController();
     uploadAbbruchRef.current = abbruch;
-    run(() =>
-      uploadFiles(source, curDir, files, { onProgress: setUpload, signal: abbruch.signal }),
-    ).finally(() => {
-      e.target.value = "";
+    setBusy(true);
+    setError(null);
+    try {
+      const plan = await ordnerPlan(eintraege);
+      if (!plan) return;
+      const { liste, modus, vorab = 0 } = plan;
+      const gewaehlt = eintraege.length;
+      let erg;
+      if (liste.length) {
+        erg = await uploadFiles(source, curDir, liste, {
+          onProgress: setUpload,
+          signal: abbruch.signal,
+          vorhanden: (x) => (x.relpath ? modus.get(x.relpath.split("/")[0]) : undefined),
+        });
+      } else {
+        erg = { saved: [], uebersprungen: [], fehler: [] };
+      }
+      const uebersprungen = vorab + erg.uebersprungen.length;
+      if (ordner && (erg.fehler.length || uebersprungen || erg.saved.length !== gewaehlt)) {
+        const nichtGewollt = eintraege.length - liste.length - vorab;
+        await melden({
+          title: t("Ordner hochgeladen"),
+          text: [
+            t("{0} von {1} Dateien hochgeladen.", erg.saved.length, gewaehlt),
+            uebersprungen ? t("{0} übersprungen (gab es schon).", uebersprungen) : "",
+            nichtGewollt > 0 ? t("{0} nicht hochgeladen (Ordner übersprungen).", nichtGewollt) : "",
+            erg.fehler.length
+              ? t("{0} fehlgeschlagen:", erg.fehler.length) + "\n" +
+                erg.fehler.slice(0, 8).map((f) => `• ${f.datei}: ${f.fehler}`).join("\n") +
+                (erg.fehler.length > 8 ? `\n… ${t("und {0} weitere", erg.fehler.length - 8)}` : "")
+              : "",
+          ].filter(Boolean).join("\n"),
+        });
+      }
+    } catch (err) {
+      const ts = err.teilstand;
+      setError(
+        ts && ordner
+          ? t("{0} — {1} von {2} Dateien sind angekommen.", String(err.message || err), ts.saved.length, ts.anzahl)
+          : String(err.message || err),
+      );
+    } finally {
       uploadAbbruchRef.current = null;
       setUpload(null);
-    });
+      setBusy(false);
+      setLocalKey((k) => k + 1);
+    }
   }
+
+  // Drag & Drop (Issue #84): Dateien UND Ordner aufs Datei-Panel ziehen
+  const [ziehtHier, setZiehtHier] = useState(false);
+  const dropProps = {
+    onDragOver: (e) => {
+      if (!Array.from(e.dataTransfer?.types || []).includes("Files") || !data || suche) return;
+      e.preventDefault();
+      setZiehtHier(true);
+    },
+    onDragLeave: (e) => {
+      if (!e.currentTarget.contains(e.relatedTarget)) setZiehtHier(false);
+    },
+    onDrop: (e) => {
+      setZiehtHier(false);
+      if (!Array.from(e.dataTransfer?.types || []).includes("Files") || !data || suche) return;
+      e.preventDefault();
+      ausDrop(e.dataTransfer).then(hochladen, (err) => setError(String(err.message || err)));
+    },
+  };
 
   function onNewFile() {
     setDlg({
@@ -469,7 +596,21 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
         >
           {busy ? "…" : "⇪"}
         </button>
+        {ordnerWahl && (
+          <button
+            data-ordner-hochladen
+            onClick={() => ordnerInputRef.current?.click()}
+            disabled={busy || !data}
+            title={t("Ordner samt Unterordnern in dieses Verzeichnis hochladen")}
+            className="shrink-0 rounded border border-slate-300 px-1.5 py-0.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            ⇪📁
+          </button>
+        )}
         <input ref={inputRef} type="file" multiple hidden onChange={onUpload} />
+        {ordnerWahl && (
+          <input ref={ordnerInputRef} type="file" hidden webkitdirectory="" directory="" onChange={onUpload} />
+        )}
       </div>
 
       {/* Upload-Fortschritt (#48): bei Gigabyte-Dateien sähe man sonst
@@ -664,7 +805,11 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
           ))}
         </div>
       ) : (
-      <div className="flex-1 overflow-y-auto py-1">
+      <div
+        className={`flex-1 overflow-y-auto py-1 ${ziehtHier ? "bg-sky-50 outline-dashed outline-2 -outline-offset-4 outline-sky-400 dark:bg-sky-950" : ""}`}
+        data-dateiliste
+        {...dropProps}
+      >
         {error && (
           <p className="px-3 py-1 text-xs text-red-600 dark:text-red-400">{error}</p>
         )}
