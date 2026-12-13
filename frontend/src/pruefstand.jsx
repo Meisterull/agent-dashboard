@@ -38,6 +38,8 @@ import FensterMenue from "./components/FensterAuswahl";
 import ContainerPanel from "./components/ContainerPanel";
 import ConnectionsModal from "./components/ConnectionsModal";
 import Chat from "./components/Chat";
+import { WachhaltenKnopf, WachhaltenEinstellung } from "./components/Wachhalten";
+import { starteWachhalten } from "./wachhalten";
 import { DialogHost } from "./components/Dialog";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
@@ -1183,3 +1185,49 @@ if (welches === "terminal") {
     </div>,
   );
 }
+} else if (welches === "wachhalten") {
+  // Bildschirm wachhalten: navigator.wakeLock nachgebaut (Headless-Chrome
+  // lehnt echte Sperren ohne sichtbares Fenster ab). Der Test zählt
+  // Anforderungen/Freigaben, schaltet die Sichtbarkeit und lässt den
+  // Browser ablehnen (?ablehnen).
+  const q = new URLSearchParams(location.search);
+  window.__wl = { angefordert: 0, frei: 0, offen: [] };
+  window.__ablehnen = q.has("ablehnen");
+  if (!q.has("ohne")) {
+    Object.defineProperty(navigator, "wakeLock", {
+      configurable: true,
+      value: {
+        request: async () => {
+          if (window.__ablehnen) throw Object.assign(new Error("nein"), { name: "NotAllowedError" });
+          window.__wl.angefordert++;
+          const ziel = new EventTarget();
+          ziel.released = false;
+          ziel.release = async () => {
+            if (ziel.released) return;
+            ziel.released = true;
+            window.__wl.frei++;
+            ziel.dispatchEvent(new Event("release"));
+          };
+          window.__wl.offen.push(ziel);
+          return ziel;
+        },
+      },
+    });
+  } else {
+    Object.defineProperty(navigator, "wakeLock", { configurable: true, value: undefined });
+  }
+  let sichtbar = "visible";
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => sichtbar });
+  window.__sichtbar = (ja) => {
+    sichtbar = ja ? "visible" : "hidden";
+    // wie der echte Browser: verborgen → Sperre wird freigegeben
+    if (!ja) window.__wl.offen.forEach((s) => s.release());
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  starteWachhalten();
+  createRoot(document.getElementById("root")).render(
+    <div className="flex flex-col gap-4 p-4">
+      <WachhaltenKnopf />
+      <WachhaltenEinstellung />
+    </div>,
+  );

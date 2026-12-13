@@ -26,6 +26,7 @@ import Login from "./components/Login";
 import { DialogHost } from "./components/Dialog";
 import Fehlergrenze from "./components/Fehlergrenze";
 import { starteLiveEvents } from "./live";
+import { starteWachhalten } from "./wachhalten";
 import { authCheck, getContainerSchalter, getSettings, logout } from "./api";
 import { t, sprachAngleichen } from "./sprache";
 
@@ -142,6 +143,13 @@ export default function App() {
   useEffect(() => {
     if (!authed) return;
     return starteLiveEvents();
+  }, [authed]);
+
+  // Bildschirm wachhalten (wachhalten.js) — erst nach dem Login, die
+  // Anmeldeseite soll den Bildschirm nicht anlassen.
+  useEffect(() => {
+    if (!authed) return;
+    return starteWachhalten();
   }, [authed]);
 
   // Hell/Dunkel: gespeicherte Wahl, sonst System-Einstellung

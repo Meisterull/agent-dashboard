@@ -232,6 +232,7 @@ cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennu
 #   tests/test_einrichtung_browser.cjs   Einrichtungs-Assistent (#79): sechs Schritte, Token-Weg, geänderter Host-Key (?panel=einrichtung)
 #   tests/test_chat_browser.cjs          Chat (#80 A): Modell + Reasoning je Unterhaltung, Angabe an jeder Antwort (?panel=chat)
 #   tests/test_leitstand_browser.cjs     Leitstand im Chat (#80 B): Wer antwortet, Freigabe, Zustellung (?panel=chat&leitstand=1)
+#   tests/test_wachhalten_browser.cjs    Bildschirm wachhalten: Standard je Gerät, Sichtbarkeit, Ablehnung (?panel=wachhalten)
 #   (test_gesundheit_browser.cjs prüft auch die Claude-Sitzungen + „Frische Sitzung“ (#82),
 #    test_einstellungen_browser.cjs den Abschnitt „Handbetrieb“ (#81))
 
@@ -910,6 +911,14 @@ Aufruf — niemand merkte es. Per /ausfragen abgenommen (alle Empfehlungen).
   Mensch; die Wache in der Sitzung sieht `TMUX_PANE` und `CLAUDE_CODE_SESSION_ID` und löst den
   Helfer aus. Achtung beim Testen: die frische Sitzung startet auf Bitte eine Wache — ohne
   `--mcp-url` spricht die mit dem echten Kanal der Maschine.
+
+## Bildschirm wachhalten (13.12.2026)
+
+`frontend/src/wachhalten.js` + `components/Wachhalten.jsx`: Screen Wake Lock, solange das Dashboard sichtbar ist.
+Pro Gerät `ui.wachhalten` (an/aus; ohne Eintrag: Touch an, PC aus), Knopf 🔆/💤 in der TopBar und Haken unter
+Einstellungen → Bildschirm, wirkt sofort. Der Browser gibt die Sperre beim Verbergen frei → bei `visibilitychange`
+und beim nächsten Tipp neu anfordern (eine laufende Anforderung wird geteilt, nie zwei Sperren); Ablehnung
+(Energiesparmodus) = ⚠️, kein Absturz. Braucht https; ohne API kein Knopf.
 
 ## Bug-Hunt 22.10.2026 (Stand 268e28e)
 

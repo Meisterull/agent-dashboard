@@ -1,5 +1,6 @@
 import { t } from "../sprache";
 import FensterMenue from "./FensterAuswahl";
+import { WachhaltenKnopf } from "./Wachhalten";
 
 export default function TopBar({
   sessionId,
@@ -55,6 +56,7 @@ export default function TopBar({
         {fenster.length > 1 && (
           <FensterMenue fenster={fenster} versteckt={versteckt} onUmschalten={onFensterUmschalten} />
         )}
+        <WachhaltenKnopf />
         <button
           onClick={onToggleTheme}
           title={theme === "dark" ? t("Hell-Modus") : t("Dunkel-Modus")}

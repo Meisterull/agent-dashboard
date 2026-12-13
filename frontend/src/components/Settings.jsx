@@ -12,6 +12,7 @@ import {
 import { t, sprachMerken } from "../sprache";
 import { FensterListe } from "./FensterAuswahl";
 import { TerminalMausEinstellung } from "./MausHinweis";
+import { WachhaltenEinstellung } from "./Wachhalten";
 import MeldungenEinstellungen from "./MeldungenEinstellungen";
 import LeitstandEinstellung from "./LeitstandEinstellung";
 
@@ -322,6 +323,8 @@ export default function Settings({ onClose, fenster = [], versteckt, onFensterUm
           </div>
 
           <TerminalMausEinstellung />
+
+          <WachhaltenEinstellung />
 
           {fenster.length > 1 && (
             <div data-einstellung-fenster>

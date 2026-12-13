@@ -84,4 +84,18 @@ export default {
   "Neue Fassung des Dashboards verfügbar — Terminal-Sessions bleiben erhalten.":
     "A new version of the dashboard is available — terminal sessions are kept.",
   "Neu laden": "Reload",
+  // Bildschirm wachhalten (wachhalten.js)
+  "Bildschirm darf ausgehen — tippen zum Wachhalten": "Screen may turn off — tap to keep it awake",
+  "Wachhalten vom Browser abgelehnt ({0}) — z. B. im Energiesparmodus":
+    "Keep-awake refused by the browser ({0}) — e.g. in battery saver mode",
+  "Bildschirm bleibt an, solange das Dashboard offen ist — tippen zum Ausschalten":
+    "Screen stays on while the dashboard is open — tap to turn off",
+  "Bildschirm": "Screen",
+  "Bildschirm wachhalten, solange das Dashboard offen ist": "Keep the screen awake while the dashboard is open",
+  "Der Browser hat das Wachhalten abgelehnt ({0}) — oft im Energiesparmodus. Neuer Versuch beim nächsten Tippen.":
+    "The browser refused to keep the screen awake ({0}) — often in battery saver mode. Retrying on the next tap.",
+  "Wirkt sofort und nur auf diesem Gerät. Im Hintergrund oder in einem anderen Tab gibt der Browser den Bildschirm wieder frei.":
+    "Takes effect immediately, on this device only. In the background or another tab the browser releases the screen again.",
+  "Dieser Browser kann den Bildschirm nicht wachhalten (Screen Wake Lock fehlt oder keine https-Verbindung).":
+    "This browser cannot keep the screen awake (no Screen Wake Lock or no https connection).",
 };
