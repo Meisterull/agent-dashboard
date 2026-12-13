@@ -16,7 +16,7 @@ import { kopierSauber, zeilenEnden } from "../termKopie";
 import { Herzschlag, Warteschlange, istSichtbar, plausibleGroesse } from "../termVerbindung";
 import { encodeKey, encodeChar } from "../keys";
 import { getSshBuffer, uploadEingang } from "../api";
-import { mausSchalter, mausStandard } from "../termMaus";
+import { mausSchalter, mausStandard, rechtsklickFuerBrowser } from "../termMaus";
 import MausHinweis from "./MausHinweis";
 import { t } from "../sprache";
 
@@ -405,6 +405,8 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
         return false;
       }
       return true;
+    // Rechtsklick → Browser-Menü statt tmux-Menü (termMaus.js)
+    const rechtsklickAb = rechtsklickFuerBrowser(termEl);
     });
 
     let gone = false; // Komponente weg oder Session endgültig zu
@@ -694,6 +696,7 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
       window.removeEventListener("online", onVisible);
       try {
         wsRef.current?.close();
+      rechtsklickAb();
       } catch {
         /* egal */
       }

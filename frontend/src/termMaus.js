@@ -157,3 +157,20 @@ export function mausSchalter(term, { modus = "app", onWunsch, onRadGesperrt } = 
     },
   };
 }
+
+// Rechtsklick gehört dem Browser, nie der App. Mit Maus-Reporting (tmux
+// `mouse on` in Projekt-Terminals) schickte xterm den Klick an tmux, das
+// daraufhin SEIN Pane-Menü öffnete — der über „Einfügen" im Browser-Menü
+// eingefügte Text landete dann als Tastendrücke in diesem Menü (h/v teilen
+// das Fenster, X schließt es) statt in Claude Code. Abgefangen in der
+// Capture-Phase am Container, bevor xterms mousedown-Listener ihn sieht; das
+// contextmenu-Ereignis bleibt unberührt — xterm legt sein Textfeld weiter
+// unter den Zeiger, und „Einfügen" geht ans Terminal. Den mouseup schickt
+// xterm nur nach einem weitergereichten mousedown. Gibt das Abräumen zurück.
+export function rechtsklickFuerBrowser(container) {
+  const fang = (e) => {
+    if (e.button === 2) e.stopPropagation();
+  };
+  container.addEventListener("mousedown", fang, true);
+  return () => container.removeEventListener("mousedown", fang, true);
+}

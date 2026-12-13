@@ -71,6 +71,31 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   await ziehen();
   pruefe("Ziehen markiert nichts, geht als Maus-Report an die App",
     (await auswahl()) === "" && (await gesendet()).includes("\x1b[<0;"), JSON.stringify(await gesendet()));
+  // Rechtsklick + „Einfügen“ (Projekt-Terminal, tmux mouse on): der Klick darf
+  // NICHT an die App gehen (tmux öffnete sonst sein Menü und fraß den Text),
+  // das Browser-Menü muss trotzdem kommen und der Text im Terminal landen.
+  await leeren();
+  await page.evaluate(() => {
+    window.__kontextmenue = 0;
+    document.addEventListener("contextmenu", (e) => { window.__kontextmenue++; e.preventDefault(); });
+  });
+  {
+    const [x, y] = await page.$eval(".xterm-screen", (s) => { const b = s.getBoundingClientRect(); return [b.left + 60, b.top + 40]; });
+    await page.mouse.click(x, y, { button: "right" });
+    await warte(50);
+  }
+  pruefe("Rechtsklick geht NICHT als Maus-Report an die App", (await gesendet()) === "", JSON.stringify(await gesendet()));
+  pruefe("…das Browser-Menü (contextmenu) kommt trotzdem", (await page.evaluate(() => window.__kontextmenue)) === 1);
+  await page.evaluate(() => {
+    const ta = window.__term.textarea;
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "eingefuegt 123");
+    ta.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  pruefe("„Einfügen“ landet als Text im Terminal", (await gesendet()) === "eingefuegt 123", JSON.stringify(await gesendet()));
+  await leeren();
+  await ziehen();
+  pruefe("Gegenprobe: Linksklick geht weiter an die App", (await gesendet()).includes("\x1b[<0;"), JSON.stringify(await gesendet()));
   await warte(4300);
   pruefe("Stufe „kurz“: nach 4 s ist der Hinweis weg", (await hinweis()) === null);
 

@@ -42,7 +42,7 @@ import { DialogHost } from "./components/Dialog";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
 import { useEffect as useEffectP, useRef as useRefP, useState as useStateP } from "react";
-import { mausSchalter, mausStandard } from "./termMaus";
+import { mausSchalter, mausStandard, rechtsklickFuerBrowser } from "./termMaus";
 import MausHinweis, { TerminalMausEinstellung } from "./components/MausHinweis";
 import "./index.css";
 
@@ -644,6 +644,7 @@ if (welches === "terminal") {
       const lese = () => setCaptured(term.element.classList.contains("enable-mouse-events"));
       const obs = new MutationObserver(lese);
       obs.observe(term.element, { attributes: true, attributeFilter: ["class"] });
+      const rechtsklickAb = rechtsklickFuerBrowser(hostRef.current);
       window.__gesendet = [];
       window.__radGesperrt = [];
       term.onData((d) => window.__gesendet.push(d));
@@ -664,6 +665,7 @@ if (welches === "terminal") {
         maus.dispose();
         term.dispose();
       };
+        rechtsklickAb();
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     const umschalten = () => {
