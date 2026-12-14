@@ -218,7 +218,7 @@ AGENTS_EINSTELLUNGEN = DATA_CONFIG_DIR / "agents_einstellungen.json"
 # key_file, Ports, token …) gehören NICHT dazu — sonst ließe sich über den
 # Dialog umlenken, wohin ein Agent verbunden wird.
 OVERLAY_FELDER = frozenset({
-    "description", "workdir",
+    "description", "workdir", "konto",
     "model", "fallback_model", "model_nachlauf", "modelle_erlaubt",
     "effort", "effort_nachlauf", "effort_erlaubt",
     "profil_auf_maschine",

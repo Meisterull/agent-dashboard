@@ -195,11 +195,20 @@ def befehl(e: dict[str, Any], lauf_id: str, sitzung: str | None = None,
     # bricht ein stilles MCP-Tool sonst nach 300 s ab (gemessen 2.1.337).
     from app import freigaben
     still_ms = (int(freigaben.einstellung(ORCHESTRATOR)["timeout"]) + 120) * 1000
+    # Claude-Konto (F14): das der Leitstand-Maschine laut ihren Agenten-
+    # Einstellungen; fehlt es dort, bricht die Zeile mit Klartext ab
+    from app import konten
+    try:
+        konto = konten.fuer_agent(e["maschine"])
+    except konten.KontoFehler as exc:
+        raise LeitstandFehler(str(exc)) from exc
     return (gesundheit._FINDE
             + 'if [ -z "$CL" ]; then echo "claude nicht gefunden" >&2; exit 3; fi; '
+            + konten.pruef_shell(konto)
             + f'mkdir -p "$HOME/{PID_ORDNER}"; '
             + f'cd {shlex.quote(e["workdir"])} || exit 3; '
             + f'echo $$ > {pid}; export CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT={still_ms}; '
+            + (f'export {konten.env_praefix(konto).strip()}; ' if konten.ordner(konto) else '')
             + 'exec "$CL" ' + " ".join(shlex.quote(t) for t in teile))
 
 

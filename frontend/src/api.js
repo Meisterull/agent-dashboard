@@ -524,6 +524,14 @@ export const getSshSessions = () => jget("/api/ssh/sessions");
 export const getProjekte = () => jget("/api/projekte");
 export const putProjekte = (verbindung, projekte) =>
   jsend(`/api/projekte/${encodeURIComponent(verbindung)}`, "PUT", { projekte });
+// Claude-Konten (F14): Liste pflegen, Konto eines Projekt-Terminals (soll/ist),
+// Claude dort mit dem eingestellten Konto neu starten
+export const getKonten = () => jget("/api/konten");
+export const putKonten = (konten) => jsend("/api/konten", "PUT", { konten });
+export const getProjektKonto = (verbindung, projekt) =>
+  jget(`/api/projekte/${encodeURIComponent(verbindung)}/${encodeURIComponent(projekt)}/konto`);
+export const projektNeustart = (verbindung, projekt) =>
+  jsend(`/api/projekte/${encodeURIComponent(verbindung)}/${encodeURIComponent(projekt)}/neustart`, "POST", {});
 export const deleteSshSession = (name, sid) =>
   jsend(
     `/api/ssh/${encodeURIComponent(name)}/session?sid=${encodeURIComponent(sid)}`,

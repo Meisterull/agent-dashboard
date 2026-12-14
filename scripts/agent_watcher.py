@@ -135,6 +135,31 @@ FREIGABE_TOOL_RE = re.compile(r"^mcp__[A-Za-z0-9_-]{1,64}__[A-Za-z0-9_-]{1,64}$"
 # (gesetzt in main()): Freigabe-Tool und dessen Wartefrist (Issue #56).
 LAUF_EINST: dict = {}
 
+# Claude-Konto (F14): Kennung + Ordner unter HOME, vom Dashboard geprüft —
+# hier noch einmal eng, denn der Ordner wird zu CLAUDE_CONFIG_DIR.
+KONTO_ID_RE = re.compile(r"konto[0-9]{1,3}")
+KONTO_ORDNER_RE = re.compile(r"\.?[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def konto_einstellung(kennung, ordner) -> "dict | None":
+    """{"id", "dir"} für --konto/--konto-ordner — None, wenn nichts (oder
+    Ungültiges) übergeben wurde: dann gilt Claude Codes ~/.claude."""
+    kennung = str(kennung or "").strip()
+    ordner = str(ordner or "").strip()
+    if not KONTO_ID_RE.fullmatch(kennung) or not KONTO_ORDNER_RE.fullmatch(ordner) \
+            or ordner.startswith(".."):
+        return None
+    return {"id": kennung, "dir": os.path.join(os.path.expanduser("~"), ordner)}
+
+
+def konto_env(env: dict) -> dict:
+    """CLAUDE_CONFIG_DIR (+ Markierung der Verbrauchsmeldung) ins Kind-Env."""
+    k = LAUF_EINST.get("konto")
+    if k:
+        env["CLAUDE_CONFIG_DIR"] = k["dir"]
+        env["OTEL_RESOURCE_ATTRIBUTES"] = f"dashboard.konto={k['id']}"
+    return env
+
 
 def modell_ok(name) -> "str | None":
     name = str(name or "").strip()
@@ -969,7 +994,9 @@ def run_claude(claude_bin: str, instruction: str, workdir: Path, dry_run: bool,
                           max_budget=max_budget,
                           disallowed_tools=verbotene_werkzeuge(),
                           agents_datei=sub.get("datei") if sub.get("namen") else None)
-    kind_env = dict(GEHEIMNISSE)
+    kind_env = konto_env(dict(GEHEIMNISSE))
+    if verbrauch_out is not None and LAUF_EINST.get("konto"):
+        verbrauch_out["konto"] = LAUF_EINST["konto"]["id"]
     if modell_ok(sub.get("modell")):
         # festes (günstiges) Modell für alle Subagenten dieses Laufs
         kind_env["CLAUDE_CODE_SUBAGENT_MODEL"] = modell_ok(sub.get("modell"))
@@ -3151,6 +3178,10 @@ def main() -> int:
     ap.add_argument("--frisch", default=None,
                     help="an:kontext:alter_h:vorgang_ab:ruhe_min — vor dem Eintippen eine "
                          "frische Sitzung (/clear), wenn sie zu groß/alt ist (Issue #81)")
+    ap.add_argument("--konto", default=None,
+                    help="Kennung des Claude-Kontos (F14), z. B. konto2 — nur mit --konto-ordner")
+    ap.add_argument("--konto-ordner", default=None,
+                    help="Ordner des Kontos unter HOME, z. B. .claude-zweit (→ CLAUDE_CONFIG_DIR)")
     ap.add_argument("--interval", type=float, default=2.0)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--once", action="store_true", help="einmal durchlaufen und beenden")
@@ -3177,6 +3208,14 @@ def main() -> int:
         if args.subagenten == "bibliothek" and not namen:
             sicher_print(f"[{now()}] {args.agent}: Subagenten „nur Bibliothek“, aber die "
                          f"Bibliothek ist leer oder fehlt — es bleiben keine Subagenten")
+    konto = konto_einstellung(args.konto, args.konto_ordner)
+    if konto:
+        if not os.path.isdir(konto["dir"]):
+            # Preflight wie bei workdir/Binary: rc=1, kein Auto-Neustart
+            print(f"[{now()}] Konto {konto['id']}: {konto['dir']} fehlt auf diesem PC — "
+                  f"Einrichtungs-Assistent → Konten", flush=True)
+            return 1
+        LAUF_EINST["konto"] = konto
     if args.freigabe_tool and FREIGABE_TOOL_RE.match(args.freigabe_tool):
         LAUF_EINST.update(freigabe_tool=args.freigabe_tool,
                           freigabe_timeout=args.freigabe_timeout)

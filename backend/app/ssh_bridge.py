@@ -28,6 +28,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import time
 import uuid
 from collections import deque
@@ -274,6 +275,14 @@ async def _projekt_start(conn, projekt: dict, agent_name: str = "") -> tuple[str
                 projekt["befehl"], profil.profil(agent_name))}
         except Exception as exc:  # noqa: BLE001 — Komfort, nie ein Grund für kein Terminal
             print(f"[ssh] {agent_name}: Profil nicht angewandt ({exc})", flush=True)
+    # Claude-Konto (F14): eigenes des Projekts, sonst das des Agenten. Eine
+    # unbekannte Kennung startet NICHT still mit ~/.claude — das Terminal
+    # zeigt den Grund und endet.
+    from app import konten
+    try:
+        konto = konten.fuer_projekt(agent_name or None, projekt)
+    except konten.KontoFehler as exc:
+        return f"printf '%s\\n' {shlex.quote(str(exc))} >&2; exit 4", False
     windows = False
     try:
         ergebnis = await conn.run("uname -s", check=False, timeout=10)
@@ -281,8 +290,8 @@ async def _projekt_start(conn, projekt: dict, agent_name: str = "") -> tuple[str
     except Exception:
         windows = False
     if windows:
-        return projekte.windows_startkommando(projekt), False
-    return projekte.posix_startkommando(projekt), True
+        return projekte.windows_startkommando(projekt, konto), False
+    return projekte.posix_startkommando(projekt, konto), True
 
 
 async def bridge(websocket, agent_name: str) -> None:

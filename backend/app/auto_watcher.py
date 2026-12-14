@@ -45,6 +45,7 @@ from app.mailbox import Mailbox
 from app import subagenten
 from app import gesundheit
 from app import profil
+from app import konten
 
 RECONCILE_INTERVAL = 15   # Sekunden, bis settings-/agents-Änderungen greifen
 # Issue #82/#83: Claude-Sitzungen der Maschinen — Takt der Prüfung und Abstände
@@ -153,6 +154,9 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
     if not port or not mcp_port or not (0 < port < 65536 and 0 < mcp_port < 65536):
         return None
     return {
+        # Claude-Konto (F14): Kennung + Ordner unter HOME (None = ~/.claude);
+        # steht in der Signatur → Umstellen startet den Watcher sanft neu
+        "konto": _konto_cfg(agent),
         # Schwellen der frischen Sitzung (Issue #81) gehen als --frisch an den
         # Watcher — sie gehören in die Signatur, sonst wirkt eine Änderung im
         # ⚙-Dialog erst beim nächsten zufälligen Neustart (Bug-Hunt 14.12.)
@@ -222,6 +226,44 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
         "max_kosten_lauf_modus": _erstes_gesetztes(agent.get("max_kosten_lauf_modus"),
                                                    conn.get("max_kosten_lauf_modus")),
     }
+
+
+def _konto_cfg(agent: dict[str, Any]) -> dict[str, Any]:
+    """{"id", "name", "ordner"} des eingestellten Kontos — oder {"fehler"},
+    wenn die Kennung unbekannt ist (dann startet die Automatik nicht)."""
+    try:
+        k = konten.fuer_agent(agent)
+    except konten.KontoFehler as exc:
+        return {"fehler": str(exc)}
+    return {"id": k["id"], "name": k["name"], "verzeichnis": k["verzeichnis"],
+            "ordner": konten.ordner(k)}
+
+
+def _konto_flags(cfg: dict[str, Any]) -> str:
+    """--konto/--konto-ordner an den Watcher (F14). Kennung und Ordnername
+    sind durch konten.py auf sichere Zeichen geprüft; quote trotzdem."""
+    k = cfg.get("konto") or {}
+    if not k.get("ordner") or not konten.id_ok(k.get("id")):
+        return ""
+    return f" --konto {shlex.quote(k['id'])} --konto-ordner {shlex.quote(k['ordner'])}"
+
+
+async def _konto_fehlt(sftp, cfg: dict[str, Any]) -> str | None:
+    """Klartext, wenn das eingestellte Konto auf der Maschine fehlt — sonst
+    None. Kein stiller Rückfall auf ~/.claude (Entscheidung F14)."""
+    k = cfg.get("konto") or {}
+    if k.get("fehler"):
+        return k["fehler"]
+    if not k.get("ordner"):
+        return None
+    try:
+        da = await sftp.isdir(k["ordner"])
+    except Exception:  # noqa: BLE001 — unlesbar zählt wie fehlend
+        da = False
+    if da:
+        return None
+    return (f"Konto „{k.get('name')}“ ({k.get('verzeichnis')}) ist auf dieser Maschine nicht "
+            "eingerichtet — Einrichtungs-Assistent → Konten")
 
 
 def _cfg_signatur(cfg: dict[str, Any] | None) -> str:
@@ -805,6 +847,18 @@ class AutoWatcherManager:
                     async with conn.start_sftp_client() as sftp:
                         if not await sftp.isdir(".agent-dashboard"):
                             await sftp.mkdir(".agent-dashboard")
+                        fehlt = await _konto_fehlt(sftp, cfg)
+                        if fehlt:
+                            # wie die Fehlerserie: kein blinder Neustart alle
+                            # 30 s — erst Einrichten + neu Einschalten löst es
+                            w.gesperrt = True
+                            w.setze("fehler", fehlt + " — danach Automatik neu einschalten")
+                            print(f"{_zeit()} [automatik] {name}: {fehlt}", flush=True)
+                            ereignisse.schreibe(MAILBOX_ROOT, name, "fehlserie",
+                                                f"Automatik nicht gestartet: {fehlt}",
+                                                schwere="fehler", detail=fehlt)
+                            w.conn = None
+                            return
                         await _env_datei_pflegen(sftp, name)
                         await _subagenten_hochladen(sftp, cfg)
                         if await _script_hochladen(sftp, _watcher_script()):
@@ -840,7 +894,7 @@ class AutoWatcherManager:
                         cmd += f" --disallowed-tools {shlex.quote(str(verboten))}"
                     cmd += (_resume_flags(cfg) + _zeit_flags(cfg) + _modell_flags(cfg)
                             + _effort_flags(cfg) + _kosten_flags(cfg)
-                            + _subagenten_flags(cfg))
+                            + _subagenten_flags(cfg) + _konto_flags(cfg))
                     # Freigaben über das Dashboard (Issue #56): eingeschaltet
                     # im Panel; der MCP-Servername auf dem Agenten-PC ist
                     # „dashboard" (setup_agent_pc.sh), abweichend per

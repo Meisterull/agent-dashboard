@@ -57,7 +57,8 @@ def projekt_name_aus_sid(sid: str) -> str:
 
 
 def pruefe_projekt(roh: Any) -> dict[str, str]:
-    """Ein Eintrag aus Datei oder Request → {name, pfad, befehl} oder ProjektFehler."""
+    """Ein Eintrag aus Datei oder Request → {name, pfad, befehl[, konto]} oder
+    ProjektFehler. `konto` (F14) fehlt = wie der Agent."""
     if not isinstance(roh, dict):
         raise ProjektFehler("Projekt muss ein Objekt mit name/pfad sein")
     name = str(roh.get("name") or "").strip()
@@ -71,7 +72,14 @@ def pruefe_projekt(roh: Any) -> dict[str, str]:
         raise ProjektFehler(f"Projekt '{name}': Pfad fehlt oder enthält Steuerzeichen")
     if _STEUERZEICHEN.search(befehl):
         raise ProjektFehler(f"Projekt '{name}': Startbefehl darf keine Zeilenumbrüche enthalten")
-    return {"name": name, "pfad": pfad, "befehl": befehl}
+    aus = {"name": name, "pfad": pfad, "befehl": befehl}
+    konto = str(roh.get("konto") or "").strip()
+    if konto:
+        from app import konten
+        if konten.hole(konto) is None:
+            raise ProjektFehler(f"Projekt '{name}': Konto {konto!r} ist unbekannt")
+        aus["konto"] = konto
+    return aus
 
 
 def pruefe_liste(roh: Any) -> list[dict[str, str]]:
@@ -182,7 +190,10 @@ def tmux_sitzung(name: str) -> str:
     return name
 
 
-def posix_startkommando(projekt: dict[str, str]) -> str:
+KONTO_OPTION = "@dashboard_konto"
+
+
+def posix_startkommando(projekt: dict[str, str], konto: dict[str, str] | None = None) -> str:
     """Eine Shell-Zeile für den Zielrechner: tmux-Sitzung anlegen oder anhängen,
     ohne tmux Rückfall auf cd + Befehl in der normalen Shell.
 
@@ -193,32 +204,110 @@ def posix_startkommando(projekt: dict[str, str]) -> str:
     - history-limit wirkt erst für NEUE Fenster, darum global vor dem Anlegen;
       status/mouse hängen an der Sitzung.
     - Endet der Befehl, bleibt die Shell im Projektordner stehen (gewählt).
+    - Claude-Konto (F14): fehlt sein Ordner, endet die Zeile mit Klartext
+      (Exit 4), bevor eine Sitzung entsteht. Sonst wird `export
+      CLAUDE_CONFIG_DIR=…;` mit eingetippt — es gilt damit für die ganze Shell
+      der Sitzung, auch für ein `claude`, das der Mensch dort später selbst
+      startet. Die Kennung merkt sich die Sitzung als tmux-Option
+      @dashboard_konto (`konto_kommando` liest sie für den Hinweis
+      „läuft mit anderem Konto").
     """
     s = shlex.quote(tmux_sitzung(projekt["name"]))
     exakt = shlex.quote("=" + tmux_sitzung(projekt["name"]))
     pfad = shlex.quote(projekt["pfad"])
-    befehl = projekt["befehl"]
+    befehl = konto_befehl(projekt["befehl"], konto)
     befehl_q = shlex.quote(befehl)
+    pruef = ""
+    marke = ""
+    if konto:
+        from app import konten
+        pruef = konten.pruef_shell(konto)
+        marke = f"tmux set-option -t {s} {KONTO_OPTION} {shlex.quote(konto['id'])}; "
     return (
         f"if command -v tmux >/dev/null 2>&1; then "
         f"if ! tmux has-session -t {exakt} 2>/dev/null; then "
+        f"{pruef}"
         f"tmux set-option -g history-limit {HISTORY_LIMIT} 2>/dev/null; "
         f"tmux new-session -d -s {s} -c {pfad} || exit 1; "
+        f"{marke}"
         f"tmux send-keys -t {s} -l {befehl_q} && tmux send-keys -t {s} Enter; "
         f"fi; "
         f"tmux set-option -t {s} status off; tmux set-option -t {s} mouse on; "
         f"exec tmux attach-session -d -t {s}; "
         f"else "
         f"printf '%s\\n' '[tmux fehlt auf dieser Maschine — Sitzung ohne Dauerhaftigkeit]'; "
-        f"cd {pfad} || exit 1; {befehl}; exec \"${{SHELL:-sh}}\" -l; "
+        f"{pruef}cd {pfad} || exit 1; {befehl}; exec \"${{SHELL:-sh}}\" -l; "
         f"fi"
     )
 
 
-def windows_startkommando(projekt: dict[str, str]) -> str:
-    """Windows-OpenSSH (Standardshell cmd.exe): kein tmux, nur cd + Befehl."""
+def konto_befehl(befehl: str, konto: dict[str, str] | None) -> str:
+    """Startbefehl mit vorangestelltem `export …;` für ein anderes Konto als
+    ~/.claude — unverändert für konto1 oder ohne Konto."""
+    if not konto:
+        return befehl
+    from app import konten
+    zuweisung = konten.env_praefix(konto).strip()
+    return f"export {zuweisung}; {befehl}" if zuweisung else befehl
+
+
+def konto_kommando(projekt: dict[str, str]) -> str:
+    """Welches Konto die laufende tmux-Sitzung hat: `@@ist=<kennung>` (leer =
+    keine Marke, also vor F14 angelegt → gilt als konto1) bzw. `@@keine`."""
+    s = shlex.quote(tmux_sitzung(projekt["name"]))
+    exakt = shlex.quote("=" + tmux_sitzung(projekt["name"]))
+    return (f"if tmux has-session -t {exakt} 2>/dev/null; then "
+            f"echo \"@@ist=$(tmux show-options -v -t {s} {KONTO_OPTION} 2>/dev/null)\"; "
+            f"else echo @@keine; fi")
+
+
+def neustart_kommando(projekt: dict[str, str], konto: dict[str, str] | None) -> str:
+    """Claude in der Sitzung beenden und mit dem eingestellten Konto per
+    `claude --continue` neu starten (Knopf im Terminal-Kopf, F14).
+    `respawn-pane -k` beendet die Shell der Sitzung samt Claude — dieselbe
+    Wirkung wie ⏻ + neu öffnen, aber die Sitzung (und das Terminal im Browser)
+    bleibt. Der Verlauf geht nicht verloren: das Gedächtnis teilen die Konten
+    (projects/ verlinkt), --continue findet die letzte Unterhaltung."""
+    s = shlex.quote(tmux_sitzung(projekt["name"]))
+    exakt = shlex.quote("=" + tmux_sitzung(projekt["name"]))
+    pfad = shlex.quote(projekt["pfad"])
+    befehl = konto_befehl(_mit_continue(projekt["befehl"]), konto)
+    pruef = ""
+    if konto:
+        from app import konten
+        pruef = konten.pruef_shell(konto)
+    marke = shlex.quote(konto["id"]) if konto else "konto1"
+    return (f"tmux has-session -t {exakt} 2>/dev/null || {{ echo @@keine; exit 0; }}; {pruef}"
+            f"tmux respawn-pane -k -t {s} -c {pfad} || exit 1; "
+            f"tmux set-option -t {s} {KONTO_OPTION} {marke}; "
+            f"tmux send-keys -t {s} -l {shlex.quote(befehl)} && tmux send-keys -t {s} Enter "
+            f"&& echo @@neu")
+
+
+def _mit_continue(befehl: str) -> str:
+    """Ein schlichtes `claude` bekommt --continue (sonst begänne eine leere
+    Unterhaltung); alles andere bleibt, wie es eingetragen ist."""
+    try:
+        teile = shlex.split(befehl)
+    except ValueError:
+        return befehl
+    if teile == ["claude"]:
+        return "claude --continue"
+    return befehl
+
+
+def windows_startkommando(projekt: dict[str, str], konto: dict[str, str] | None = None) -> str:
+    """Windows-OpenSSH (Standardshell cmd.exe): kein tmux, nur cd + Befehl.
+    Ein anderes Konto als ~/.claude geht als `set` voran (F14)."""
     pfad = projekt["pfad"].replace('"', "")
-    return f'cd /d "{pfad}" && {projekt["befehl"]}'
+    vorweg = ""
+    if konto:
+        from app import konten
+        ordner = konten.ordner(konto)
+        if ordner:
+            vorweg = (f'set "CLAUDE_CONFIG_DIR=%USERPROFILE%\\{ordner}" && '
+                      f'set "OTEL_RESOURCE_ATTRIBUTES=dashboard.konto={konto["id"]}" && ')
+    return f'{vorweg}cd /d "{pfad}" && {projekt["befehl"]}'
 
 
 def tmux_kill_kommando(projekt: dict[str, str]) -> str:

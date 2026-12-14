@@ -43,6 +43,9 @@ MAX_LISTE = 100
 SCHEMA: dict[str, dict[str, Any]] = {
     "description": {"gruppe": "allgemein", "art": "text", "max": 300},
     "workdir": {"gruppe": "allgemein", "art": "pfad"},
+    # F14: Claude-Konto (CLAUDE_CONFIG_DIR) für Automatik, Leitstand und die
+    # Projekt-Terminals dieses Agenten; Optionen = Kontenliste (app/konten.py)
+    "konto": {"gruppe": "allgemein", "art": "konto", "standard": "konto1"},
     "model": {"gruppe": "modell", "art": "modell"},
     "fallback_model": {"gruppe": "modell", "art": "modell"},
     "model_nachlauf": {"gruppe": "modell", "art": "modell"},
@@ -206,6 +209,13 @@ def pruefe(feld: str, wert: Any) -> Any:
             if len(pfad) > 400 or any(ord(z) < 32 for z in pfad):
                 raise EinstellungFehler("kein gültiger Pfad")
             return pfad
+        if art == "konto":
+            from app import konten
+            kennung = str(wert).strip()
+            if konten.hole(kennung) is None:
+                namen = ", ".join(f"{k['id']} ({k['name']})" for k in konten.lade())
+                raise EinstellungFehler(f"unbekanntes Konto — möglich: {namen}")
+            return kennung
         if art == "modell":
             name = str(wert).strip()
             if not MODEL_RE.fullmatch(name):
@@ -260,6 +270,7 @@ def _yaml_wert(agent: dict[str, Any], feld: str) -> Any:
 def stand(name: str) -> dict[str, Any] | None:
     """Alle einstellbaren Felder eines Agenten mit Wert und Herkunft —
     oder None, wenn es den Agenten in keiner Konfigurationsdatei gibt."""
+    from app import konten
     agent = _roh_agent(name)
     if agent is None:
         return None
@@ -280,7 +291,8 @@ def stand(name: str) -> dict[str, Any] | None:
             "typ": (agent.get("connection") or {}).get("type"),
             "felder": felder,
             "schema": {f: {k: v for k, v in s.items()} for f, s in SCHEMA.items()},
-            "mcp_tools": sorted(mcp_scope.KNOWN_TOOLS)}
+            "mcp_tools": sorted(mcp_scope.KNOWN_TOOLS),
+            "konten": [konten.kurz(k) for k in konten.lade()]}
 
 
 def _lies_datei() -> dict[str, Any]:

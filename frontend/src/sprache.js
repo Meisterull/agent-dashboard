@@ -25,8 +25,9 @@ import agenten from "./sprache/woerter_agenten";
 import dateien from "./sprache/woerter_dateien";
 import workspace from "./sprache/woerter_workspace";
 import container from "./sprache/woerter_container";
+import konten from "./sprache/woerter_konten";
 
-const WOERTER = { ...kern, ...terminal, ...chat, ...agenten, ...dateien, ...workspace, ...container };
+const WOERTER = { ...kern, ...terminal, ...chat, ...agenten, ...dateien, ...workspace, ...container, ...konten };
 
 const SCHLUESSEL = "ui.sprache";
 

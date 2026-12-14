@@ -80,6 +80,9 @@ Endpunkte (alle unter /api, nginx proxyt /api -> 127.0.0.1:5000):
   GET  /api/ssh/{name}/buffer      Klartext-Replay-Puffer einer Session (?sid=…)
   GET  /api/projekte               Projekt-Terminals je Verbindung ({verbindung: [...]})
   PUT  /api/projekte/{verbindung}  Projektliste einer Verbindung ersetzen
+  GET  /api/projekte/{v}/{p}/konto  Konto soll/ist eines Projekt-Terminals (F14)
+  POST /api/projekte/{v}/{p}/neustart  Claude dort mit dem eingestellten Konto neu starten
+  GET/PUT /api/konten              Claude-Konten (Name, Verzeichnis, Farbe; F14)
   WS   /ws/ssh/{name}              SSH-Terminal-Bridge (xterm.js)
 
 Start (lokal):  cd backend && uvicorn main:app --host 127.0.0.1 --port 5000
@@ -129,6 +132,7 @@ from app.files import (
 from app.remote_files import RemoteFilesError
 from app import austausch, erinnerungen, freigaben, geheimnisse, liegezeit, zustellung, zwischenspeicher
 from app import pakete, tagesbericht, vorgaenge
+from app import konten
 from app import config as _config
 from app import container
 from app import agent_einstellungen
@@ -3309,6 +3313,90 @@ async def projekte_setzen(verbindung: str, body: ProjekteIn) -> dict:
     except projekte.ProjektFehler as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"verbindung": verbindung, "projekte": liste}
+
+
+# --- Claude-Konten (F14, app/konten.py) --------------------------------------
+
+@app.get("/api/konten")
+async def konten_liste() -> dict:
+    """Kontenliste + wer welches Konto eingestellt hat."""
+    def lies():
+        liste = konten.lade()
+        return {"konten": [{**k, "benutzt_von": konten.benutzt_von(k["id"])} for k in liste],
+                "farben": list(konten.FARBEN)}
+    return await asyncio.to_thread(lies)
+
+
+class KontenIn(BaseModel):
+    konten: list[dict]
+
+
+@app.put("/api/konten")
+async def konten_setzen(body: KontenIn) -> dict:
+    try:
+        await asyncio.to_thread(konten.speichere, body.konten)
+    except konten.KontoFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return await konten_liste()
+
+
+def _projekt_oder_404(verbindung: str, name: str) -> dict:
+    if not _CONN_NAME_RE.match(verbindung):
+        raise HTTPException(400, "ungültiger Verbindungsname")
+    p = projekte.finde(verbindung, name)
+    if p is None:
+        raise HTTPException(404, f"Projekt '{name}' gibt es bei '{verbindung}' nicht")
+    return p
+
+
+@app.get("/api/projekte/{verbindung}/{name}/konto")
+async def projekt_konto(verbindung: str, name: str) -> dict:
+    """Eingestelltes Konto (soll) und das der laufenden tmux-Sitzung (ist) —
+    für das Abzeichen und den Hinweis im Terminal-Kopf. `ist` None = keine
+    Sitzung bzw. nicht feststellbar (Windows, Maschine weg)."""
+    p = _projekt_oder_404(verbindung, name)
+    try:
+        soll = konten.fuer_projekt(verbindung, p)
+    except konten.KontoFehler as exc:
+        return {"soll": None, "ist": None, "fehler": str(exc)}
+    ist = None
+    try:
+        async with remote_files._nutze(verbindung) as v:
+            aus, _ab, _err = await remote_files._fuehre_aus(
+                v.conn, projekte.konto_kommando(p), 10)
+        treffer = re.search(r"@@ist=(\S*)", aus)
+        if treffer:
+            ist = konten.hole(treffer.group(1) or konten.STANDARD_ID)
+            ist = konten.kurz(ist) if ist else {"id": treffer.group(1), "name": treffer.group(1),
+                                                 "farbe": "grau"}
+    except Exception:  # noqa: BLE001 — Anzeige, kein Grund für einen Fehler
+        ist = None
+    return {"soll": konten.kurz(soll), "ist": ist}
+
+
+@app.post("/api/projekte/{verbindung}/{name}/neustart")
+async def projekt_neustart(verbindung: str, name: str) -> dict:
+    """Claude in der Projekt-Sitzung beenden und mit dem eingestellten Konto
+    neu starten (`claude --continue`). Bricht laufende Arbeit ab — das
+    Frontend fragt vorher nach."""
+    from app import profil
+    p = _projekt_oder_404(verbindung, name)
+    try:
+        konto = konten.fuer_projekt(verbindung, p)
+    except konten.KontoFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+    p = {**p, "befehl": profil.claude_mit_profil(p["befehl"], profil.profil(verbindung))}
+    try:
+        async with remote_files._nutze(verbindung) as v:
+            aus, _ab, err = await remote_files._fuehre_aus(
+                v.conn, projekte.neustart_kommando(p, konto), 20)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Maschine nicht erreichbar: {exc}") from exc
+    if "@@keine" in aus:
+        raise HTTPException(409, "Die Sitzung läuft nicht (mehr) — einfach neu öffnen.")
+    if "@@neu" not in aus:
+        raise HTTPException(502, (err or aus).strip()[:400] or "Neustart fehlgeschlagen")
+    return {"ok": True, "konto": konten.kurz(konto)}
 
 
 @app.websocket("/ws/ssh/{name}")

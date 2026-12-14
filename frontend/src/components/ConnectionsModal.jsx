@@ -9,6 +9,7 @@ import {
   getConnectionPubkey,
   getProjekte,
   putProjekte,
+  getKonten,
   getContainerSchalter,
   setContainerSchalter,
 } from "../api";
@@ -64,9 +65,10 @@ const neueZeile = (p = {}) => ({
   name: p.name || "",
   pfad: p.pfad || "",
   befehl: p.befehl || "claude --continue",
+  konto: p.konto || "",
 });
 
-function ProjekteEditor({ verbindung, projekte, onGespeichert }) {
+function ProjekteEditor({ verbindung, projekte, konten, onGespeichert }) {
   const [auf, setAuf] = useState(false);
   const [zeilen, setZeilen] = useState(() => projekte.map(neueZeile));
   const [busy, setBusy] = useState(false);
@@ -84,10 +86,11 @@ function ProjekteEditor({ verbindung, projekte, onGespeichert }) {
     try {
       const res = await putProjekte(
         verbindung,
-        zeilen.map(({ name, pfad, befehl }) => ({
+        zeilen.map(({ name, pfad, befehl, konto }) => ({
           name: name.trim(),
           pfad: pfad.trim(),
           befehl: befehl.trim(),
+          ...(konto ? { konto } : {}),
         })),
       );
       setZeilen(res.projekte.map(neueZeile));
@@ -115,10 +118,25 @@ function ProjekteEditor({ verbindung, projekte, onGespeichert }) {
       {auf && (
         <div className="mb-2 mt-1 space-y-1">
           {zeilen.map((z) => (
-            <div key={z.id} className="grid grid-cols-[6rem_1fr_1fr_auto] items-center gap-1">
+            <div key={z.id} className="grid grid-cols-[6rem_1fr_1fr_5.5rem_auto] items-center gap-1">
               <input defaultValue={z.name} onChange={setze(z.id, "name")} placeholder={t("Name")} className={feld} />
               <input defaultValue={z.pfad} onChange={setze(z.id, "pfad")} placeholder={t("Pfad auf dem Zielrechner")} className={feld} />
               <input defaultValue={z.befehl} onChange={setze(z.id, "befehl")} placeholder={t("Startbefehl")} className={feld} />
+              {/* F14: Claude-Konto dieses Projekts, leer = wie der Agent */}
+              <select
+                value={z.konto}
+                onChange={setze(z.id, "konto")}
+                title={t("Claude-Konto dieses Projekts")}
+                className={feld}
+                data-projekt-konto={z.name}
+              >
+                <option value="">{t("wie Agent")}</option>
+                {(konten || []).map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.name}
+                  </option>
+                ))}
+              </select>
               <button
                 onClick={() => entferne(z.id)}
                 title={t("Projekt entfernen")}
@@ -189,6 +207,7 @@ export default function ConnectionsModal({ onClose }) {
   // {name} = bestehende prüfen / reparieren
   const [assistent, setAssistent] = useState(null);
   const [projekte, setProjekte] = useState(null); // null = noch nicht geladen
+  const [konten, setKonten] = useState([]); // F14: Auswahl je Projekt
   const [cSchalter, setCSchalter] = useState(null);
   const loadSchalter = () =>
     getContainerSchalter()
@@ -200,8 +219,11 @@ export default function ConnectionsModal({ onClose }) {
       .then((d) => setConnections(d.connections))
       .catch(() => setConnections([]));
   const loadProjekte = () =>
-    getProjekte()
-      .then((d) => setProjekte(d.projekte || {}))
+    Promise.all([getProjekte(), getKonten().catch(() => ({ konten: [] }))])
+      .then(([d, k]) => {
+        setKonten(k.konten || []);
+        setProjekte(d.projekte || {});
+      })
       .catch(() => setProjekte({}));
   useEffect(() => {
     load();
@@ -321,6 +343,7 @@ export default function ConnectionsModal({ onClose }) {
               <ProjekteEditor
                 verbindung={c.name}
                 projekte={projekte[c.name] || []}
+                konten={konten}
                 onGespeichert={loadProjekte}
               />
             )}

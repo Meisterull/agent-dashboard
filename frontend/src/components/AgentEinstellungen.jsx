@@ -10,6 +10,7 @@ import {
   setAutomatikWeckt,
 } from "../api";
 import { bestaetigen, melden } from "./Dialog";
+import KontoAbzeichen from "./KontoAbzeichen";
 import Modal from "./Modal";
 import { t } from "../sprache";
 
@@ -32,6 +33,7 @@ const MODELL_ALIASE = ["fable", "opus", "sonnet", "haiku"];
 // feld → [Beschriftung, Erklärung]
 const TEXT = {
   description: ["Beschreibung", ""],
+  konto: ["Claude-Konto", "Mit welchem Konto Claude Code hier läuft: Automatik, Leitstand und Projekt-Terminals (ein Projekt kann ein eigenes haben). Das Konto muss auf der Maschine eingerichtet sein (Einrichtungs-Assistent → Konten); sonst startet nichts. Laufende Projekt-Sitzungen bieten den Neustart an."],
   workdir: ["Arbeitsverzeichnis", "Basisordner auf der Maschine; das project eines Tasks wählt ein Unterverzeichnis darin."],
   model: ["Modell", "Alias (fable, opus, sonnet, haiku) oder volle Modell-ID. Leer = was auf der Maschine eingestellt ist."],
   fallback_model: ["Ausweichmodell", "Springt ein, wenn das Modell überlastet ist."],
@@ -248,6 +250,23 @@ export default function AgentEinstellungen({ agent, onClose }) {
     const w = wert(feld);
     const k = `${feld}:${runde}`;
     switch (spez.art) {
+      case "konto": {
+        const konten = daten.konten || [];
+        const gewaehlt = konten.find((k) => k.id === (w || "konto1"));
+        return (
+          <span className="flex items-center gap-2">
+            <select value={w ?? ""} onChange={(e) => setze(feld, e.target.value || null)} className={eingabe} data-konto-wahl>
+              <option value="">{t("— (Standard: {0})", (konten[0] || {}).name || "Konto 1")}</option>
+              {konten.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.name}
+                </option>
+              ))}
+            </select>
+            <KontoAbzeichen konto={gewaehlt} />
+          </span>
+        );
+      }
       case "wahl":
         return (
           <>
