@@ -2,7 +2,7 @@
 // Abfängers gegen ein nachgebautes xterm. Reines Node:  node tests/test_maus.mjs
 // (Das echte xterm prüft tests/test_maus_browser.cjs im Prüfstand.)
 
-import { MAUS_PROTOKOLLE, hinweisStufe, mausSchalter, mausStandard } from "../src/termMaus.js";
+import { MAUS_PROTOKOLLE, hinweisStufe, mausSchalter, mausStandard, radDrossel } from "../src/termMaus.js";
 
 let fehler = 0;
 const pruefe = (was, ist, soll) => {
@@ -115,6 +115,50 @@ console.log("Mausrad:");
   pruefe("nicht bei jedem Rastschritt neu gemeldet", gesperrt.length, 1);
   m.setze("app"); t.leeren();
   pruefe("Modus App: das Rad gehört wieder der App", t.rad({ isTrusted: true }), true);
+}
+
+console.log("Rad-Drossel für tmux (Projekt-Terminal, 5 Zeilen je Meldung):");
+{
+  // Node kennt kein WheelEvent — so viel wie radDrossel braucht
+  globalThis.WheelEvent ??= class { constructor(typ, init) { Object.assign(this, init, { type: typ, isTrusted: false }); } };
+  const meldungen = [];
+  let rad;
+  const term = {
+    rows: 10,
+    element: {
+      querySelector: () => ({ clientHeight: 200 }), // 20 px je Zeile
+      // xterm: der Handler sieht das Ereignis zuerst; true = es wird zur Meldung
+      dispatchEvent: (ev) => { if (rad(ev)) meldungen.push(Math.sign(ev.deltaY)); },
+    },
+  };
+  rad = radDrossel(term, 5);
+  const finger = (dy) => rad({ isTrusted: false, deltaMode: 1, deltaY: dy });
+  for (let i = 0; i < 4; i++) finger(-1);
+  pruefe("Finger: 4 Zeilen → noch keine Meldung", meldungen, []);
+  finger(-1);
+  pruefe("…die 5. Zeile → genau EINE Meldung nach oben", meldungen, [-1]);
+  meldungen.length = 0;
+  for (let i = 0; i < 20; i++) rad({ isTrusted: true, deltaMode: 0, deltaY: 5 }); // Touchpad: 100 px = 5 Zeilen
+  pruefe("Touchpad: 100 px in 5-px-Schritten → eine Meldung nach unten", meldungen, [1]);
+  meldungen.length = 0;
+  rad({ isTrusted: true, deltaMode: 0, deltaY: 30 }); // 1,5 Zeilen Rest Richtung unten …
+  for (let i = 0; i < 5; i++) finger(-1); // … verfällt beim Richtungswechsel
+  pruefe("Richtungswechsel verwirft den Rest", meldungen, [-1]);
+  meldungen.length = 0;
+  rad({ isTrusted: true, deltaMode: 0, deltaY: 400 }); // 20 Zeilen auf einmal
+  pruefe("großer Sprung → so viele Meldungen, wie er Zeilen hat", meldungen, [1, 1, 1, 1]);
+  pruefe("Mausrad im Zeilenraster (Firefox) geht unverändert durch", rad({ isTrusted: true, deltaMode: 1, deltaY: 3 }), true);
+  pruefe("Shift+Rad bleibt bei xterm", rad({ isTrusted: true, deltaMode: 0, deltaY: 5, shiftKey: true }), true);
+  pruefe("ohne Drossel (1 Zeile) läuft alles durch", radDrossel(term, 1)({ isTrusted: false, deltaMode: 1, deltaY: 1 }), true);
+  // Im Schalter greift die Drossel nur, solange die App die Maus hat
+  const t = doppel();
+  t.element = term.element;
+  t.rows = 10;
+  mausSchalter(t, { radZeilen: 5 });
+  rad = t.rad;
+  pruefe("Schalter: ohne Maus-Wunsch der App keine Drossel", t.rad({ isTrusted: false, deltaMode: 1, deltaY: -1 }), true);
+  t.empfange("\x1b[?1000h");
+  pruefe("Schalter: App hat die Maus → gedrosselt", t.rad({ isTrusted: false, deltaMode: 1, deltaY: -1 }), false);
 }
 
 console.log(fehler ? `\n${fehler} Prüfung(en) fehlgeschlagen` : "\nalles grün");

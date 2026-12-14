@@ -71,8 +71,10 @@ const folge = (modi, an) => `\x1b[?${[EIGEN, ...modi].join(";")}${an ? "h" : "l"
  *   onRadGesperrt({finger})  im Alternativpuffer gedreht/gewischt, während die
  *                    Maus zurückgehalten wird — zum Blättern taugt dann nur
  *                    der Kopier-Modus
+ *   radZeilen        so viele Zeilen blättert die App je Rad-Meldung (tmux: 5,
+ *                    siehe radDrossel) — 1 = nichts drosseln
  */
-export function mausSchalter(term, { modus = "app", onWunsch, onRadGesperrt } = {}) {
+export function mausSchalter(term, { modus = "app", onWunsch, onRadGesperrt, radZeilen = 1 } = {}) {
   let aktuell = modus === "markieren" ? "markieren" : "app";
   // Was die App eingeschaltet haben will — in der Reihenfolge des Einschaltens
   // (das zuletzt gesetzte Protokoll gilt).
@@ -124,7 +126,9 @@ export function mausSchalter(term, { modus = "app", onWunsch, onRadGesperrt } = 
   // Alternativpuffer (tmux, Claude-Code-Ansichten) aus dem Rad Pfeiltasten —
   // die blättern dort die Befehls-History durch statt den Verlauf.
   let zuletztGemeldet = 0;
+  const drossel = radDrossel(term, radZeilen);
   term.attachCustomWheelEventHandler?.((ev) => {
+    if (aktuell === "app" && gewollt.size > 0) return drossel(ev);
     if (!zurueckgehalten() || term.buffer.active.type !== "alternate") return true;
     const jetzt = Date.now();
     if (jetzt - zuletztGemeldet > 1000) {
@@ -155,6 +159,61 @@ export function mausSchalter(term, { modus = "app", onWunsch, onRadGesperrt } = 
       for (const d of abraeumen) d?.dispose?.();
       term.attachCustomWheelEventHandler?.(() => true);
     },
+  };
+}
+
+// Rad-Drossel für tmux (Projekt-Terminals, `mouse on`). xterm macht aus JEDEM
+// wheel-Ereignis genau eine Maus-Meldung, egal wie weit gedreht wurde — und
+// tmux blättert im Kopier-Modus je Meldung 5 Zeilen (`send -X -N 5 scroll-up`).
+// Eine Mausrad-Raste (~100 px ≈ 6 Zeilen) passt dazu. Touchpad und Finger
+// (termScroll.js: ein wheel je Zeile) liefern aber viele kleine Ereignisse:
+// jede überschrittene Zeile wurde zu 5 Zeilen in tmux — der Verlauf schoss
+// davon und ließ sich nicht sauber ansteuern. Hier wird der Weg in Zeilen
+// aufsummiert und erst je `zeilen` Zeilen EINE Meldung durchgelassen; der
+// Inhalt läuft damit so schnell wie Finger bzw. Touchpad.
+//
+// Ein Rad im Zeilen-/Seitenraster (Firefox-Raste, deltaMode ≠ Pixel) geht
+// unverändert durch: eine Raste = eine Meldung, wie gewohnt. Die Meldungen
+// erzeugt xterm aus eigenen Ereignissen (deltaMode Zeile, ±1) — so bleibt das
+// Maus-Protokoll Sache von xterm. Gibt den Rad-Handler zurück (true = xterm
+// darf, false = verschluckt).
+export function radDrossel(term, zeilen = 1) {
+  let summe = 0;
+  let durchlassen = false;
+  const zeilenHoehe = () => {
+    const schirm = term.element?.querySelector?.(".xterm-screen");
+    const h = schirm && term.rows ? schirm.clientHeight / term.rows : 0;
+    return h > 0 ? h : 17;
+  };
+  return (ev) => {
+    if (durchlassen || zeilen <= 1 || !ev.deltaY || ev.shiftKey) return true;
+    if (ev.isTrusted !== false && ev.deltaMode !== 0) return true; // Raste
+    const weg = ev.deltaMode === 0 ? ev.deltaY / zeilenHoehe() : ev.deltaY;
+    if (Math.sign(weg) !== Math.sign(summe)) summe = 0; // Richtungswechsel
+    summe += weg;
+    const meldungen = Math.trunc(summe / zeilen);
+    if (!meldungen) return false;
+    summe -= meldungen * zeilen;
+    const ziel = term.element;
+    if (!ziel) return false;
+    for (let i = 0; i < Math.abs(meldungen); i++) {
+      durchlassen = true;
+      try {
+        ziel.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: Math.sign(meldungen),
+            deltaMode: 1, // DOM_DELTA_LINE: xterm rechnet genau eine Zeile
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      } finally {
+        durchlassen = false;
+      }
+    }
+    return false;
   };
 }
 

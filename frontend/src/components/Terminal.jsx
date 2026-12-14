@@ -343,6 +343,8 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
     const maus = mausSchalter(term, {
       modus: mausModusRef.current,
       onWunsch: setAppWillMaus,
+      // Projekt-Terminal = tmux (`mouse on`): 5 Zeilen je Rad-Meldung → drosseln
+      radZeilen: String(sid).startsWith("p:") ? 5 : 1,
       onRadGesperrt: ({ finger }) => {
         // Der Finger will blättern: das kann hier nur der Kopier-Modus. Das
         // Mausrad bekommt einen kurzen Hinweis statt Pfeiltasten in die App.

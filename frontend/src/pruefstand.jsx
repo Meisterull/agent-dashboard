@@ -656,6 +656,8 @@ if (welches === "terminal") {
         modus,
         onWunsch: setAppWill,
         onRadGesperrt: (i) => window.__radGesperrt.push(i),
+        // ?tmux = wie ein Projekt-Terminal (tmux blättert 5 Zeilen je Meldung)
+        radZeilen: new URLSearchParams(location.search).has("tmux") ? 5 : 1,
       });
       mausRef.current = maus;
       // Wischen wie in Terminal.jsx: der Fingerweg wird zum Mausrad

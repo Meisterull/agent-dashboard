@@ -217,6 +217,53 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   const leiste = await page.$eval("[data-maus-schalter]", (b) => { const r = b.getBoundingClientRect(); return Math.round(r.height); });
   pruefe("Schalter in der Tastenleiste ist am Handy treffbar", leiste >= 28, `${leiste}px`);
 
+
+  // Projekt-Terminal (tmux, `mouse on`): tmux blättert je Rad-Meldung 5 Zeilen.
+  // Finger und Touchpad dürfen darum nur je 5 Zeilen Weg EINE Meldung schicken —
+  // vorher wurde jede Zeile zu einer Meldung, der Verlauf schoss 5× zu schnell.
+  console.log("Projekt-Terminal (tmux): Rad-Drossel:");
+  const zaehle = async () => ((await gesendet()).match(/\x1b\[<6[45];/g) || []).length;
+  for (const tmux of [false, true]) {
+    // frühere Schritte haben „Markieren“ als Standard gemerkt — hier gilt „App“
+    await page.evaluate(() => localStorage.setItem("term.mausStandard", "app"));
+    await page.goto(ZIEL + (tmux ? "&tmux" : ""), { waitUntil: "networkidle0" });
+    await page.waitForFunction(() => window.__term && window.__maus, { timeout: 8000 });
+    await schreibe("\x1b[?1000h\x1b[?1006h\x1b[?1049h");
+    await ruhe();
+    await leeren();
+    const zeile = await page.evaluate(() => document.querySelector(".xterm-screen").clientHeight / window.__term.rows);
+    const z = Math.round(zeile * 20);
+    await wisch(z); // 20 Zeilen Fingerweg
+    const n = await zaehle();
+    if (tmux) pruefe("tmux: 20 Zeilen Wisch → 4 Rad-Meldungen (× 5 Zeilen in tmux)", n === 4, `${n}`);
+    else pruefe("Gegenprobe ohne Drossel: 20 Zeilen Wisch → ~20 Meldungen", n >= 18, `${n}`);
+    if (tmux) {
+      const roh = await gesendet();
+      pruefe("…Richtung nach oben (Finger runter = zurückblättern)", /\x1b\[<64;/.test(roh) && !/\x1b\[<65;/.test(roh), JSON.stringify(roh.slice(0, 40)));
+    }
+  }
+  // Touchpad und Mausrad am PC (Desktop-Ansicht, nicht die Handy-Emulation)
+  await page.setViewport({ width: 1000, height: 700 });
+  await page.goto(ZIEL + "&tmux", { waitUntil: "networkidle0" });
+  await page.waitForFunction(() => window.__term && window.__maus, { timeout: 8000 });
+  await schreibe("\x1b[?1000h\x1b[?1006h\x1b[?1049h");
+  await ruhe();
+  await leeren();
+  {
+    const zeile = await page.evaluate(() => document.querySelector(".xterm-screen").clientHeight / window.__term.rows);
+    const [x, y] = await page.$eval(".xterm-screen", (s) => { const b = s.getBoundingClientRect(); return [b.left + 100, b.top + 80]; });
+    await page.mouse.move(x, y);
+    for (let i = 0; i < 26; i++) await page.mouse.wheel({ deltaY: zeile / 4 }); // Touchpad: 6½ Zeilen in kleinen Schritten
+    await warte(50);
+    const t = await zaehle();
+    pruefe("Touchpad: 6½ Zeilen in Viertel-Schritten → 1 Meldung", t === 1, `${t}`);
+    await leeren();
+    await page.mouse.wheel({ deltaY: 100 }); // eine Raste in Chrome
+    await warte(50);
+    const r = await zaehle();
+    pruefe("Mausrad-Raste (100 px) → 1 Meldung wie bisher", r === 1, `${r}`);
+  }
+
   pruefe("keine Fehler in der Konsole", fehlerImLog.length === 0, fehlerImLog.join(" | "));
   await browser.close();
   console.log(fehler ? `\n${fehler} Prüfung(en) fehlgeschlagen` : "\nalles grün");
