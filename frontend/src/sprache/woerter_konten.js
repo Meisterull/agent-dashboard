@@ -24,4 +24,16 @@ export default {
     "Which account Claude Code runs with here: automation, control room and project terminals (a project can have its own). The account must be set up on the machine (setup assistant → accounts); otherwise nothing starts. Running project sessions offer a restart.",
   "Claude-Konto dieses Projekts": "Claude account of this project",
   "wie Agent": "as agent",
+  "Konto:": "Account:",
+  "Claude-Konto dieses Agenten (Agent bearbeiten → Allgemein)": "Claude account of this agent (edit agent → general)",
+  "Mit anderem Konto neu starten": "Restart with another account",
+  "Claude in „{0}“ wird beendet und mit {1} neu gestartet (claude --continue). Läuft gerade eine Antwort, bricht sie ab.":
+    "Claude in “{0}” is stopped and restarted with {1} (claude --continue). An answer in progress is cut off.",
+  "Neu starten": "Restart",
+  "Neustart fehlgeschlagen": "Restart failed",
+  "Claude-Konto dieser Sitzung": "Claude account of this session",
+  "läuft mit": "running with",
+  "eingestellt ist": "selected is",
+  "neu starten": "restart",
+  "Hinweis ausblenden": "Hide notice",
 };

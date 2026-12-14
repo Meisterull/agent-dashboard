@@ -343,5 +343,54 @@ class TestLeitstand(unittest.TestCase):
             leitstand.befehl(e, "abcdef0123456789")
 
 
+class TestVerbrauch(unittest.TestCase):
+    def test_outbox_je_konto(self):
+        from datetime import datetime
+        from app import verbrauch
+        jetzt = datetime.now().astimezone()
+        r = lambda konto, n: {"responded_at": jetzt.isoformat(),
+                              "verbrauch": {"input_tokens": n, "total_cost_usd": n / 100,
+                                            **({"konto": konto} if konto else {})}}
+        agg = verbrauch.aggregiere([r(None, 10), r("konto2", 20), r("konto2", 30)], jetzt=jetzt)
+        je = {k["konto"]: k for k in agg["konten"]}
+        self.assertEqual(je["konto1"]["tokens"], 10, "ohne Angabe = Konto 1")
+        self.assertEqual((je["konto2"]["tasks"], je["konto2"]["tokens"]), (2, 50))
+        self.assertEqual(agg["heute"]["tokens"], 60, "Gesamtsumme unverändert")
+
+    def test_sitzungsmeldung_je_konto(self):
+        """Form wie mit Claude Code 2.1.347 gemessen (14.12.2026): das Konto aus
+        OTEL_RESOURCE_ATTRIBUTES steht in den Resource-Attributen UND am Punkt."""
+        from datetime import datetime
+        from app import telemetrie as tm
+        root = Path(tempfile.mkdtemp(prefix="f14-mb-"))
+        setze_agenten({"name": "werkstatt"})
+        jetzt = datetime.now().astimezone()
+        ns = int(jetzt.timestamp() * 1e9)
+
+        def meldung(sid, kosten, konto, nur_ressource=False):
+            attr = lambda k, v: {"key": k, "value": {"stringValue": v}}
+            punkt = [attr("session.id", sid), attr("model", "claude-haiku-5-5"),
+                     attr("user.email", "geheim@example.org")]
+            if konto and not nur_ressource:
+                punkt.append(attr("dashboard.konto", konto))
+            ressource = [attr("service.name", "claude-code")] + (
+                [attr("dashboard.konto", konto)] if konto else [])
+            return {"resourceMetrics": [{"resource": {"attributes": ressource}, "scopeMetrics": [{
+                "metrics": [{"name": "claude_code.cost.usage", "sum": {
+                    "aggregationTemporality": 1,
+                    "dataPoints": [{"asDouble": kosten, "timeUnixNano": ns, "attributes": punkt}]}}]}]}]}
+
+        tm.nimm_an(root, "werkstatt", meldung("s1", 0.5, None), jetzt)
+        tm.nimm_an(root, "werkstatt", meldung("s2", 0.25, "konto2"), jetzt)
+        tm.nimm_an(root, "werkstatt", meldung("s3", 0.125, "konto2", nur_ressource=True), jetzt)
+        tm.nimm_an(root, "werkstatt", meldung("s4", 1.0, "konto2; rm -rf"), jetzt)
+        ueb = tm.uebersicht(root, "werkstatt", jetzt)
+        self.assertEqual({k["konto"]: k["kosten"] for k in ueb["konten"]},
+                         {"konto1": 1.5, "konto2": 0.375}, "Unsinn zählt als Konto 1")
+        roh = (root / "werkstatt" / tm.DATEI).read_text(encoding="utf-8")
+        self.assertNotIn("geheim@example.org", roh, "Persönliches wird nie gespeichert")
+        shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

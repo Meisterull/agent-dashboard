@@ -184,6 +184,8 @@ export default function AgentEinstellungen({ agent, onClose }) {
     try {
       const antwort = await saveAgentEinstellungen(agent, offen, zurueck);
       uebernehme(antwort);
+      // F14: Projekt-Terminals fragen ihr Konto neu ab (Hinweis „neu starten")
+      window.dispatchEvent(new Event("agenten:einstellungen"));
       setMaschine(antwort.maschine || null);
     } catch (e) {
       // Klartext vom Server; die Eingaben bleiben stehen

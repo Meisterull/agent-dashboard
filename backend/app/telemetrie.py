@@ -38,7 +38,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app import config, ereignisse, kosten, profil
+from app import config, ereignisse, konten, kosten, profil
 from app.mailbox import Mailbox, atomic_write_json
 from app.rollen import MODEL_RE, effort_ok
 
@@ -51,7 +51,10 @@ MAX_BYTES = 4 * 1024 * 1024
 ROUTE = "/mcp/otel/v1/metrics"
 
 # Die EINZIGEN Attribute, die ausgewertet werden.
-_ERLAUBT = ("session.id", "model", "effort", "type", "query_source")
+_ERLAUBT = ("session.id", "model", "effort", "type", "query_source",
+            # F14: vom Dashboard selbst gesetzt (OTEL_RESOURCE_ATTRIBUTES beim
+            # Start), steht in den Resource-Attributen der Meldung
+            "dashboard.konto")
 _TOKEN_ART = {"input": "input", "output": "output",
               "cacheRead": "cache_read", "cacheCreation": "cache_creation"}
 
@@ -88,6 +91,9 @@ def punkte(daten: Any):
     if not isinstance(daten, dict):
         return
     for rm in liste(daten.get("resourceMetrics")):
+        # Resource-Attribute gelten für alle Punkte darunter — auch hier nur
+        # die erlaubten (das Konto des Dashboards, F14)
+        ressource = _attribute(rm.get("resource") if isinstance(rm.get("resource"), dict) else {})
         for sm in liste(rm.get("scopeMetrics")):
             for m in liste(sm.get("metrics")):
                 name = m.get("name")
@@ -104,7 +110,7 @@ def punkte(daten: Any):
                         zeit = int(p.get("timeUnixNano") or 0)
                     except (TypeError, ValueError):
                         zeit = 0
-                    yield name, _zahl(p), _attribute(p), zeit
+                    yield name, _zahl(p), {**ressource, **_attribute(p)}, zeit
 
 
 def _leer_modell() -> dict[str, Any]:
@@ -175,6 +181,10 @@ def nimm_an(root: str | os.PathLike, agent: str, daten: Any,
                 if stufe:
                     stufen = tag.setdefault("stufen", {})
                     stufen[stufe] = round(float(stufen.get(stufe) or 0) + wert, 6)
+                # Claude-Konto (F14): ohne Markierung = Konto 1 (~/.claude)
+                konto = konten.id_ok(attr.get("dashboard.konto")) or konten.STANDARD_ID
+                je_konto = tag.setdefault("konten", {})
+                je_konto[konto] = round(float(je_konto.get(konto) or 0) + wert, 6)
                 quelle = (attr.get("query_source") or "main")[:40]
                 quellen = tag.setdefault("quellen", {})
                 quellen[quelle] = round(float(quellen.get(quelle) or 0) + wert, 6)
@@ -259,7 +269,7 @@ def uebersicht(root: str | os.PathLike, agent: str,
     if not isinstance(tage_roh, dict):
         return None
     jetzt = jetzt or datetime.now().astimezone()
-    tage, modelle, stufen, quellen = [], {}, {}, {}
+    tage, modelle, stufen, quellen, je_konto = [], {}, {}, {}, {}
     for zurueck in range(TAGE_ANZEIGE):
         datum = (jetzt - timedelta(days=zurueck)).date().isoformat()
         roh = tage_roh.get(datum) or {}
@@ -268,13 +278,14 @@ def uebersicht(root: str | os.PathLike, agent: str,
             ziel = modelle.setdefault(name, {"tokens": 0, "kosten": 0.0})
             ziel["tokens"] += sum(int(m.get(f) or 0) for f in ("input", "output", "cache_read", "cache_creation"))
             ziel["kosten"] = round(ziel["kosten"] + float(m.get("kosten") or 0), 4)
-        for ziel, feld in ((stufen, "stufen"), (quellen, "quellen")):
+        for ziel, feld in ((stufen, "stufen"), (quellen, "quellen"), (je_konto, "konten")):
             for name, k in (roh.get(feld) or {}).items():
                 ziel[name] = round(ziel.get(name, 0.0) + float(k or 0), 4)
     return {"heute": tage[0], "tage": tage,
             "modelle": [{"modell": n, **v} for n, v in sorted(modelle.items(), key=lambda kv: -kv[1]["kosten"])],
             "stufen": [{"effort": n, "kosten": k} for n, k in sorted(stufen.items(), key=lambda kv: -kv[1])],
             "quellen": [{"quelle": n, "kosten": k} for n, k in sorted(quellen.items(), key=lambda kv: -kv[1])],
+            "konten": [{"konto": n, "kosten": k} for n, k in sorted(je_konto.items())],
             "zuletzt": stand.get("zuletzt")}
 
 

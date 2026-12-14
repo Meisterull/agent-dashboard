@@ -26,6 +26,7 @@ import TagesberichtDialog from "./TagesberichtDialog";
 import AgentEinstellungen from "./AgentEinstellungen";
 import GesundheitDialog from "./GesundheitDialog";
 import Sitzungsverbrauch from "./Sitzungsverbrauch";
+import KontoAbzeichen from "./KontoAbzeichen";
 import { kennung } from "../sitzungKennung";
 import RollenDialog from "./RollenDialog";
 import ZeitplaeneDialog from "./ZeitplaeneDialog";
@@ -102,7 +103,14 @@ function LaufAbzeichen({ lauf }) {
 
 // Aufgeklappte Einzelheiten eines Laufs: was verweigert wurde, warum
 // abgebrochen wurde, und die Sitzung zum Übernehmen im Terminal.
-function LaufDetails({ lauf, log, verbrauch }) {
+// Claude-Konto (F14) zu einer Kennung aus Ergebnis/Verbrauch; unbekannte
+// Kennung (Konto inzwischen gelöscht) erscheint grau mit ihrem Namen.
+export function kontoVon(id, konten) {
+  const kennung = id || "konto1";
+  return (konten || []).find((k) => k.id === kennung) || { id: kennung, name: kennung, farbe: "grau" };
+}
+
+function LaufDetails({ lauf, log, verbrauch, konten }) {
   if (!lauf && !log) return null;
   return (
     <div
@@ -128,6 +136,12 @@ function LaufDetails({ lauf, log, verbrauch }) {
       )}
       {lauf?.subagenten_modus === "aus" && <div>🤖 {t("Subagenten waren für diesen Lauf gesperrt")}</div>}
       {lauf?.subagenten_modus === "bibliothek" && <div>🤖 {t("Subagenten: nur die Bibliothek des Dashboards")}</div>}
+      {/* F14: mit welchem Claude-Konto der Lauf lief (ohne Angabe = Konto 1) */}
+      {verbrauch && (
+        <div>
+          {t("Konto:")} <KontoAbzeichen konto={kontoVon(verbrauch.konto, konten)} />
+        </div>
+      )}
       {verbrauch?.modelle && (
         <div className="font-mono">
           {Object.entries(verbrauch.modelle).map(([m, k]) => `${m}: ${Number(k).toFixed(2)} $`).join(" · ")}
@@ -772,6 +786,14 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                   · {t("eingestellt: {0}", kennung({ modell: tasks.profil?.model, effort: tasks.profil?.effort }))}
                 </span>
               )}
+              {/* F14: eingestelltes Claude-Konto dieses Agenten */}
+              {tasks.konto && (
+                <KontoAbzeichen
+                  konto={tasks.konto}
+                  title={tasks.konto.fehler || t("Claude-Konto dieses Agenten (Agent bearbeiten → Allgemein)")}
+                  className="ml-auto"
+                />
+              )}
             </button>
             {sitzOffen && (
               <div className="mt-1 space-y-0.5 text-[11px]">
@@ -791,7 +813,7 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
           </div>
         )}
         {/* Verbrauch der Sitzungen von Hand (Issue #74) */}
-        {selected && tasks?.sitzungsverbrauch && <Sitzungsverbrauch daten={tasks.sitzungsverbrauch} />}
+        {selected && tasks?.sitzungsverbrauch && <Sitzungsverbrauch daten={tasks.sitzungsverbrauch} konten={tasks.konten} />}
         {autoInfo && (
           <div className="rounded bg-slate-50 p-1.5 dark:bg-slate-800">
             <div className="flex items-center gap-2">
@@ -1009,6 +1031,14 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                       {m.modell}: {m.tasks} · {fmtTok(m.tokens)} Tok · {m.kosten.toFixed(2)} $
                     </div>
                   ))}
+                  {/* F14: … und welches Claude-Konto — nur, wenn mehr als Konto 1 im Spiel ist */}
+                  {(tasks.verbrauch.konten || []).some((k) => k.konto !== "konto1") &&
+                    tasks.verbrauch.konten.map((k) => (
+                      <div key={k.konto} data-verbrauch-konto={k.konto}>
+                        <KontoAbzeichen konto={kontoVon(k.konto, tasks.konten)} /> {k.tasks} · {fmtTok(k.tokens)} Tok ·{" "}
+                        {k.kosten.toFixed(2)} $
+                      </div>
+                    ))}
                   {/* Issue #72: … und welche Reasoning-Stufe */}
                   {(tasks.verbrauch.stufen || []).map((s) => (
                     <div key={s.effort} className="font-mono">
@@ -1254,6 +1284,9 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                       <div className="flex items-center justify-between gap-1">
                         <span className="min-w-0 flex-1 truncate font-mono">{tk.task_id}</span>
                         <LaufAbzeichen lauf={tk.lauf} />
+                        {tk.verbrauch?.konto && tk.verbrauch.konto !== "konto1" && (
+                          <KontoAbzeichen konto={kontoVon(tk.verbrauch.konto, tasks.konten)} />
+                        )}
                         <StatusBadge status={tk.status} />
                       </div>
                       <div
@@ -1263,7 +1296,7 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                       >
                         {zeige.result}
                       </div>
-                      {istOffen && <LaufDetails lauf={zeige.lauf} log={zeige.log} verbrauch={zeige.verbrauch} />}
+                      {istOffen && <LaufDetails lauf={zeige.lauf} log={zeige.log} verbrauch={zeige.verbrauch} konten={tasks.konten} />}
                     </div>
                   );
                 })

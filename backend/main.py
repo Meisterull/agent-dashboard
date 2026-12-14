@@ -966,6 +966,9 @@ def _agent_tasks_sync(name: str, base: Path) -> dict:
         # Was läuft (Issue #75): von der Sitzung selbst gemeldet; leer = unbekannt
         "sitzungen": profil.sitzungen(MAILBOXES, name),
         "profil": {k: v for k, v in profil.profil(name).items() if k in ("model", "effort")},
+        # Claude-Konto (F14): eingestellt für diesen Agenten + die Liste, damit
+        # das Panel Kennungen an Ergebnissen und im Verbrauch benennen kann
+        **_konto_angaben(name),
         # Verbrauch der interaktiven Sitzungen (Issue #74), von Claude Code
         # selbst gemeldet; None = diese Maschine meldet (noch) nichts
         "sitzungsverbrauch": telemetrie.uebersicht(MAILBOXES, name),
@@ -981,6 +984,17 @@ def _agent_tasks_sync(name: str, base: Path) -> dict:
             schwelle=int(load_settings().get("verbrauch_schwelle_5h") or 0),
         ),
     }
+
+
+def _konto_angaben(name: str) -> dict[str, Any]:
+    liste = [konten.kurz(k) for k in konten.lade()]
+    if not any(a.get("name") == name for a in load_agents_full()):
+        return {"konto": None, "konten": liste}  # Postfach ohne Maschine (orchestrator …)
+    try:
+        return {"konto": konten.kurz(konten.fuer_agent(name)), "konten": liste}
+    except konten.KontoFehler as exc:
+        return {"konto": {"id": "", "name": "?", "farbe": "rot", "fehler": str(exc)},
+                "konten": liste}
 
 
 # --- Erinnerungs-Postfach (Issue #52) ---------------------------------------

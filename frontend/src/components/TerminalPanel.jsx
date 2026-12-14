@@ -4,6 +4,7 @@ import { kennung, sitzungFuerProjekt } from "../sitzungKennung";
 import { bestaetigen, melden } from "./Dialog";
 import Terminal from "./Terminal";
 import ConnectionsModal from "./ConnectionsModal";
+import ProjektKonto from "./ProjektKonto";
 import { lsGet, lsSet } from "../speicher";
 import {
   MAX_FENSTER,
@@ -535,6 +536,10 @@ export default function TerminalPanel({ n = 1 }) {
               visible={active === keyOf(t)}
               onEnded={() => ended(t)}
             />
+            {/* F14: Claude-Konto der Projekt-Sitzung, Neustart bei Abweichung */}
+            {String(t.sid).startsWith("p:") && (
+              <ProjektKonto name={t.name} projekt={String(t.sid).slice(2)} aktiv={active === keyOf(t)} />
+            )}
           </div>
         ))}
       </div>
