@@ -49,8 +49,8 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log("Schritt 1 — Verbindung:");
   await page.click("[data-neue-maschine]");
   await page.waitForSelector("[data-einrichtung]");
-  pruefe("sechs Schritte, die späteren erst nach dem Anlegen",
-    (await page.$$eval("[data-fortschritt] [data-schritt]", (bs) => bs.map((b) => b.disabled).join(","))) === "false,true,true,true,true,true");
+  pruefe("sieben Schritte, die späteren erst nach dem Anlegen",
+    (await page.$$eval("[data-fortschritt] [data-schritt]", (bs) => bs.map((b) => b.disabled).join(","))) === "false,true,true,true,true,true,true");
   await page.type("input[name=name]", "devbox");
   await page.type("input[name=user]", "dev");
   await page.type("input[name=host]", "192.0.2.77");
@@ -63,7 +63,7 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   pruefe("der EINE Befehl für die Maschine, mit Kopier-Knopf",
     s1.includes("authorized_keys") && s1.includes("der einzige Handgriff dort") && !!(await page.$("[data-verbindung] [data-kopierbar] button")), s1);
   pruefe("der lange Befehl sprengt die Breite nicht", await passt());
-  pruefe("Fortschritt: Schritt 1 von 6 mit Haken", s1.includes("Schritt 1 von 6") && (await haken()).startsWith("verbindung:1 hostkey:0"), await haken());
+  pruefe("Fortschritt: Schritt 1 von 7 mit Haken", s1.includes("Schritt 1 von 7") && (await haken()).startsWith("verbindung:1 hostkey:0"), await haken());
 
   console.log("Schritt 2 — Host-Key:");
   await weiter();
@@ -108,7 +108,36 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   pruefe("zweiter Lauf: stand schon so, Kanal und Tunnel grün",
     s4b.includes("stand schon so") && s4b.includes("Skills sind aktuell") && s4b.includes("Kanal im Dashboard bereit (:9103)") && (await haken()).includes("mcp:1"), s4b);
 
-  console.log("Schritt 5 — Extras:");
+  console.log("Schritt 5 — Konten (F14):");
+  await weiter();
+  await bis(() => document.querySelector("[data-konto-stand=konto2]"));
+  const k1 = await text("[data-konto-stand=konto2]");
+  pruefe("Konto 2 mit Verzeichnis, noch nicht eingerichtet, Knopf statt Anmelden",
+    k1.includes("Konto 2") && k1.includes("~/.claude-zweit") && k1.includes("✗ Ordner")
+      && !!(await page.$("[data-konto-einrichten=konto2]")) && !(await page.$("[data-konto-anmelden=konto2]")), k1);
+  pruefe("beim Ansehen wird nichts eingerichtet", (await aufrufe("/konten/konto2")).length === 0);
+  await page.click("[data-konto-einrichten=konto2]");
+  await bis(() => document.querySelector("[data-konto-anmelden=konto2]"));
+  const k2 = await text("[data-konto-stand=konto2]");
+  pruefe("eingerichtet: Ordner, Links, MCP grün; Eigenes gemeldet; Anmelden offen",
+    k2.includes("✓ Ordner") && k2.includes("✓ Dashboard-MCP") && k2.includes("schon etwas Eigenes") && k2.includes("skills")
+      && k2.includes("neu verlinkt: projects") && !(await page.$("[data-konto-einrichten=konto2]")), k2);
+  pruefe("ohne Anmeldung kein Haken", (await haken()).includes("konten:0"));
+  await page.evaluate(() => {
+    window.__terminal = null;
+    window.addEventListener("terminal:oeffnen", (e) => (window.__terminal = e.detail), { once: true });
+  });
+  await page.click("[data-konto-anmelden=konto2]");
+  const term = await page.evaluate(() => window.__terminal);
+  pruefe("„im Terminal anmelden“ öffnet das Anmelde-Terminal k:konto2",
+    term && term.name === "devbox" && term.sid === "k:konto2", JSON.stringify(term));
+  await page.evaluate(() => { window.__pruefstand_konto2_angemeldet = true; });
+  await knopf("prüfen", "[data-einrichtung-konten]");
+  await bis(() => document.querySelector("[data-konto-stand=konto2]").innerText.includes("angemeldet (pro)"));
+  pruefe("nach der Anmeldung: bereit, Haken", (await text("[data-konto-stand=konto2]")).includes("bereit") && (await haken()).includes("konten:1"));
+  pruefe("passt aufs Handy", await passt());
+
+  console.log("Schritt 6 — Extras:");
   await weiter();
   await bis(() => document.querySelector("[data-extra=subagenten]"));
   await knopf("installieren", "[data-extra=wache]");
@@ -143,8 +172,8 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   // der Assistent fragt alle 4 s nach; das Doppel antwortet beim zweiten Mal
   await page.waitForFunction(() => document.querySelector("[data-fertig]"), { timeout: 15000 });
   pruefe("Antwort kommt von selbst an: „Testnachricht beantwortet“", (await text()).includes("Testnachricht beantwortet — die Maschine ist eingerichtet"));
-  pruefe("alle sechs Schritte haben ihren Haken",
-    (await haken()) === "verbindung:1 hostkey:1 pruefungen:1 mcp:1 extras:1 probe:1", await haken());
+  pruefe("alle sieben Schritte haben ihren Haken",
+    (await haken()) === "verbindung:1 hostkey:1 pruefungen:1 mcp:1 konten:1 extras:1 probe:1", await haken());
   await page.click("[data-fertig-knopf]");
   await bis(() => !document.querySelector("[data-einrichtung]") && document.body.innerText.includes("dev@192.0.2.77:22"));
   pruefe("„Fertig“ führt zurück in die Liste — die neue Maschine steht drin", true);

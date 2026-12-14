@@ -1240,6 +1240,22 @@ if (welches === "terminal") {
             skills: [], tunnel: "ok", kanal: 9103, ausgabe: "" });
     }
     if (m && m[2] === "/mcp-port") return json({ port: body.port });
+    // F14: Konten auf der Maschine — erst nichts, nach „einrichten" alles außer
+    // der Anmeldung; nach dem Öffnen des Anmelde-Terminals gilt es als angemeldet
+    if (m && m[2] === "/konten") {
+      const k = { ...(st.konto2 || {}), angemeldet: !!window.__pruefstand_konto2_angemeldet };
+      const eingerichtet = !!k.eingerichtet;
+      return json({ soll_url: "http://127.0.0.1:9103/mcp", konten: [{
+        konto: { id: "konto2", name: "Konto 2", verzeichnis: "~/.claude-zweit", farbe: "lila" },
+        ordner: eingerichtet, links: eingerichtet ? { projects: "link", skills: "eigen" } : {},
+        links_fehlen: [], eigene: eingerichtet ? ["skills"] : [], mcp: eingerichtet,
+        login: eingerichtet ? !!k.angemeldet : null, abo: k.angemeldet ? "pro" : "",
+        bereit: eingerichtet && !!k.angemeldet }] });
+    }
+    if (m && m[2] === "/konten/konto2" && methode === "POST") {
+      st.konto2 = { eingerichtet: true };
+      return json({ ok: true, neu_verlinkt: ["projects"], mcp_geaendert: true, login_sid: "k:konto2" });
+    }
     if (m && m[2] === "/inbox-wache")
       return json({ ok: true, geaendert: mal("wache:" + m[1]) === 1, skills: [], pfad: "~/.agent-dashboard/inbox_wache.py",
         start: "In einer Claude-Code-Sitzung auf der Maschine sagen: „Starte die Inbox-Wache“." });
