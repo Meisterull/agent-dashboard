@@ -100,7 +100,19 @@ def pruef_befehl(mcp_port: int | None) -> str:
             + 'else echo "@@mcp=nein"; fi; '
             + 'if command -v tmux >/dev/null 2>&1; then echo "@@tmux=ja"; else echo "@@tmux=nein"; fi; '
             # python3 braucht die Maschine für Automatik und Inbox-Wache (Issue #79)
-            + 'echo "@@python=$(python3 --version 2>&1 | head -1)"')
+            + 'echo "@@python=$(python3 --version 2>&1 | head -1)"; '
+            # weitere Claude-Konten (F14): Ordner, Links, MCP-Eintrag, angemeldet
+            + _konten_teil())
+
+
+def _konten_teil() -> str:
+    """Lesender Teil je weiterem Claude-Konto (F14) — leer, wenn es nur
+    Konto 1 gibt. Spät importiert: einrichtung importiert gesundheit."""
+    try:
+        from app import einrichtung, konten
+        return "".join(einrichtung._konto_stand_zeile(k) for k in konten.lade() if konten.ordner(k))
+    except Exception:  # noqa: BLE001 — die Prüfung darf daran nie scheitern
+        return ""
 
 
 def werte_aus(ausgabe: str) -> dict[str, Any]:
@@ -130,6 +142,13 @@ def werte_aus(ausgabe: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             auth = None
     aus["auth"] = auth
+    # F14: je weiterem Konto „eingerichtet" (Ordner + Links + MCP) und angemeldet
+    from app import einrichtung
+    aus["konten"] = {
+        kid: {"eingerichtet": bool(k.get("ordner")) and k.get("mcp_eintrag") is True
+              and "fehlt" not in k.get("links", {}).values(),
+              "angemeldet": k.get("login") is True}
+        for kid, k in einrichtung.werte_konten(ausgabe).items()}
     return aus
 
 

@@ -392,5 +392,142 @@ class TestVerbrauch(unittest.TestCase):
         shutil.rmtree(root, ignore_errors=True)
 
 
+# Nachgebautes claude für die Einrichtung — Verhalten wie mit 2.1.347 gemessen
+# (14.12.2026): `mcp add --scope user` schreibt nach $CLAUDE_CONFIG_DIR/.claude.json,
+# `auth status --json` meldet loggedIn (hier: Datei „angemeldet" im Konto-Ordner).
+FAKE_EINRICHTUNG = r"""#!/usr/bin/env python3
+import json, os, sys
+d = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+a = sys.argv[1:]
+if a[:2] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": os.path.exists(os.path.join(d, "angemeldet")),
+                      "email": "geheim@example.org", "subscriptionType": "max"}, indent=2))
+elif a[:2] == ["mcp", "remove"]:
+    sys.exit(1)
+elif a[:2] == ["mcp", "add"]:
+    pfad = os.path.join(d, ".claude.json")
+    daten = json.load(open(pfad)) if os.path.exists(pfad) else {}
+    daten.setdefault("mcpServers", {})[a[-2]] = {"type": "http", "url": a[-1]}
+    json.dump(daten, open(pfad, "w"))
+    print("Added HTTP MCP server")
+elif a[:2] == ["auth", "login"]:
+    print("LOGIN in", d)
+"""
+
+
+class _LokaleVerbindung:
+    """Führt die Shell-Zeilen des Assistenten lokal aus (HOME = Wegwerf-Ordner)
+    — Ersatz für remote_files._nutze, wie im Muster von test_leitstand."""
+
+    def __init__(self, env):
+        self.env = env
+
+    async def run(self, befehl, check=False, timeout=None):
+        from types import SimpleNamespace
+        r = subprocess.run(["sh", "-c", befehl], env=self.env, capture_output=True, text=True,
+                           timeout=timeout)
+        return SimpleNamespace(exit_status=r.returncode, stdout=r.stdout, stderr=r.stderr)
+
+
+class TestEinrichtung(unittest.TestCase):
+    def setUp(self):
+        konten.DATEI.unlink(missing_ok=True)
+        self.home = Path(tempfile.mkdtemp(prefix="f14-einr-"))
+        bin_ = self.home / "bin"
+        bin_.mkdir()
+        (bin_ / "claude").write_text(FAKE_EINRICHTUNG, encoding="utf-8")
+        (bin_ / "claude").chmod(0o755)
+        (self.home / ".claude" / "projects").mkdir(parents=True)
+        (self.home / ".claude" / "skills").mkdir()
+        (self.home / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+        self.env = {"HOME": str(self.home), "PATH": f"{bin_}:/usr/bin:/bin"}
+        setze_agenten({"name": "werkstatt", "connection": {"type": "ssh", "mcp_port": 9123}})
+        self._umleiten()
+
+    def tearDown(self):
+        from app import remote_files, profil
+        remote_files._nutze, remote_files._fuehre_aus, profil._lies = self._alt
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def _umleiten(self):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+        from app import remote_files, profil
+        self._alt = (remote_files._nutze, remote_files._fuehre_aus, profil._lies)
+        verbindung = _LokaleVerbindung(self.env)
+        home = self.home
+
+        @asynccontextmanager
+        async def nutze(_name):
+            yield SimpleNamespace(conn=verbindung, sftp=None)
+
+        async def fuehre_aus(conn, befehl, frist):
+            r = await conn.run(befehl, timeout=frist)
+            return r.stdout, False, r.stderr
+
+        async def lies(_sftp, pfad):
+            p = home / pfad
+            return p.read_text(encoding="utf-8") if p.exists() else None
+
+        remote_files._nutze, remote_files._fuehre_aus, profil._lies = nutze, fuehre_aus, lies
+
+    def test_stand_einrichten_anmelden(self):
+        from app import einrichtung
+        lauf = asyncio.run
+        vorher = lauf(einrichtung.konten_stand("werkstatt"))["konten"][0]
+        self.assertEqual((vorher["ordner"], vorher["mcp"], vorher["bereit"]), (False, False, False))
+        # ein eigener Ordner im Weg: wird gemeldet, nie ersetzt
+        zweit = self.home / ".claude-zweit"
+        (zweit / "skills").mkdir(parents=True)
+        e = lauf(einrichtung.konto_einrichten("werkstatt", "konto2"))
+        self.assertEqual(sorted(e["neu_verlinkt"]), ["projects", "settings.json"],
+                         "plugins/settings.local.json gibt es in ~/.claude nicht → kein toter Link")
+        self.assertTrue(e["mcp_geaendert"])
+        self.assertEqual(os.readlink(zweit / "projects"), str(self.home / ".claude" / "projects"))
+        self.assertFalse((zweit / "skills").is_symlink())
+        self.assertEqual(oct(zweit.stat().st_mode & 0o777), "0o700")
+        st = e["stand"]
+        self.assertTrue(st["ordner"] and st["mcp"] and not st["links_fehlen"], st)
+        self.assertEqual(st["eigene"], ["skills"])
+        self.assertIs(st["login"], False)
+        self.assertFalse(st["bereit"], "ohne Anmeldung nicht bereit")
+        self.assertEqual(e["login_sid"], "k:konto2")
+        self.assertEqual(json.loads((zweit / ".claude.json").read_text())["mcpServers"]["dashboard"]["url"],
+                         "http://127.0.0.1:9123/mcp")
+        self.assertFalse((self.home / ".claude.json").exists(), "Konto 1 bleibt unberührt")
+        # zweites Mal: nichts zu tun (idempotent)
+        e2 = lauf(einrichtung.konto_einrichten("werkstatt", "konto2"))
+        self.assertEqual((e2["neu_verlinkt"], e2["mcp_geaendert"]), ([], False))
+        # „angemeldet" → bereit; Mail/Organisation verlassen die Maschine nicht
+        (zweit / "angemeldet").write_text("", encoding="utf-8")
+        st = lauf(einrichtung.konten_stand("werkstatt"))["konten"][0]
+        self.assertTrue(st["bereit"], st)
+        self.assertEqual(st["abo"], "max")
+        self.assertNotIn("geheim", json.dumps(st))
+        # Gesundheit (#77) liest dieselben Zeilen mit
+        from app import gesundheit
+        aus = subprocess.run(["sh", "-c", gesundheit.pruef_befehl(None)], env=self.env,
+                             capture_output=True, text=True).stdout
+        self.assertEqual(gesundheit.werte_aus(aus)["konten"],
+                         {"konto2": {"eingerichtet": True, "angemeldet": True}})
+        self.assertNotIn("geheim", json.dumps(gesundheit.werte_aus(aus)))
+
+    def test_login_terminal(self):
+        from app import einrichtung
+        (self.home / ".claude-zweit").mkdir()
+        zeile = einrichtung.login_befehl("k:konto2").replace('exec "${SHELL:-sh}" -l', "true")
+        aus = subprocess.run(["sh", "-c", zeile], env=self.env, capture_output=True, text=True).stdout
+        self.assertIn(f"LOGIN in {self.home}/.claude-zweit", aus)
+        for schlecht in ("k:konto1", "k:konto9", "k:../x"):
+            with self.assertRaises(einrichtung.EinrichtungFehler):
+                einrichtung.login_befehl(schlecht)
+
+    def test_unbekannt_und_konto1(self):
+        from app import einrichtung
+        for kennung in ("konto9", "konto1"):
+            with self.assertRaises(einrichtung.EinrichtungFehler):
+                asyncio.run(einrichtung.konto_einrichten("werkstatt", kennung))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { claudeUpdate, frischeSitzung, getGesundheit } from "../api";
+import { claudeUpdate, frischeSitzung, getGesundheit, getKonten } from "../api";
 import { bestaetigen } from "./Dialog";
 import Modal from "./Modal";
 import { t } from "../sprache";
@@ -52,7 +52,17 @@ function sitzungText(z) {
 }
 
 // Die acht Spalten: [Schlüssel, Titel, Text der Zeile]
-function spalten(z) {
+// Weitere Claude-Konten (F14) einer Maschine in einer Zeile: „Konto 2 ✓"
+// bzw. was fehlt. Kommt aus derselben Fern-Prüfung, nichts extra.
+function kontenText(f, namen) {
+  return Object.entries(f.konten || {})
+    .map(([id, k]) =>
+      `${namen[id] || id} ${!k.eingerichtet ? `✗ ${t("nicht eingerichtet")}` : k.angemeldet ? "✓" : `✗ ${t("nicht angemeldet")}`}`,
+    )
+    .join(" · ");
+}
+
+function spalten(z, kontoNamen = {}) {
   const f = z.fern || {};
   const ssh = z.typ === "ssh";
   const post = z.post;
@@ -70,11 +80,12 @@ function spalten(z) {
         : !f.claude?.pfad ? t("nicht gefunden")
         : f.claude.version || t("Version unbekannt")],
     ["angemeldet", t("Angemeldet"),
-      !ssh || !f.erreichbar ? "—"
+      [!ssh || !f.erreichbar ? "—"
         : !f.auth ? t("unbekannt")
         : f.auth.angemeldet
           ? [f.auth.abo || f.auth.art, f.auth.gilt_bis ? t("bis {0}", f.auth.gilt_bis.slice(0, 10)) : ""].filter(Boolean).join(" · ") || t("ja")
-          : t("nein")],
+          : t("nein"),
+      ssh && f.erreichbar ? kontenText(f, kontoNamen) : ""].filter(Boolean).join(" — ")],
     ["mcp", t("MCP-Kanal"),
       z.typ === "token" ? (z.mcp_port ? t("Token-Kanal bereit") : t("kein Kanal"))
         : !ssh || !f.erreichbar ? "—"
@@ -98,6 +109,12 @@ export default function GesundheitDialog({ onClose, onAgent }) {
   const [fehler, setFehler] = useState("");
   const [update, setUpdate] = useState(null); // {agent, laeuft} | {agent, ok, ausgabe}
   const [frisch, setFrisch] = useState(null); // {sitzung, laeuft} | {sitzung, ok, grund}
+  const [kontoNamen, setKontoNamen] = useState({}); // F14: konto2 → „Konto 2"
+  useEffect(() => {
+    getKonten()
+      .then((d) => setKontoNamen(Object.fromEntries(d.konten.map((k) => [k.id, k.name]))))
+      .catch(() => {});
+  }, []);
 
   const laden = (frisch) => {
     if (frisch) setPrueft(true);
@@ -170,7 +187,7 @@ export default function GesundheitDialog({ onClose, onAgent }) {
       ) : (
         <div className="space-y-2" data-gesundheit>
           {daten.agents.map((z) => {
-            const sp = spalten(z);
+            const sp = spalten(z, kontoNamen);
             const schlimmste = Object.values(z.ampel).sort((a, b) => SCHLIMM[b] - SCHLIMM[a])[0];
             const veraltet = z.ampel.claude === "gelb";
             return (

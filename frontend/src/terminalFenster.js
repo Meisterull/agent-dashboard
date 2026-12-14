@@ -51,6 +51,8 @@ export function tabLabel(name, sid) {
   if (istProjektSid(sid)) return `${name} · ${projektVon(sid)}`;
   const c = containerVon(sid);
   if (c) return `${name} · ${c.quelle === "docker" ? "🐳" : "📦"} ${c.ziel}`;
+  // Anmeldung eines Claude-Kontos (F14, Einrichtungs-Assistent)
+  if (String(sid).startsWith("k:")) return `${name} · 🔑 ${String(sid).slice(2)}`;
   return `${name} ·${sid}`;
 }
 

@@ -83,6 +83,7 @@ Endpunkte (alle unter /api, nginx proxyt /api -> 127.0.0.1:5000):
   GET  /api/projekte/{v}/{p}/konto  Konto soll/ist eines Projekt-Terminals (F14)
   POST /api/projekte/{v}/{p}/neustart  Claude dort mit dem eingestellten Konto neu starten
   GET/PUT /api/konten              Claude-Konten (Name, Verzeichnis, Farbe; F14)
+  GET  /api/einrichtung/{n}/konten  Konten auf der Maschine; POST …/konten/{k} einrichten
   WS   /ws/ssh/{name}              SSH-Terminal-Bridge (xterm.js)
 
 Start (lokal):  cd backend && uvicorn main:app --host 127.0.0.1 --port 5000
@@ -2627,6 +2628,22 @@ async def einrichtung_mcp_port(name: str, body: McpPortIn) -> dict:
 async def einrichtung_inbox_wache(name: str) -> dict:
     _einrichtung_name(name)
     return await _einrichtung(einrichtung.inbox_wache, name)
+
+
+@app.get("/api/einrichtung/{name}/konten")
+async def einrichtung_konten(name: str) -> dict:
+    """Claude-Konten auf der Maschine (F14): Ordner, Links, MCP, angemeldet."""
+    _einrichtung_name(name)
+    return await _einrichtung(einrichtung.konten_stand, name)
+
+
+@app.post("/api/einrichtung/{name}/konten/{konto}")
+async def einrichtung_konto(name: str, konto: str) -> dict:
+    """Ein Konto auf der Maschine einrichten (alles außer der Anmeldung)."""
+    _einrichtung_name(name)
+    if not konten.id_ok(konto):
+        raise HTTPException(400, "ungültige Konto-Kennung")
+    return await _einrichtung(einrichtung.konto_einrichten, name, konto)
 
 
 @app.post("/api/einrichtung/{name}/probe")

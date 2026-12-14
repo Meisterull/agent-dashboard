@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import Modal from "./Modal";
 import { bestaetigen } from "./Dialog";
 import { t } from "../sprache";
+import EinrichtungKonten from "./EinrichtungKonten";
 import {
   bestaetigeHostkey,
   createConnection,
@@ -33,13 +34,14 @@ import {
 // Token + Anleitung, dann die Probe.
 // Eingabefelder sind uncontrolled (GBoard-Regel, s. ConnectionsModal).
 
-const SCHRITTE_SSH = ["verbindung", "hostkey", "pruefungen", "mcp", "extras", "probe"];
+const SCHRITTE_SSH = ["verbindung", "hostkey", "pruefungen", "mcp", "konten", "extras", "probe"];
 const SCHRITTE_TOKEN = ["verbindung", "probe"];
 const TITEL = {
   verbindung: "Verbindung",
   hostkey: "Host-Key",
   pruefungen: "Prüfungen",
   mcp: "MCP-Kanal",
+  konten: "Konten",
   extras: "Extras",
   probe: "Probe",
 };
@@ -551,6 +553,11 @@ export default function EinrichtungsAssistent({ name: startName, onClose, onGeae
               </div>
             )}
           </div>
+        )}
+
+        {/* --- Konten (F14) --- */}
+        {schritt === "konten" && name && (
+          <EinrichtungKonten name={name} onOk={(gut) => setOk((o) => ({ ...o, konten: gut }))} />
         )}
 
         {/* --- 5 Extras --- */}

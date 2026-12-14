@@ -383,6 +383,18 @@ async def bridge(websocket, agent_name: str) -> None:
                     await websocket.close(code=4404)
                     return
 
+            # Anmeldung eines Claude-Kontos (F14): sid "k:<konto>" →
+            # `CLAUDE_CONFIG_DIR=… claude auth login`, danach eine Shell
+            if sid.startswith("k:"):
+                from app import einrichtung  # spät: einrichtung → remote_files → ssh_bridge
+
+                try:
+                    container_befehl = einrichtung.login_befehl(sid)
+                except einrichtung.EinrichtungFehler as exc:
+                    await websocket.send_text(f"\r\n[{exc}]\r\n")
+                    await websocket.close(code=4404)
+                    return
+
             tmux = False
             try:
                 conn = await connect_ssh(conn_cfg)

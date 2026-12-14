@@ -387,6 +387,13 @@ export default function TerminalPanel({ n = 1 }) {
   const active = vorrat.active[n] ?? null;
   const setActive = (key) => aktiviere(n, key);
   const [showManage, setShowManage] = useState(false);
+  // Öffnet jemand ein Terminal von außen (z. B. die Konto-Anmeldung aus dem
+  // Assistenten, F14), geht der Verbindungen-Dialog zu — sonst läge er davor
+  useEffect(() => {
+    const zu = () => setShowManage(false);
+    window.addEventListener("terminal:oeffnen", zu);
+    return () => window.removeEventListener("terminal:oeffnen", zu);
+  }, []);
 
   const runningDot = (
     <span

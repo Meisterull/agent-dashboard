@@ -532,6 +532,9 @@ export const getProjektKonto = (verbindung, projekt) =>
   jget(`/api/projekte/${encodeURIComponent(verbindung)}/${encodeURIComponent(projekt)}/konto`);
 export const projektNeustart = (verbindung, projekt) =>
   jsend(`/api/projekte/${encodeURIComponent(verbindung)}/${encodeURIComponent(projekt)}/neustart`, "POST", {});
+export const getEinrichtungKonten = (name) => jget(`/api/einrichtung/${encodeURIComponent(name)}/konten`);
+export const richteKontoEin = (name, konto) =>
+  jsend(`/api/einrichtung/${encodeURIComponent(name)}/konten/${encodeURIComponent(konto)}`, "POST", {});
 export const deleteSshSession = (name, sid) =>
   jsend(
     `/api/ssh/${encodeURIComponent(name)}/session?sid=${encodeURIComponent(sid)}`,

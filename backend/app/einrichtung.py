@@ -360,6 +360,193 @@ async def inbox_wache(name: str) -> dict[str, Any]:
             "start": "In einer Claude-Code-Sitzung auf der Maschine sagen: „Starte die Inbox-Wache“."}
 
 
+# --- Schritt 5b: Claude-Konten (F14) ---------------------------------------
+#
+# Je weiteres Konto ein Verzeichnis unter HOME, wie der Alias claude2 auf dem
+# Server: Gedächtnis, Skills, Plugins und Einstellungen VERLINKT auf ~/.claude
+# (bewusst geteilt, Entscheidung 14.12.2026), eigene Anmeldung und eigene
+# .claude.json (dort der dashboard-MCP-Eintrag). Angemeldet wird von Hand im
+# Terminal (`claude auth login`) — das Dashboard öffnet es nur.
+
+KONTO_LINKS = ("projects", "skills", "plugins", "settings.json", "settings.local.json")
+
+
+def _konto_stand_zeile(konto: dict[str, Any]) -> str:
+    """Shell-Schnipsel: Zustand EINES Kontos als @@-Zeilen, nur lesend. Von
+    `auth status` geht nur angemeldet ja/nein + Abo-Art zurück, nie Mail
+    oder Organisation (wie #77)."""
+    from app import konten
+    d = konten.shell_pfad(konto)
+    links = " ".join(KONTO_LINKS)
+    return (
+        f'D={d}; echo "@@k={konto["id"]}"; '
+        'if [ -d "$D" ]; then echo "@@ordner=1"; else echo "@@ordner=0"; fi; '
+        f'for n in {links}; do '
+        'if [ -L "$D/$n" ]; then if [ "$(readlink "$D/$n")" = "$HOME/.claude/$n" ]; then s=link; '
+        'else s=fremd; fi; elif [ -e "$D/$n" ]; then s=eigen; elif [ -e "$HOME/.claude/$n" ]; '
+        'then s=fehlt; else s=nichts; fi; echo "@@l=$n:$s"; done; '
+        r'if [ -n "$CL" ] && [ -d "$D" ]; then A="$(CLAUDE_CONFIG_DIR="$D" "$CL" auth status --json '
+        r'2>/dev/null | tr -d "\n\r")"; '
+        r'''case "$A" in *'"loggedIn":true'*|*'"loggedIn": true'*) echo "@@angemeldet=1";; '''
+        r'*) echo "@@angemeldet=0";; esac; '
+        r'''echo "@@abo=$(printf "%s" "$A" | sed -n 's/.*"subscriptionType": *"\([A-Za-z_-]*\)".*/\1/p')"; '''
+        r'fi; '
+        r'''if grep -q '"dashboard"' "$D/.claude.json" 2>/dev/null; then echo "@@kmcp=1"; '''
+        r'else echo "@@kmcp=0"; fi; '
+    )
+
+
+def werte_konten(aus: str) -> dict[str, dict[str, Any]]:
+    """@@-Zeilen aus _konto_stand_zeile → {konto: {ordner, links, login, abo}}."""
+    ergebnis: dict[str, dict[str, Any]] = {}
+    akt: dict[str, Any] | None = None
+    for zeile in aus.splitlines():
+        if not zeile.startswith("@@") or "=" not in zeile:
+            continue
+        schluessel, _, wert = zeile[2:].partition("=")
+        wert = wert.strip()
+        if schluessel == "k":
+            akt = ergebnis.setdefault(wert, {"ordner": False, "links": {}, "login": None, "abo": ""})
+        elif akt is None:
+            continue
+        elif schluessel == "ordner":
+            akt["ordner"] = wert == "1"
+        elif schluessel == "l" and ":" in wert:
+            name, _, zustand = wert.partition(":")
+            if name in KONTO_LINKS:
+                akt["links"][name] = zustand
+        elif schluessel == "angemeldet":
+            akt["login"] = wert == "1"
+        elif schluessel == "abo":
+            akt["abo"] = wert[:20]
+        elif schluessel == "kmcp":
+            akt["mcp_eintrag"] = wert == "1"
+    return ergebnis
+
+
+def _mcp_url(name: str) -> str:
+    conn = _agent(name).get("connection") or {}
+    return f"http://127.0.0.1:{int(conn.get('mcp_port') or 9000)}/mcp"
+
+
+def _konto_bewerten(konto: dict[str, Any], roh: dict[str, Any], mcp_url_ist: str | None,
+                    mcp_url_soll: str) -> dict[str, Any]:
+    fehlt = [n for n, z in roh.get("links", {}).items() if z == "fehlt"]
+    fremd = [n for n, z in roh.get("links", {}).items() if z in ("fremd", "eigen")]
+    bereit = bool(roh.get("ordner")) and not fehlt and mcp_url_ist == mcp_url_soll \
+        and roh.get("login") is True
+    return {"konto": {k: konto[k] for k in ("id", "name", "verzeichnis", "farbe")},
+            "ordner": bool(roh.get("ordner")), "links": roh.get("links", {}),
+            "links_fehlen": fehlt, "eigene": fremd,
+            "mcp": mcp_url_ist == mcp_url_soll, "mcp_url": mcp_url_ist,
+            "login": roh.get("login"), "abo": roh.get("abo") or "", "bereit": bereit}
+
+
+async def konten_stand(name: str) -> dict[str, Any]:
+    """Zustand aller weiteren Konten auf der Maschine — nur lesend."""
+    from app import konten, remote_files
+    conn = _agent(name).get("connection") or {}
+    if conn.get("type") != "ssh":
+        raise EinrichtungFehler("Konten richtet das Dashboard nur auf SSH-Maschinen ein.")
+    weitere = [k for k in konten.lade() if konten.ordner(k)]
+    if not weitere:
+        return {"konten": [], "soll_url": _mcp_url(name)}
+    zeile = gesundheit._FINDE + "".join(_konto_stand_zeile(k) for k in weitere)
+    try:
+        async with remote_files._nutze(name) as v:
+            aus, _ab, _err = await remote_files._fuehre_aus(v.conn, zeile, 40)
+            roh = werte_konten(aus)
+            urls = {k["id"]: _registrierte_url(await profil._lies(
+                v.sftp, f"{konten.ordner(k)}/.claude.json")) for k in weitere}
+    except Exception as exc:  # noqa: BLE001
+        raise EinrichtungFehler(f"Maschine nicht erreichbar: {exc}") from exc
+    soll = _mcp_url(name)
+    return {"konten": [_konto_bewerten(k, roh.get(k["id"], {}), urls.get(k["id"]), soll)
+                       for k in weitere],
+            "soll_url": soll}
+
+
+async def konto_einrichten(name: str, konto_id: str) -> dict[str, Any]:
+    """Ordner anlegen (0700), fehlende Links auf ~/.claude setzen (vorhandene
+    Dateien/Ordner bleiben unangetastet und werden gemeldet), dashboard-MCP mit
+    CLAUDE_CONFIG_DIR registrieren — idempotent. Die Anmeldung macht der
+    Mensch im Terminal (`login_befehl`)."""
+    import shlex
+
+    from app import konten, remote_files
+    konto = konten.hole(konto_id)
+    if konto is None:
+        raise EinrichtungFehler(f"Konto {konto_id!r} gibt es nicht (Einstellungen → Konten).")
+    if not konten.ordner(konto):
+        raise EinrichtungFehler("Konto 1 ist Claude Codes ~/.claude — da gibt es nichts einzurichten.")
+    conn = _agent(name).get("connection") or {}
+    if conn.get("type") != "ssh":
+        raise EinrichtungFehler("Konten richtet das Dashboard nur auf SSH-Maschinen ein.")
+    d = konten.shell_pfad(konto)
+    url = _mcp_url(name)
+    links = " ".join(KONTO_LINKS)
+    anlegen = (
+        f'D={d}; mkdir -p "$D" && chmod 700 "$D" || exit 5; '
+        f'for n in {links}; do if [ ! -e "$D/$n" ] && [ ! -L "$D/$n" ] && [ -e "$HOME/.claude/$n" ]; '
+        'then ln -s "$HOME/.claude/$n" "$D/$n" && echo "@@neu=$n"; fi; done; echo "@@fertig"'
+    )
+    mcp_zeile = (
+        gesundheit._FINDE
+        + 'if [ -z "$CL" ]; then echo "claude nicht gefunden"; exit 3; fi; '
+        + f'D={d}; export CLAUDE_CONFIG_DIR="$D"; '
+        + f'"$CL" mcp remove --scope user {MCP_NAME} >/dev/null 2>&1; '
+        + f'"$CL" mcp add --scope user --transport http {MCP_NAME} {shlex.quote(url)} 2>&1'
+    )
+    neu_verlinkt: list[str] = []
+    mcp_geaendert = False
+    try:
+        async with remote_files._nutze(name) as v:
+            aus, _ab, err = await remote_files._fuehre_aus(v.conn, anlegen, 30)
+            if "@@fertig" not in aus:
+                raise EinrichtungFehler(f"Ordner {konto['verzeichnis']} ließ sich nicht anlegen: "
+                                        f"{(err or aus).strip()[:300]}")
+            neu_verlinkt = [z[6:].strip() for z in aus.splitlines() if z.startswith("@@neu=")]
+            vorher = _registrierte_url(await profil._lies(
+                v.sftp, f"{konten.ordner(konto)}/.claude.json"))
+            if vorher != url:
+                ergebnis = await v.conn.run(mcp_zeile, check=False, timeout=60)
+                if ergebnis.exit_status != 0:
+                    raise EinrichtungFehler(
+                        "MCP-Registrierung gescheitert: "
+                        + (str(ergebnis.stdout or "") + str(ergebnis.stderr or "")).strip()[-300:])
+                mcp_geaendert = True
+    except EinrichtungFehler:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise EinrichtungFehler(f"Maschine nicht erreichbar: {exc}") from exc
+    stand = await konten_stand(name)
+    eintrag = next((k for k in stand["konten"] if k["konto"]["id"] == konto["id"]), None)
+    return {"ok": True, "neu_verlinkt": neu_verlinkt, "mcp_geaendert": mcp_geaendert,
+            "stand": eintrag, "login_sid": f"{LOGIN_SID}{konto['id']}"}
+
+
+LOGIN_SID = "k:"
+
+
+def login_befehl(sid: str) -> str:
+    """Terminal-Kommando für die Anmeldung eines Kontos (sid "k:<konto>"):
+    `claude auth login` mit dem Verzeichnis des Kontos, danach bleibt eine
+    Shell stehen. Wirft EinrichtungFehler bei unbekannter Kennung."""
+    from app import konten
+    konto = konten.hole(sid[len(LOGIN_SID):])
+    if konto is None or not konten.ordner(konto):
+        raise EinrichtungFehler("Unbekanntes Konto für die Anmeldung.")
+    d = konten.shell_pfad(konto)
+    hinweis = f"[Anmeldung für {konto['name']} ({konto['verzeichnis']}) — danach im Assistenten prüfen]"
+    import shlex
+    return (gesundheit._FINDE
+            + f"printf '%s\\n\\n' {shlex.quote(hinweis)}; "
+            + 'if [ -z "$CL" ]; then echo "claude nicht gefunden"; else '
+            + f'if [ ! -d {d} ]; then echo "Ordner fehlt — erst im Assistenten einrichten"; else '
+            + f'CLAUDE_CONFIG_DIR={d} "$CL" auth login; fi; fi; '
+            + 'echo; exec "${SHELL:-sh}" -l')
+
+
 # --- Schritt 6: Probe --------------------------------------------------------
 
 def probe_starten(root: str | os.PathLike, name: str) -> dict[str, Any]:

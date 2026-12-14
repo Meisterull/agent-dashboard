@@ -36,4 +36,21 @@ export default {
   "eingestellt ist": "selected is",
   "neu starten": "restart",
   "Hinweis ausblenden": "Hide notice",
+  "Konten": "Accounts",
+  "Freiwillig: weitere Claude-Konten auf dieser Maschine. Jedes bekommt ein eigenes Verzeichnis mit eigener Anmeldung; Gedächtnis, Skills, Plugins und Einstellungen werden mit ~/.claude geteilt (verlinkt). Welche Konten es gibt, steht unter Einstellungen → Claude-Konten.":
+    "Optional: further Claude accounts on this machine. Each gets its own directory with its own login; memory, skills, plugins and settings are shared with ~/.claude (linked). Which accounts exist is set under settings → Claude accounts.",
+  "Es gibt nur Konto 1 — nichts einzurichten.": "There is only account 1 — nothing to set up.",
+  "bereit": "ready",
+  "Ordner": "Folder",
+  "Links auf ~/.claude": "Links to ~/.claude",
+  "Dashboard-MCP": "Dashboard MCP",
+  "angemeldet ({0})": "signed in ({0})",
+  "angemeldet": "signed in",
+  "Nicht verlinkt, weil dort schon etwas Eigenes liegt (bleibt unangetastet): {0}":
+    "Not linked because something of its own is already there (left untouched): {0}",
+  "neu verlinkt: {0}": "newly linked: {0}",
+  "im Terminal anmelden": "sign in in terminal",
+  "Öffnet ein Terminal mit „claude auth login“ für dieses Konto. Mit dem richtigen Anthropic-Konto anmelden, dann hier „prüfen“.":
+    "Opens a terminal with “claude auth login” for this account. Sign in with the right Anthropic account, then “check” here.",
+  "nicht eingerichtet": "not set up",
 };
