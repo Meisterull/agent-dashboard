@@ -266,6 +266,7 @@ cd backend && python -m tests.test_issue_84        # Ordner hochladen: Pfadprüf
 cd backend && python -m tests.test_zipstrom        # Ordner als ZIP: Inhalt, Strom, Symlinks, gesperrt, Fehlerliste (Workspace + SFTP)
 cd backend && python -m tests.test_bughunt_runde2  # Bug-Hunt 22.10., Runde 2: M2–M29, N1–N11 (je Test der Name aus dem Bericht)
 cd backend && python -m tests.test_bughunt_2026_12_14  # Bug-Hunt 14.12. (Backend+Scripts seit 268e28e): je Fund ein Test
+cd backend && python -m tests.test_f14_konten     # F14 Claude-Konten: Liste, Startzeilen (echtes tmux), Watcher, Leitstand, Verbrauch, Assistent
 
 # Ganzer Stack
 docker compose up --build                      # nginx+api+mcp(+tunnel) via supervisord
@@ -954,6 +955,34 @@ Pro Gerät `ui.wachhalten` (an/aus; ohne Eintrag: Touch an, PC aus), Knopf 🔆/
 Einstellungen → Bildschirm, wirkt sofort. Der Browser gibt die Sperre beim Verbergen frei → bei `visibilitychange`
 und beim nächsten Tipp neu anfordern (eine laufende Anforderung wird geteilt, nie zwei Sperren); Ablehnung
 (Energiesparmodus) = ⚠️, kein Absturz. Braucht https; ohne API kein Knopf.
+
+## F14 Claude-Konten (14.12.2026) — Tests `tests/test_f14_konten.py`, per /ausfragen abgenommen
+
+Mehrere Claude-Konten über `CLAUDE_CONFIG_DIR`, wählbar je Agent und je Projekt. **Kein
+automatischer Wechsel, keine Limit-Erkennung** (bewusst; Nutzungsgrenzen nicht umgehen).
+- **Liste** (`app/konten.py`, Einstellungen → Claude-Konten): `DATA_CONFIG_DIR/konten.json`,
+  global für alle Maschinen, benannt, mit Farbe. `konto1` = `~/.claude` = Verhalten wie vor F14,
+  Pflicht und Vorgabe. Verzeichnis immer `~/<ein Name>`; Löschen nur, wenn kein Agent/Projekt es nutzt.
+- **Wahl:** Agenten-Feld `konto` (Overlay #73), Projekt-Feld `konto` (leer = wie Agent).
+  `konten.fuer_agent/fuer_projekt`; unbekannt → Klartext-Fehler, NIE still Konto 1.
+- **Startpfade:** Projekt-Terminal (`posix_startkommando`: Prüfung `[ -d … ] || exit 4`, Marke
+  `@dashboard_konto` an der tmux-Sitzung, `export CLAUDE_CONFIG_DIR=… OTEL_RESOURCE_ATTRIBUTES=
+  dashboard.konto=<id>` vor dem Befehl; Windows über `set`), Automatik (`--konto/--konto-ordner`
+  → Watcher setzt die Variablen fürs claude-Kind, fehlender Ordner = Preflight rc=1, Manager sperrt
+  vorher selbst), Leitstand (`leitstand.befehl`). Konto-Wechsel bei laufender tmux-Sitzung:
+  `ProjektKonto.jsx` vergleicht soll/ist (`GET /api/projekte/{v}/{p}/konto`) → Hinweis +
+  „neu starten“ (`respawn-pane -k`, `claude --continue`). Ohne tmux kein Neustart-Knopf.
+- **Anzeige:** Abzeichen im Agenten-Panel, Terminal, Ergebnis (nur ≠ konto1), Verbrauch je Konto
+  (`verbrauch.aggregiere()["konten"]`, Sitzungs-Telemetrie über das OTEL-Attribut `dashboard.konto`
+  — gemessen 2.1.347: steht in Resource UND an jedem Datenpunkt; `_ERLAUBT` lässt es durch).
+- **Einrichtung** (Assistent, Schritt „Konten“; `einrichtung.konten_stand/konto_einrichten`):
+  Ordner 0700, `projects/skills/plugins/settings.json/settings.local.json` als Link auf ~/.claude
+  (nur wenn dort vorhanden; Eigenes bleibt und wird gemeldet), dashboard-MCP mit CLAUDE_CONFIG_DIR
+  in `<ordner>/.claude.json`. Anmeldung macht der Mensch: sid `k:<konto>` in der Brücke →
+  `claude auth login` + Shell. Gesundheit (#77) zeigt je Konto eingerichtet/angemeldet (gleiche
+  Shell-Zeile; Marke heißt `@@angemeldet`, weil der Prüfbefehl das Wort „login“ nicht enthalten darf).
+Nicht gebaut: Konto für Token-Maschinen (dort setzt der Mensch die Variable selbst). Handsitzungen
+ohne Dashboard (z. B. Alias) zählen im Verbrauch als Konto 1, solange sie das OTEL-Attribut nicht setzen.
 
 ## Bug-Hunt 22.10.2026 (Stand 268e28e)
 
