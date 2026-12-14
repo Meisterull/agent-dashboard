@@ -233,6 +233,11 @@ export const downloadUrl = (source, path) =>
   source === "ws"
     ? `/api/files/download?path=${encodeURIComponent(path)}`
     : `/api/remote/${encodeURIComponent(source)}/download?path=${encodeURIComponent(path)}`;
+// Ordner als ZIP, gestreamt (backend/app/zipstrom.py)
+export const downloadOrdnerUrl = (source, path) =>
+  source === "ws"
+    ? `/api/files/download-ordner?path=${encodeURIComponent(path)}`
+    : `/api/remote/${encodeURIComponent(source)}/download-ordner?path=${encodeURIComponent(path)}`;
 
 export async function saveFile(source, path, content, encoding = "utf-8", neu = false) {
   const url =

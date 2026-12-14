@@ -44,6 +44,7 @@ export default {
     "nothing matches “{0}” — Enter searches recursively from here",
   "leer": "empty",
   "herunterladen": "download",
+  "Ordner als ZIP herunterladen": "download folder as ZIP",
   "umbenennen": "rename",
   "löschen": "delete",
   "Neue Datei": "New file",

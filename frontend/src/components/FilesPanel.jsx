@@ -8,6 +8,7 @@ import {
   getFiles,
   getRemoteFiles,
   downloadUrl,
+  downloadOrdnerUrl,
   uploadFiles,
   pruefeVorhanden,
   dateiGroesse,
@@ -782,16 +783,14 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
               >
                 📂
               </button>
-              {e.type === "file" && (
-                <a
-                  href={downloadUrl(source, e.path)}
-                  download={e.name}
-                  title={t("herunterladen")}
-                  className={zeilenKnopf}
-                >
-                  ⤓
-                </a>
-              )}
+              <a
+                href={e.type === "dir" ? downloadOrdnerUrl(source, e.path) : downloadUrl(source, e.path)}
+                download={e.type === "dir" ? `${e.name}.zip` : e.name}
+                title={e.type === "dir" ? t("Ordner als ZIP herunterladen") : t("herunterladen")}
+                className={zeilenKnopf}
+              >
+                ⤓
+              </a>
               {e.type === "file" && source !== "ws" && (
                 <button
                   onClick={() => setSenden({ path: e.path, name: e.name, size: e.size })}
@@ -845,16 +844,15 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
                   {fmtSize(e.size)}
                 </span>
               </button>
-              {e.type === "file" && (
-                <a
-                  href={downloadUrl(source, e.path)}
-                  download={e.name}
-                  title={t("herunterladen")}
-                  className="shrink-0 rounded px-1 py-0.5 text-xs text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-700 dark:hover:text-slate-200"
-                >
-                  ⤓
-                </a>
-              )}
+              <a
+                href={e.type === "dir" ? downloadOrdnerUrl(source, e.path) : downloadUrl(source, e.path)}
+                download={e.type === "dir" ? `${e.name}.zip` : e.name}
+                title={e.type === "dir" ? t("Ordner als ZIP herunterladen") : t("herunterladen")}
+                data-download={e.type}
+                className="shrink-0 rounded px-1 py-0.5 text-xs text-slate-400 hover:bg-slate-200 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+              >
+                ⤓
+              </a>
               {e.type === "file" && source !== "ws" && (
                 <button
                   onClick={() => setSenden({ path: e.path, name: e.name, size: e.size })}

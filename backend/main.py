@@ -29,6 +29,7 @@ Endpunkte (alle unter /api, nginx proxyt /api -> 127.0.0.1:5000):
   GET  /api/files/content?path=    Dateiinhalt
   PUT  /api/files/content          Dateiinhalt speichern (Editor)
   GET  /api/files/download?path=   Datei herunterladen
+  GET  /api/files/download-ordner?path=  Ordner als ZIP, gestreamt (app/zipstrom.py)
   GET  /api/files/raw?path=        Datei anzeigen/abspielen (inline, echter Typ)
   POST /api/files/upload?path=&name=  Datei hochladen: Rumpf = Bytes, gestreamt
                                    (#48; multipart mit `files` geht weiter;
@@ -41,7 +42,8 @@ Endpunkte (alle unter /api, nginx proxyt /api -> 127.0.0.1:5000):
   GET  /api/remote/{name}/file     (…/file lesen, PUT speichern,
   GET  /api/remote/{name}/download  …/download, …/raw, …/upload,
                                     …/mkdir, …/rename, DELETE …/files,
-                                    …/vorhanden, …/eingang-ordner)
+                                    …/vorhanden, …/eingang-ordner,
+                                    …/download-ordner = Ordner als ZIP)
   GET  /api/austausch              Austausch-Ordner je Maschine (an? wo?)
   PUT  /api/austausch/{name}       Ordner anlegen + Empfang einschalten
   DEL  /api/austausch/{name}       Empfang ausschalten (löscht nichts)
@@ -90,6 +92,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import uuid
 from pathlib import Path
 from typing import Any
@@ -1881,6 +1884,26 @@ async def file_download(path: str) -> FileResponse:
     return FileResponse(p, filename=p.name, headers=_attachment(p.name))
 
 
+@app.get("/api/files/download-ordner")
+async def file_download_ordner(path: str = "") -> StreamingResponse:
+    """Ordner als ZIP, gestreamt (app/zipstrom.py) — gesperrte Bereiche und
+    Symlinks bleiben draußen."""
+    from app import files as ws
+    from app import zipstrom
+
+    try:
+        base = ws._safe(path)
+    except FilesError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not base.is_dir():
+        raise HTTPException(404, f"kein Verzeichnis: {path}")
+    name = zipstrom.zip_name(path)
+    eintraege = zipstrom.workspace_eintraege(base, ws.GESPERRT, ws.WORKSPACE)
+    return StreamingResponse(
+        zipstrom.zip_strom(eintraege), media_type="application/zip", headers=_attachment(name)
+    )
+
+
 @app.get("/api/files/raw")
 async def file_raw(path: str) -> FileResponse:
     """Wie /download, aber zum Anzeigen im Dashboard statt zum Speichern.
@@ -2066,6 +2089,35 @@ async def remote_download(name: str, path: str) -> StreamingResponse:
         strom,
         media_type="application/octet-stream",
         headers=_attachment(filename),
+    )
+
+
+@app.get("/api/remote/{name}/download-ordner")
+async def remote_download_ordner(name: str, path: str) -> StreamingResponse:
+    """Ordner einer Maschine als ZIP, gestreamt über SFTP (app/zipstrom.py).
+    Die SFTP-Sitzung bleibt in Gebrauch, solange der Strom läuft."""
+    from app import zipstrom
+
+    # Erst prüfen, dann streamen: ein Fehler davor ist noch ein echter
+    # HTTP-Status statt eines abgebrochenen Downloads.
+    try:
+        async with remote_files.sftp_client(name) as sftp:
+            base = str(await sftp.realpath(path or "."))
+            ist_ordner = stat.S_ISDIR((await sftp.stat(base)).permissions or 0)
+    except RemoteFilesError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(404, f"nicht lesbar: {path} ({exc})") from exc
+    if not ist_ordner:
+        raise HTTPException(404, f"kein Verzeichnis: {path}")
+
+    async def strom():
+        async with remote_files.sftp_client(name) as sftp:
+            async for teil in zipstrom.zip_strom(zipstrom.sftp_eintraege(sftp, base)):
+                yield teil
+
+    return StreamingResponse(
+        strom(), media_type="application/zip", headers=_attachment(zipstrom.zip_name(base))
     )
 
 

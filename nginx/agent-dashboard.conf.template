@@ -187,6 +187,23 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
+    # Ordner als ZIP (app/zipstrom.py): gepackt wird beim Senden. Ohne Puffer
+    # geht jedes Stück gleich weiter (sonst schriebe nginx bei langsamen
+    # Clients bis zu 1 GB nach proxy_temp im Container); die lange Frist
+    # deckt Pausen ab, in denen das Backend einen großen Unterordner per
+    # SFTP durchgeht, bevor das nächste Byte kommt.
+    location ~ ^/api/(files|remote/[^/]+)/download-ordner$ {
+        proxy_buffering off;
+        proxy_http_version 1.1;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
     # REST-API
     location /api/ {
         proxy_pass http://127.0.0.1:5000;

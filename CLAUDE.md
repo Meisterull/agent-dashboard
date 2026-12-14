@@ -60,6 +60,11 @@ backend/
                            entrypoint.sh in die nginx-Vorlage (nur die zwei
                            Upload-Routen, ohne Zwischenpuffer); Abbruch räumt das
                            Bruchstück weg; multipart `files` geht weiter
+    zipstrom.py            Ordner als ZIP herunterladen (⤓ an der Ordner-Zeile):
+                           gestreamt beim Packen, Workspace (os.walk, GESPERRT an
+                           der Wurzel) und SFTP (readdir); Symlinks nie verfolgt;
+                           Unlesbares → _DOWNLOAD_FEHLER.txt im Archiv; Routen
+                           …/download-ordner, eigene nginx-Location ohne Puffer
     austausch.py           Austausch-Ordner je Maschine (21.09.2026): kopiert per
                            SFTP von Maschine A nach <ordner>/von-<A>/ auf B —
                            am Modell vorbei, also auch Binäres/Großes. Schalter
@@ -257,6 +262,7 @@ cd backend && python -m tests.test_issues_69_76    # Issues #69–#76 (Pflege, T
 cd backend && python -m tests.test_issues_73_80    # Issues #73–#80 (Einstellungen, Profil, Subagenten, Gesundheit, Verbrauchsmeldung, Assistent, Chat-Wahl)
 cd backend && python -m tests.test_leitstand       # Leitstand (#80 B): Kanal, Tunnel, Befehlszeile, Brücke, Post-Zustellung
 cd backend && python -m tests.test_issue_84        # Ordner hochladen: Pfadprüfung, Unterordner, behalten, Remote/Windows, Zustellen
+cd backend && python -m tests.test_zipstrom        # Ordner als ZIP: Inhalt, Strom, Symlinks, gesperrt, Fehlerliste (Workspace + SFTP)
 
 # Ganzer Stack
 docker compose up --build                      # nginx+api+mcp(+tunnel) via supervisord

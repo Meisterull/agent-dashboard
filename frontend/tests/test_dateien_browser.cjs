@@ -97,6 +97,14 @@ const aufrufe = (page) => page.evaluate(() => window.__aufrufe);
   await warte(page, "export.csv");
   pruefe("📥 ist da und zeigt »noch nicht eingerichtet«", await gibtKnopf(page, "Austausch-Ordner einrichten"));
   pruefe("Ordner-Zeile hat kein 📤", !(await sendeKnopf(page, "projekt")));
+  {
+    // Ordner herunterladen: ⤓ auch an der Ordner-Zeile, als ZIP über die Ordner-Route
+    const dl = await page.$$eval("a[data-download]", (as) => as.map((a) => [a.dataset.download, a.getAttribute("href"), a.getAttribute("download")]));
+    const ordner = dl.find(([art, , name]) => art === "dir" && name === "projekt.zip");
+    const datei = dl.find(([art, , name]) => art === "file" && name === "export.csv");
+    pruefe("Ordner-Zeile hat ⤓ als ZIP (…/download-ordner)", !!ordner && /\/api\/remote\/erp\/download-ordner\?path=/.test(ordner[1]), JSON.stringify(dl));
+    pruefe("Datei-Zeile lädt weiter die Datei selbst", !!datei && /\/download\?path=/.test(datei[1]), JSON.stringify(datei));
+  }
   await tippe(page, "Austausch-Ordner einrichten");
   await warte(page, "Austausch-Ordner · erp");
   const vorgabe = await page.$eval("form input", (i) => i.value);
