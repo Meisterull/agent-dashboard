@@ -92,16 +92,27 @@ def pruefe_liste(roh: Any) -> list[dict[str, str]]:
     return out
 
 
-def _lies_datei() -> dict[str, Any]:
+def _lies_datei(streng: bool = False) -> dict[str, Any]:
+    """`streng` (zum Speichern, Bug-Hunt M22): eine kaputte Datei ist ein
+    Fehler statt {} — sonst überschrieb das nächste Speichern die Projekte
+    ALLER anderen Verbindungen."""
     if not PROJEKTE_YAML.exists():
         return {}
     import yaml
 
     try:
         daten = yaml.safe_load(PROJEKTE_YAML.read_text(encoding="utf-8")) or {}
-    except (yaml.YAMLError, OSError):
+    except (yaml.YAMLError, OSError, ValueError) as exc:
+        if streng:
+            raise ProjektFehler(f"projekte.yaml nicht lesbar ({exc}) — bitte zuerst "
+                                "von Hand reparieren") from exc
         return {}
-    return daten if isinstance(daten, dict) else {}
+    if not isinstance(daten, dict):
+        if streng:
+            raise ProjektFehler("projekte.yaml: oberste Ebene ist kein Mapping — bitte "
+                                "zuerst von Hand reparieren")
+        return {}
+    return daten
 
 
 def lade_alle() -> dict[str, list[dict[str, str]]]:
@@ -137,7 +148,7 @@ def speichere(verbindung: str, liste: Any) -> list[dict[str, str]]:
     import yaml
 
     sauber = pruefe_liste(liste)
-    daten = _lies_datei()
+    daten = _lies_datei(streng=True)
     if sauber:
         daten[verbindung] = sauber
     else:

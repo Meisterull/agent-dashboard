@@ -98,12 +98,16 @@ def list_dir(relpath: str = "") -> dict[str, Any]:
         if base == WORKSPACE and child.name in GESPERRT:
             continue
         is_dir = child.is_dir()
+        try:
+            groesse = None if is_dir else child.stat().st_size
+        except OSError:  # Bug-Hunt N1: toter Link ließ das ganze Listing 500 werfen
+            groesse = None
         entries.append(
             {
                 "name": child.name,
                 "path": str(child.relative_to(WORKSPACE)),
                 "type": "dir" if is_dir else "file",
-                "size": None if is_dir else child.stat().st_size,
+                "size": groesse,
             }
         )
     rel = str(base.relative_to(WORKSPACE)) if base != WORKSPACE else ""
@@ -290,6 +294,9 @@ def upload_ziel(rel_dir: str, filename: str, relpath: str | None = None) -> Path
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "upload"
     dest = base / safe_name
+    if dest.is_symlink():
+        # Bug-Hunt M24: geschrieben wurde DURCH den Link — auch nach außerhalb
+        raise FilesError(f"Symlink am Ziel: {dest.relative_to(WORKSPACE)}")
     if dest.relative_to(WORKSPACE).parts[0] in GESPERRT:
         # Review N: ein Upload in die Workspace-Wurzel konnte chat.db
         # oder keys/ überschreiben — _safe prüfte nur das Zielverzeichnis.
@@ -410,6 +417,11 @@ def suche(relpath: str, q: str, inhalt: bool = False,
                 "size": None,
             }
             if inhalt:
+                # Bug-Hunt M23: einem Link folgte read_bytes aus dem Workspace
+                # hinaus (bzw. nach keys/) — mit wiederholten Suchbegriffen ließ
+                # sich so z. B. ein privater Schlüssel zeilenweise auslesen
+                if p.is_symlink():
+                    continue
                 try:
                     st = p.stat()
                 except OSError:

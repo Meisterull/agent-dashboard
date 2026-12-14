@@ -74,9 +74,14 @@ class _Session:
         self.neuzeichnen = False               # nach Reattach: Resize-Wackler fällig
         self.cols: int | None = None           # zuletzt gesetzte Größe — gleiche Größe
         self.rows: int | None = None           # heißt: kein SIGWINCH, kein Neuzeichnen
+        self.stuecke = 0                       # je angehängtem Stück +1 (Replay-Nachtrag, M12)
 
 
 _sessions: dict[str, _Session] = {}
+# Aufbau je Schlüssel nacheinander (Bug-Hunt M13): zwei WebSockets mit
+# derselben sid bauten sonst beide eine SSH-Verbindung auf; die zweite
+# verdrängte die erste aus dem Dict, deren Shell lief unsichtbar weiter.
+_aufbau: dict[str, asyncio.Lock] = {}
 
 
 # ANSI-/Steuersequenzen für die Klartext-Ansicht des Replay-Puffers entfernen
@@ -136,6 +141,7 @@ async def hole_verlauf(agent_name: str, sid: str) -> str | None:
 
 def _buffer_append(sess: _Session, data: str) -> None:
     sess.buffer.append(data)
+    sess.stuecke += 1
     sess.buf_len += len(data)
     while sess.buf_len > BUFFER_LIMIT and sess.buffer:
         sess.buf_len -= len(sess.buffer.popleft())
@@ -150,7 +156,8 @@ async def _kill(sess: _Session, notify: bool = True, tmux_auch: bool = False) ->
     ist schon weg; die Sitzung dann zu killen wäre Datenverlust.
     """
     sess.closed = True
-    _sessions.pop(sess.key, None)
+    if _sessions.get(sess.key) is sess:  # nie eine Nachfolgerin austragen (M13)
+        _sessions.pop(sess.key, None)
     if sess.expire_task:
         sess.expire_task.cancel()
     if tmux_auch and sess.projekt and sess.tmux:
@@ -283,94 +290,106 @@ async def bridge(websocket, agent_name: str) -> None:
 
     sid = websocket.query_params.get("sid") or uuid.uuid4().hex
     key = f"{agent_name}:{sid}"
-    sess = _sessions.get(key)
+    async with _aufbau.setdefault(key, asyncio.Lock()):
+        sess = _sessions.get(key)
 
-    if sess and not sess.closed:
-        # Reattach: Expiry stoppen, evtl. alten Client rauswerfen, Puffer nachspielen
-        if sess.expire_task:
-            sess.expire_task.cancel()
-        old, sess.ws = sess.ws, None
-        if old is not None:
+        if sess and not sess.closed:
+            # Reattach: Expiry stoppen, evtl. alten Client rauswerfen, Puffer nachspielen
+            if sess.expire_task:
+                sess.expire_task.cancel()
+            old, sess.ws = sess.ws, None
+            if old is not None:
+                try:
+                    await old.close(code=4000)
+                except Exception:
+                    pass
+            # Schnappschuss VOR dem Senden (N10): _pump hängt nebenher an und
+            # verwirft links, sobald BUFFER_LIMIT greift — mit laufendem Index
+            # würden dabei Stücke übersprungen oder doppelt gesendet.
+            # Projekt-Terminal: kein Replay — tmux zeichnet beim Anhängen selbst,
+            # und der Rohstrom passte nach einem Browser-Neustart ohnehin nicht
+            # mehr zur neuen Breite. Der Wackler unten holt den Bildschirm.
+            schnappschuss = [] if sess.projekt else list(sess.buffer)
+            gesendet_bis = sess.stuecke
             try:
-                await old.close(code=4000)
+                for teil in schnappschuss:
+                    await websocket.send_text(teil)
+                # Bug-Hunt M12: was _pump WÄHREND des Nachspielens las, liegt im
+                # Puffer, ging aber an niemanden (sess.ws ist noch None). Nachtragen,
+                # bis nichts Neues mehr kam — die Übergabe an _pump unten passiert
+                # dann ohne await dazwischen, es kann nichts mehr durchrutschen.
+                while not sess.projekt and sess.stuecke > gesendet_bis:
+                    neu = min(sess.stuecke - gesendet_bis, len(sess.buffer))
+                    stand = sess.stuecke
+                    for teil in list(sess.buffer)[len(sess.buffer) - neu:]:
+                        await websocket.send_text(teil)
+                    gesendet_bis = stand
             except Exception:
-                pass
-        # Schnappschuss VOR dem Senden (N10): _pump hängt nebenher an und
-        # verwirft links, sobald BUFFER_LIMIT greift — mit laufendem Index
-        # würden dabei Stücke übersprungen oder doppelt gesendet.
-        # Projekt-Terminal: kein Replay — tmux zeichnet beim Anhängen selbst,
-        # und der Rohstrom passte nach einem Browser-Neustart ohnehin nicht
-        # mehr zur neuen Breite. Der Wackler unten holt den Bildschirm.
-        schnappschuss = [] if sess.projekt else list(sess.buffer)
-        try:
-            for teil in schnappschuss:
-                await websocket.send_text(teil)
-        except Exception:
-            # Replay gescheitert (Client schon wieder weg): Verfallsuhr wieder
-            # anwerfen, sonst bleibt die Session ohne Client unsterblich (N10).
-            if not sess.closed:
-                sess.detached_at = time.time()
-                if sess.expire_task:
-                    sess.expire_task.cancel()
-                sess.expire_task = asyncio.create_task(_expire_later(sess))
-            return
-        sess.ws = websocket
-        sess.detached_at = None
-        sess.neuzeichnen = True
-    else:
-        conn_cfg = _agent_connection(agent_name)
-        if not conn_cfg or not conn_cfg.get("host"):
-            await websocket.send_text(f"\r\n[Keine SSH-Konfiguration für '{agent_name}']\r\n")
-            await websocket.close(code=4404)
-            return
-
-        projekt = None
-        if projekte.ist_projekt_sid(sid):
-            projekt = projekte.finde(agent_name, projekte.projekt_name_aus_sid(sid))
-            if projekt is None:
-                await websocket.send_text(
-                    f"\r\n[Kein Projekt '{projekte.projekt_name_aus_sid(sid)}' für '{agent_name}' — "
-                    "unter + → Projekte anlegen]\r\n"
-                )
+                # Replay gescheitert (Client schon wieder weg): Verfallsuhr wieder
+                # anwerfen, sonst bleibt die Session ohne Client unsterblich (N10).
+                if not sess.closed:
+                    sess.detached_at = time.time()
+                    if sess.expire_task:
+                        sess.expire_task.cancel()
+                    sess.expire_task = asyncio.create_task(_expire_later(sess))
+                return
+            sess.ws = websocket
+            sess.detached_at = None
+            sess.neuzeichnen = True
+        else:
+            conn_cfg = _agent_connection(agent_name)
+            if not conn_cfg or not conn_cfg.get("host"):
+                await websocket.send_text(f"\r\n[Keine SSH-Konfiguration für '{agent_name}']\r\n")
                 await websocket.close(code=4404)
                 return
 
-        # Container-Shell (Issue #49): sid "c:docker:<name>" / "c:lxc:<vmid>".
-        container_befehl = None
-        if sid.startswith("c:"):
-            from app import container  # spät: container → remote_files → ssh_bridge
+            projekt = None
+            if projekte.ist_projekt_sid(sid):
+                projekt = projekte.finde(agent_name, projekte.projekt_name_aus_sid(sid))
+                if projekt is None:
+                    await websocket.send_text(
+                        f"\r\n[Kein Projekt '{projekte.projekt_name_aus_sid(sid)}' für '{agent_name}' — "
+                        "unter + → Projekte anlegen]\r\n"
+                    )
+                    await websocket.close(code=4404)
+                    return
 
+            # Container-Shell (Issue #49): sid "c:docker:<name>" / "c:lxc:<vmid>".
+            container_befehl = None
+            if sid.startswith("c:"):
+                from app import container  # spät: container → remote_files → ssh_bridge
+
+                try:
+                    container_befehl = container.shell_befehl(agent_name, sid)
+                except container.ContainerFehler as exc:
+                    await websocket.send_text(f"\r\n[{exc}]\r\n")
+                    await websocket.close(code=4404)
+                    return
+
+            tmux = False
             try:
-                container_befehl = container.shell_befehl(agent_name, sid)
-            except container.ContainerFehler as exc:
-                await websocket.send_text(f"\r\n[{exc}]\r\n")
+                conn = await connect_ssh(conn_cfg)
+                if container_befehl is not None:
+                    proc = await conn.create_process(
+                        container_befehl, term_type="xterm-256color", term_size=(80, 24)
+                    )
+                elif projekt is None:
+                    proc = await conn.create_process(term_type="xterm-256color", term_size=(80, 24))
+                else:
+                    befehl, tmux = await _projekt_start(conn, projekt, agent_name)
+                    proc = await conn.create_process(
+                        befehl, term_type="xterm-256color", term_size=(80, 24)
+                    )
+            except Exception as exc:  # noqa: BLE001
+                await websocket.send_text(f"\r\n[SSH-Verbindung fehlgeschlagen: {exc}]\r\n")
                 await websocket.close(code=4404)
                 return
 
-        tmux = False
-        try:
-            conn = await connect_ssh(conn_cfg)
-            if container_befehl is not None:
-                proc = await conn.create_process(
-                    container_befehl, term_type="xterm-256color", term_size=(80, 24)
-                )
-            elif projekt is None:
-                proc = await conn.create_process(term_type="xterm-256color", term_size=(80, 24))
-            else:
-                befehl, tmux = await _projekt_start(conn, projekt, agent_name)
-                proc = await conn.create_process(
-                    befehl, term_type="xterm-256color", term_size=(80, 24)
-                )
-        except Exception as exc:  # noqa: BLE001
-            await websocket.send_text(f"\r\n[SSH-Verbindung fehlgeschlagen: {exc}]\r\n")
-            await websocket.close(code=4404)
-            return
-
-        sess = _Session(key, agent_name, sid, conn, proc)
-        sess.projekt, sess.tmux = projekt, tmux
-        _sessions[key] = sess
-        sess.ws = websocket
-        sess.pump_task = asyncio.create_task(_pump(sess))
+            sess = _Session(key, agent_name, sid, conn, proc)
+            sess.projekt, sess.tmux = projekt, tmux
+            _sessions[key] = sess
+            sess.ws = websocket
+            sess.pump_task = asyncio.create_task(_pump(sess))
 
     try:
         while True:

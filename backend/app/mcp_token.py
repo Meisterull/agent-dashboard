@@ -62,7 +62,13 @@ def erwarteter_token(name: str) -> str | None:
 def _gesperrt(name: str) -> bool:
     jetzt = time.monotonic()
     versuche = [t for t in _FEHLVERSUCHE.get(name, []) if jetzt - t < _ZEITFENSTER]
-    _FEHLVERSUCHE[name] = versuche
+    # Bug-Hunt M28: nur zurückschreiben, wenn es etwas zu merken gibt — sonst
+    # legte JEDE Anfrage einen Eintrag an, und der Deckel in _fehlversuch
+    # (der nur bei neuen Namen greift) kam nie zum Zug
+    if versuche:
+        _FEHLVERSUCHE[name] = versuche
+    else:
+        _FEHLVERSUCHE.pop(name, None)
     return len(versuche) >= _SPERRE_AB
 
 

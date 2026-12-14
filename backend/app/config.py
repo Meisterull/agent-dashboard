@@ -172,16 +172,36 @@ def ist_erlaubtes_ext_ziel(ziel: str | None) -> bool:
     return ziel in erlaubte_ext_ziele()
 
 
-def _yaml_agents(path: Path) -> list[dict[str, Any]]:
+class ConfigFehler(ValueError):
+    """Konfigurationsdatei lässt sich nicht sicher fortschreiben."""
+
+
+def _yaml_agents(path: Path, streng: bool = False) -> list[dict[str, Any]]:
+    """Agenten-Liste einer YAML-Datei. Lesend tolerant: kaputt → [] (N6:
+    auch eine Liste statt eines Mappings oder Einträge, die keine Mappings
+    sind — sonst 500 in allen Verbindungs-Routen). `streng` zum Schreiben
+    (Bug-Hunt M22): eine kaputte Datei wirft, statt beim Speichern als leer
+    zu gelten und alle anderen Verbindungen zu überschreiben."""
     if not path.exists():
         return []
     try:
         import yaml  # PyYAML; nur hier importiert, damit fehlend nicht alles bricht
 
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except Exception:
+    except Exception as exc:
+        if streng:
+            raise ConfigFehler(f"{path.name} nicht lesbar ({exc}) — bitte zuerst "
+                               "von Hand reparieren") from exc
         return []
-    return list(data.get("agents", []) or [])
+    liste = data.get("agents", []) if isinstance(data, dict) else None
+    if not isinstance(liste, list) and liste is not None:
+        liste = None
+    if liste is None and not isinstance(data, dict):
+        if streng:
+            raise ConfigFehler(f"{path.name}: oberste Ebene ist kein Mapping — bitte "
+                               "zuerst von Hand reparieren")
+        return []
+    return [a for a in (liste or []) if isinstance(a, dict)]
 
 
 # --- Agenten-Einstellungen aus dem Dashboard (Issue #73) --------------------
@@ -299,7 +319,7 @@ def add_ui_connection(
     Kontakt still gemerkt, sondern erst nach der Bestätigung im Assistenten."""
     import yaml
 
-    agents = _yaml_agents(AGENTS_UI_YAML)
+    agents = _yaml_agents(AGENTS_UI_YAML, streng=True)
     verbindung = {
         "type": "ssh",
         "host": host,
@@ -335,7 +355,7 @@ def add_ui_token_connection(name: str, token_file: str, description: str = "") -
     sich selbst über HTTPS meldet (Windows-Notebook, Rechner hinter NAT)."""
     import yaml
 
-    agents = _yaml_agents(AGENTS_UI_YAML)
+    agents = _yaml_agents(AGENTS_UI_YAML, streng=True)
     agents.append({
         "name": name,
         "description": description or "meldet sich selbst über HTTPS (über das Dashboard angelegt)",
@@ -357,7 +377,7 @@ def setze_ui_mcp_port(name: str, port: int) -> bool:
     Verbindung in agents_ui.yaml (handgepflegte bleiben tabu)."""
     import yaml
 
-    agents = _yaml_agents(AGENTS_UI_YAML)
+    agents = _yaml_agents(AGENTS_UI_YAML, streng=True)
     ziel = next((a for a in agents if a.get("name") == name
                  and (a.get("connection") or {}).get("type") == "ssh"), None)
     if ziel is None:
@@ -376,7 +396,7 @@ def remove_ui_connection(name: str) -> dict[str, Any] | None:
     """UI-verwaltete Verbindung entfernen; liefert den entfernten Eintrag."""
     import yaml
 
-    agents = _yaml_agents(AGENTS_UI_YAML)
+    agents = _yaml_agents(AGENTS_UI_YAML, streng=True)
     removed = next((a for a in agents if a.get("name") == name), None)
     if removed is None:
         return None

@@ -129,6 +129,7 @@ from app.files import (
 from app.remote_files import RemoteFilesError
 from app import austausch, erinnerungen, freigaben, geheimnisse, liegezeit, zustellung, zwischenspeicher
 from app import pakete, tagesbericht, vorgaenge
+from app import config as _config
 from app import container
 from app import agent_einstellungen
 from app import profil
@@ -149,6 +150,12 @@ WORKSPACE = Path(os.environ.get("WORKSPACE_DIR", "/workspace"))
 MAILBOXES = WORKSPACE / "mailboxes"
 
 app = FastAPI(title="agent-dashboard", version="0.1.0")
+
+
+@app.exception_handler(_config.ConfigFehler)
+async def _config_fehler(_request: Request, exc: Exception) -> JSONResponse:
+    """Bug-Hunt M22: kaputte agents_ui.yaml — ablehnen statt überschreiben."""
+    return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
 @app.on_event("startup")
@@ -777,11 +784,13 @@ def _read_jsons(folder: Path) -> list[dict[str, Any]]:
     if folder.exists():
         for p in sorted(folder.glob("*.json")):
             try:
-                out.append(json.loads(p.read_text(encoding="utf-8")))
+                obj = json.loads(p.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 # Review N: EINE nicht-UTF-8-Datei ließ sonst /api/agents/*,
                 # /api/questions … mit 500 antworten — Panel tot für alle.
                 continue
+            if isinstance(obj, dict):  # Bug-Hunt M8: `[]`/`null` ebenso
+                out.append(obj)
     return out
 
 
@@ -865,6 +874,33 @@ async def agent_ereignisse(name: str, request: Request, limit: int = 50,
         ereignisse.lies, MAILBOXES, name, max(1, min(int(limit), 500)), vor, seit, arten,
         probleme, ohne_routine)
     return _etag_antwort(request, daten)
+
+
+@app.get("/api/agents/{name}/inbox-task/{task_id}")
+async def agent_inbox_task(name: str, task_id: str) -> dict:
+    """Ein offener Task UNGEKÜRZT (Bug-Hunt N9): die Liste trägt die
+    Anweisung nur angeschnitten, die Inbox-Karte zeigte sie aber, als wäre sie
+    vollständig. Gesucht in inbox/ und .processing/."""
+    base = _agent_base(name)
+    task_id = _geprüfte_id(task_id, "Task-ID")
+
+    def suche() -> dict | None:
+        for ordner in (base / "inbox", base / "inbox" / ".processing"):
+            direkt = ordner / f"{task_id}.json"
+            kandidaten = [direkt] if direkt.exists() else sorted(ordner.glob("*.json"))
+            for p in kandidaten:
+                try:
+                    env = json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(env, dict) and env.get("task_id") == task_id:
+                    return env
+        return None
+
+    gefunden = await asyncio.to_thread(suche)
+    if gefunden is None:
+        raise HTTPException(404, f"Task {task_id} liegt nicht (mehr) in der Inbox.")
+    return gefunden
 
 
 @app.get("/api/agents/{name}/outbox/{task_id}")
@@ -1739,6 +1775,15 @@ async def chat_stream(body: ChatIn) -> StreamingResponse:
                         "stufe_ignoriert": bool(result.get("reasoning_ignoriert")),
                     }
                 )
+        except BaseException as exc:
+            # Bug-Hunt M9: ein Fehler VOR dem inneren try (chat_store.load bei
+            # gesperrter DB, Abbruch beim Herunterfahren) ließ den Browser ewig
+            # „denkt…“ zeigen — gen() bekam nie ein Schluss-Ereignis. Kam schon
+            # eines, liest diese zweite Meldung niemand mehr: unschädlich.
+            queue.put_nowait({"type": "error", "session_id": session_id,
+                              "detail": "Orchestrator-Fehler: "
+                                        + (str(llm.fehler_kern(exc)) or type(exc).__name__)})
+            raise
         finally:
             _stream_abbruch.pop(stream_id, None)
 
@@ -2431,6 +2476,9 @@ async def connection_create(body: ConnectionIn) -> dict:
 
     if not _CONN_NAME_RE.match(body.name):
         raise HTTPException(400, "Name: nur Buchstaben/Zahlen/_/-, max. 32 Zeichen")
+    # vor dem Schlüssel-Erzeugen: eine kaputte agents_ui.yaml lehnt das
+    # Speichern ohnehin ab (M22) — dann auch keine verwaisten Schlüssel
+    _config._yaml_agents(_config.AGENTS_UI_YAML, streng=True)
     if any(a.get("name") == body.name for a in load_agents_full()):
         raise HTTPException(400, f"Verbindung '{body.name}' existiert schon")
     if body.private_key:

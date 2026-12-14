@@ -482,12 +482,18 @@ def projekt_workdir(basis: Path, projekt) -> tuple[Path | None, str | None]:
     if projekt is None or not str(projekt).strip():
         return basis, None
     projekt = str(projekt).strip()
-    ziel = (basis / projekt).resolve()
-    basis_r = basis.resolve()
-    if ziel != basis_r and basis_r not in ziel.parents:
-        return None, (f"project {projekt!r} verlässt das Arbeitsverzeichnis "
-                      f"{basis} — abgelehnt")
-    if not ziel.is_dir():
+    # Bug-Hunt M4: Nullbyte (ValueError) bzw. überlanger Name (OSError) ließen
+    # den Watcher abstürzen bzw. endlos neu versuchen — jetzt scheitert der Task.
+    try:
+        ziel = (basis / projekt).resolve()
+        basis_r = basis.resolve()
+        if ziel != basis_r and basis_r not in ziel.parents:
+            return None, (f"project {projekt!r} verlässt das Arbeitsverzeichnis "
+                          f"{basis} — abgelehnt")
+        ist_ordner = ziel.is_dir()
+    except (ValueError, OSError) as exc:
+        return None, f"project {projekt!r} ist kein gültiger Pfad ({exc})"
+    if not ist_ordner:
         vorhanden = unterverzeichnisse(basis)
         return None, (f"project-Verzeichnis fehlt auf dem Agenten-PC: {ziel} "
                       f"(project {projekt!r} unterhalb von {basis})"
@@ -1392,8 +1398,13 @@ def kontext_fenster(modell: "str | None") -> "int | None":
         return KONTEXT_FENSTER_1M
     if "haiku" in name:
         return KONTEXT_FENSTER_200K
-    m = re.search(r"(opus|sonnet|fable|mythos)[-_ ]?(\d+)(?:[-_.](\d+))?", name)
+    # Versionsnummern sind ein- bis zweistellig — ein Datumsanhang
+    # („-20250514“) ist keine (Bug-Hunt M5)
+    m = re.search(r"(opus|sonnet|fable|mythos)[-_ ]?(\d{1,2})(?!\d)(?:[-_.](\d{1,2})(?!\d))?", name)
     if not m:
+        # alte Namensform „claude-3-5-sonnet-…“: alle 200k
+        if re.search(r"claude-\d", name) and re.search(r"opus|sonnet", name):
+            return KONTEXT_FENSTER_200K
         return None
     familie, haupt, neben = m.group(1), int(m.group(2)), int(m.group(3) or 0)
     if haupt >= 5 or familie in ("fable", "mythos"):
@@ -1735,9 +1746,12 @@ def unbeantwortete_fragen(inbox: Path, claimed: Path) -> list[dict]:
     in .processing/; Antworten liegen als kind=answer in Inbox/Archiv."""
     try:
         env = json.loads(claimed.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):  # Bug-Hunt M3: auch Rechte/Nicht-UTF-8
         return []
-    fragen = [f for f in env.get("open_questions") or [] if f.get("id")]
+    if not isinstance(env, dict):
+        return []
+    fragen = [f for f in env.get("open_questions") or []
+              if isinstance(f, dict) and f.get("id")]
     if not fragen:
         return []
     beantwortet = set()
@@ -1747,9 +1761,9 @@ def unbeantwortete_fragen(inbox: Path, claimed: Path) -> list[dict]:
         for p in ordner.glob("*.json"):
             try:
                 e = json.loads(p.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
+            except (OSError, ValueError):  # weg archiviert, unlesbar, Nicht-UTF-8
                 continue
-            if e.get("kind") == "answer" and e.get("reply_to"):
+            if isinstance(e, dict) and e.get("kind") == "answer" and e.get("reply_to"):
                 beantwortet.add(e["reply_to"])
     return [f for f in fragen if f["id"] not in beantwortet]
 
@@ -2819,7 +2833,9 @@ def inbox_tasks(inbox: Path) -> list[Path]:
     for pfad in inbox.glob("*.json"):
         try:
             env = json.loads(pfad.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Bug-Hunt M2: auch ein Nicht-UTF-8-Byte — sonst starb der
+            # Watcher daran, bei jedem Neustart wieder.
             # Review N: unparsbare Task-Datei verschwand lautlos für immer in
             # der Inbox (pflege fasst Tasks nicht an, das UI zeigte nichts).
             # Nach .failed verschieben macht sie sichtbar und beendet die Schleife.
@@ -2882,8 +2898,10 @@ def process_once(inbox: Path, processing: Path, outbox: Path,
                 continue
             try:
                 task = json.loads(claimed.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError):
                 continue  # nächster Tick
+            if not isinstance(task, dict):
+                continue
 
             # Anspruch stempeln (Review P0-2): os.replace erhält die mtime, und
             # requeue_stale misst ohne `claimed_at` ab Dateialter — ein Task mit

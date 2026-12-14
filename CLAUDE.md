@@ -217,6 +217,7 @@ cd frontend && node tests/test_fenstersichtbar.mjs  # Fenster ein-/ausblenden (#
 cd frontend && node tests/test_maus.mjs            # Terminal-Maus (#68): Abfänger gegen ein nachgebautes xterm
 cd frontend && node tests/test_rollentext.mjs      # Rollen-Dialog (#72): effort-Zeile im Frontmatter lesen/setzen
 cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennung Modell · Stufe, soll/ist
+cd frontend && node tests/test_bughunt.mjs         # Bug-Hunt Runde 2: Strg+ß, Sprachabgleich im Privatmodus, fittenOhneSprung
 # Im echten Browser (Prüfstand ohne Backend/Login, ?panel=… wählt den Teil) —
 # Aufruf steht im Kopf der Testdatei; Handy-Format + Touch-Emulation:
 #   tests/test_workspace_browser.cjs  Fensteranordnung (#24)
@@ -263,6 +264,7 @@ cd backend && python -m tests.test_issues_73_80    # Issues #73–#80 (Einstellu
 cd backend && python -m tests.test_leitstand       # Leitstand (#80 B): Kanal, Tunnel, Befehlszeile, Brücke, Post-Zustellung
 cd backend && python -m tests.test_issue_84        # Ordner hochladen: Pfadprüfung, Unterordner, behalten, Remote/Windows, Zustellen
 cd backend && python -m tests.test_zipstrom        # Ordner als ZIP: Inhalt, Strom, Symlinks, gesperrt, Fehlerliste (Workspace + SFTP)
+cd backend && python -m tests.test_bughunt_runde2  # Bug-Hunt 22.10., Runde 2: M2–M29, N1–N11 (je Test der Name aus dem Bericht)
 
 # Ganzer Stack
 docker compose up --build                      # nginx+api+mcp(+tunnel) via supervisord
@@ -968,9 +970,16 @@ mit Bewertung ≤ 3 ungeprüft. Gefixt in Runde 1 (Tests `tests/test_bughunt_202
   wenn er ein Link ist; `delete` hängt Links nur aus.
 - **Chat-Anhänge** scheiterten immer („kein Verzeichnis: uploads/chat/<Datum>") — niemand legte den
   Tagesordner an. `upload_ziel` legt fehlende Zielordner jetzt an (Datei an der Stelle bleibt Fehler).
-Offen aus dem Bericht: 29 MITTEL (u. a. Watcher-Abstürze an kaputten Dateien, Geister-Mailbox via
-`answer reply_to`, Symlink-Leaks in `files.suche`/`upload_ziel`, BOM in Rollen-Dateien, Reattach-Lücke
-in ssh_bridge, Reload-Schleife im Privatmodus) und 11 NIEDRIG.
+Runde 2 (14.12.2026): alle übrigen Funde M2–M29 und N1–N11 gefixt — M11 und M27 waren schon
+nebenbei erledigt. Tests `tests/test_bughunt_runde2.py` (M8/M9 nur mit FastAPI, also im Container),
+dazu in `test_mcp_tools` (M10), `test_mcp_send_file` (N4), `test_ssh_bridge` (M12/M13), `test_suche`
+(N2/N3) und `frontend/tests/test_bughunt.mjs` (M25/M26/N11). Ohne Test, nur gelesen: M15 (Automatik
+„Aus" während „startet"), M29 (Chat-Wechsel beim Upload), N8/N9 (Agenten-Panel), N5 (make_cert.sh,
+von Hand durchgespielt). Merker daraus: Ereignis-Log sperrt Anhängen/Rotieren über
+`.ereignisse.jsonl.lock` (NICHT den Mailbox-Lock — schreibe läuft unter ihm); JSONL nur an `\n`
+trennen; Schreib-Pfade für agents_ui/projekte/zeitplaene lesen streng (kaputt → ablehnen, 409);
+Remote-Suche erkennt GNU-find in der System-Probe (`SYSTEM_PROBE`), Inhaltssuche mit `grep --null`.
+Ungeprüft aus dem Bericht bleiben die 144 Verdachte mit Bewertung ≤ 3.
 
 ## Gotchas
 

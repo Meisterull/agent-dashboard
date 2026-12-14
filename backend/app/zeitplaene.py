@@ -73,6 +73,8 @@ def lade_plaene() -> tuple[list[dict[str, Any]], str | None]:
         import yaml  # lazy wie in config.py
 
         data = yaml.safe_load(ZEITPLAENE_YAML.read_text(encoding="utf-8")) or {}
+        if not isinstance(data, dict):
+            return [], "zeitplaene.yaml nicht lesbar: oberste Ebene ist kein Mapping"
         plaene = [p for p in (data.get("plaene", []) or []) if isinstance(p, dict)]
         # Milde Normalisierung (Review P1-4): handgepflegtes YAML darf
         # `tage:` leer lassen — `None` statt Liste crashte das Frontend.
@@ -155,7 +157,13 @@ def speichere_plaene(plaene: list[dict[str, Any]]) -> list[dict[str, Any]]:
     doppelt = {n for n in namen if namen.count(n) > 1}
     if doppelt:
         raise ZeitplanFehler(f"doppelte Plan-Namen: {', '.join(sorted(doppelt))}")
-    alt, _ = lade_plaene()
+    alt, fehler = lade_plaene()
+    if fehler:
+        # Bug-Hunt M22: die kaputte Datei lieferte [] — Speichern überschrieb
+        # dann alle anderen Pläne samt `letzter_lauf` (Pläne mit `nachholen`
+        # feuerten sofort erneut). Erst von Hand reparieren.
+        raise ZeitplanFehler(f"{fehler} — bitte zuerst von Hand reparieren, "
+                             "sonst gingen beim Speichern die übrigen Pläne verloren")
     letzter = {p.get("name"): p.get("letzter_lauf") for p in alt}
     for p in sauber:
         p.pop("letzter_lauf", None)

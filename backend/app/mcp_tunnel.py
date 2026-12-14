@@ -67,12 +67,20 @@ def _load_ssh_agents() -> dict[str, dict[str, Any]]:
         key_file = conn.get("key_file")
         if not key_file or not Path(key_file).exists():
             continue  # Platzhalter ohne Secret -> kein Tunnel, kein Fehlerspam
+        try:
+            port = int(conn.get("port", 22))
+            remote_port = int(conn.get("mcp_port", REMOTE_PORT_DEFAULT))
+        except (TypeError, ValueError):
+            # Bug-Hunt M17: `port: null` / `mcp_port: "neun"` ließ den ganzen
+            # Tunnel-Dienst sterben — alle anderen Agenten gleich mit
+            print(f"[mcp-tunnel] {name}: ungültiger port/mcp_port — übersprungen", flush=True)
+            continue
         out[name] = {
             "host": conn["host"],
-            "port": int(conn.get("port", 22)),
+            "port": port,
             "user": conn.get("user"),
             "key_file": key_file,
-            "remote_port": int(conn.get("mcp_port", REMOTE_PORT_DEFAULT)),
+            "remote_port": remote_port,
             "ziel_port": port_map.get(name),
         }
     # Leitstand (Issue #80 B): ein ZWEITER Tunnel auf die Leitstand-Maschine,

@@ -52,6 +52,10 @@ export const getEreignisse = (name, { limit = 50, vor, probleme, ohneRoutine } =
 // Monatsarchiv einer Mailbox + belegter Platz (Issue #60)
 export const getAgentArchiv = (name, limit = 50) =>
   jget(`/api/agents/${encodeURIComponent(name)}/archiv?limit=${limit}`);
+export const getInboxTask = (name, taskId) =>
+  jget(
+    `/api/agents/${encodeURIComponent(name)}/inbox-task/${encodeURIComponent(taskId)}`,
+  );
 export const getOutboxEintrag = (name, taskId) =>
   jget(
     `/api/agents/${encodeURIComponent(name)}/outbox/${encodeURIComponent(taskId)}`,

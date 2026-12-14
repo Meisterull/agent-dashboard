@@ -110,6 +110,25 @@ def test_fachfehler_als_wert() -> None:
     print("OK test_fachfehler_als_wert")
 
 
+def test_ereignis_erst_nach_der_uebergabe() -> None:
+    """Bug-Hunt N4: ein erfundener `source` auf dem freien Kanal legte einen
+    Mailbox-Ordner an und meldete im Ereignis-Log eine Übergabe, die gleich
+    darauf scheiterte."""
+    ws, mcp_server, _ = _aufbau()
+    try:
+        t = _tools(mcp_server)
+        r = t["send_file"](to="deverp", paths=["x.txt"], source="erfunden")
+        assert r.get("error"), r
+        assert not (ws / "mailboxes" / "erfunden").exists(), "Geister-Mailbox angelegt"
+        ok = t["send_file"](to="deverp", paths=["export/kunden.csv"], source="erp")
+        assert "error" not in ok, ok
+        log = (ws / "mailboxes" / "erp" / "ereignisse.jsonl").read_text(encoding="utf-8")
+        assert '"send_file"' in log and "1 Datei(en) an deverp" in log, log
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+    print("OK test_ereignis_erst_nach_der_uebergabe")
+
+
 def test_allowlist_und_token_grundmenge() -> None:
     ws, mcp_server, _ = _aufbau()
     try:
@@ -127,4 +146,5 @@ if __name__ == "__main__":
     test_freier_kanal_braucht_source()
     test_fachfehler_als_wert()
     test_allowlist_und_token_grundmenge()
+    test_ereignis_erst_nach_der_uebergabe()
     print("alle send_file-Tests grün")

@@ -146,12 +146,12 @@ class TestRemoteSuche(unittest.TestCase):
     def test_posix_namen_und_quoting(self):
         conn = self._umgebung()
         conn.antworten = [
-            (b"Linux\n", b""),  # uname
+            (b"Linux\nd", b""),  # uname + find kann -printf
             ("d\t0\t/home/agent/proj/logs\nf\t36\t/home/agent/proj/logs/fehler.log\n"
              "f\t3\t/home/agent/proj/Fehler Übersicht.txt\n".encode("utf-8"), b""),
         ]
         erg = self._lauf(rf.suche("erp", "", "a'b$(x) fehler"))
-        self.assertEqual(conn.befehle[0], "uname -s")
+        self.assertEqual(conn.befehle[0], rf.SYSTEM_PROBE)
         find = conn.befehle[1]
         # Suchbegriff und Pfad stehen NUR shell-quotiert im Befehl
         self.assertIn(shlex.quote("*a'b$(x) fehler*"), find)
@@ -166,14 +166,14 @@ class TestRemoteSuche(unittest.TestCase):
         # Betriebssystem ist je Verbindung gemerkt: kein zweites uname
         conn.antworten = [(b"", b"")]
         self._lauf(rf.suche("erp", "", "x"))
-        self.assertEqual(conn.befehle.count("uname -s"), 1)
+        self.assertEqual(conn.befehle.count(rf.SYSTEM_PROBE), 1)
 
     def test_posix_inhalt_und_gekuerzt(self):
         conn = self._umgebung()
-        zeilen = "".join(f"/home/agent/f{i}.txt:{i + 1}:  Fehler-String {i}\n" for i in range(3))
-        conn.antworten = [(b"Linux\n", b""), (zeilen.encode(), b"")]
+        zeilen = "".join(f"/home/agent/f{i}.txt\0{i + 1}:  Fehler-String {i}\n" for i in range(3))
+        conn.antworten = [(b"Linux\nd", b""), (zeilen.encode(), b"")]
         erg = self._lauf(rf.suche("erp", "/home/agent", "fehler-string", inhalt=True, limit=2))
-        self.assertIn("grep -rIn -i -m 1", conn.befehle[1])
+        self.assertIn("grep -rIn -i -m 1 --null", conn.befehle[1])
         self.assertIn(shlex.quote("fehler-string"), conn.befehle[1])
         self.assertEqual(len(erg["treffer"]), 2)
         self.assertTrue(erg["gekuerzt"])
@@ -181,22 +181,30 @@ class TestRemoteSuche(unittest.TestCase):
                                              "type": "file", "size": None, "zeile": 1,
                                              "text": "Fehler-String 0"})
 
+    def test_inhalt_pfad_mit_doppelpunkt(self):
+        # Bug-Hunt N3: „a:b/c.txt“ fiel beim Trennen am ersten „:“ heraus
+        treffer, _ = rf._parse_treffer("/home/a:b/c.txt\x0012:  x: y\n", "/home", True, 10)
+        self.assertEqual([(t["path"], t["zeile"], t["text"]) for t in treffer],
+                         [("/home/a:b/c.txt", 12, "x: y")])
+
     def test_bsd_find_ohne_printf_faellt_zurueck(self):
         conn = self._umgebung()
         conn.sftp.typen["/home/agent/proj/logs"] = 0o40755
+        # Bug-Hunt N2: find meldet sein „unknown primary -printf" nach
+        # /dev/null — erkannt wird es darum schon in der System-Probe
         conn.antworten = [(b"Darwin\n", b""),
-                          (b"", b"find: -printf: unknown primary or operator\n"),
                           (b"/home/agent/proj/logs\n/home/agent/proj/logs/fehler.log\n", b"")]
         erg = self._lauf(rf.suche("erp", "", "fehler"))
-        self.assertEqual(len(conn.befehle), 3)
-        self.assertIn("-print 2>", conn.befehle[2])
+        self.assertEqual(len(conn.befehle), 2)
+        self.assertIn("-print 2>", conn.befehle[1])
+        self.assertNotIn("-printf", conn.befehle[1])
         self.assertEqual([t["type"] for t in erg["treffer"]], ["dir", "file"])
 
     def test_zeitdeckel_toetet_den_prozess(self):
         conn = self._umgebung()
         conn.antworten = [(b"Linux\n", b""), (b"", b"")]
         conn.verzoegerung = 0.3
-        rf._betriebssystem["erp"] = "posix"  # uname überspringen
+        rf._betriebssystem["erp"] = "posix"  # System-Probe überspringen
         conn.antworten = [(b"", b"")]
         erg = self._lauf(rf.suche("erp", "", "fehler", frist=0.05))
         self.assertTrue(erg["gekuerzt"])

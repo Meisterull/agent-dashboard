@@ -1025,9 +1025,14 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 # Antwort zustellen, die Frage aus DER EIGENEN Inbox archivieren
                 # (sonst bleibt sie dort ewig als offen liegen) und die deswegen
                 # geparkten Tasks des Fragestellers anstoßen (Issue #17).
+                # Bug-Hunt M10: `to` greift nur, wenn die Frage nicht (mehr)
+                # gefunden wird — ein Tippfehler darf dann keine Geister-Mailbox
+                # anlegen. Ein unbekanntes `to` fällt weg; ohne gefundene Frage
+                # meldet beantworte_frage „kein Empfänger".
+                an = to if to and _pruefe_empfaenger(to) is None else None
                 try:
                     ergebnis = Mailbox(MAILBOX_ROOT, absender).beantworte_frage(
-                        reply_to, text, an=to
+                        reply_to, text, an=an
                     )
                 except ValueError as exc:
                     return {"error": str(exc)}
@@ -1152,16 +1157,23 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             liste = [paths] if isinstance(paths, str) else list(paths or [])
             _log(kanal, "send_file", to=to, source=quelle, dateien=len(liste))
             try:
-                ereignisse.schreibe(MAILBOX_ROOT, quelle, "send_file",
-                                    f"{len(liste)} Datei(en) an {to}", an=to, dateien=len(liste))
-            except ValueError:
-                pass
-            try:
-                return austausch.uebergib_sync(
+                ergebnis = austausch.uebergib_sync(
                     quelle, liste, to, melder=identity or "orchestrator", nachricht=note
                 )
             except austausch.AustauschError as exc:
                 return {"error": str(exc)}
+            # Bug-Hunt N4: Ereignis erst NACH der Übergabe — vorher legte ein
+            # erfundener `source` auf dem freien Kanal einen Mailbox-Ordner an
+            # und das Log meldete eine Übergabe, die gleich darauf scheiterte.
+            zugestellt = len(ergebnis.get("zugestellt") or []) if isinstance(ergebnis, dict) else 0
+            if zugestellt:
+                try:
+                    ereignisse.schreibe(MAILBOX_ROOT, quelle, "send_file",
+                                        f"{zugestellt} Datei(en) an {to}", an=to,
+                                        dateien=zugestellt)
+                except ValueError:
+                    pass
+            return ergebnis
 
     # --- Deploy-Pakete (Issue #61) -------------------------------------------
 

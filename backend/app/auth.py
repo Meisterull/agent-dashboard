@@ -70,8 +70,10 @@ def check_token(token: str | None) -> bool:
     if not token or "." not in token:
         return False
     ts, sig = token.split(".", 1)
-    expect = hmac.new(_secret(), ts.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expect):
+    expect = hmac.new(_secret(), ts.encode("utf-8", "surrogateescape"), hashlib.sha256).hexdigest()
+    # als Bytes (Bug-Hunt N7): ein Nicht-ASCII-Cookie warf in compare_digest
+    # TypeError → 500 statt 401
+    if not hmac.compare_digest(sig.encode("utf-8", "surrogateescape"), expect.encode()):
         return False
     try:
         return int(ts) + SESSION_TTL > time.time()

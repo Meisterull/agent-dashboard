@@ -25,9 +25,15 @@ const NAMED = {
 // Alt+B → ESC b). Wird auch auf Eingaben der Bildschirmtastatur angewandt,
 // wenn ein Sticky-Modifikator aktiv ist.
 export function encodeChar(ch, mods = {}) {
-  let out = mods.shift ? ch.toUpperCase() : ch;
+  // Nur einzeichige Großbuchstaben (Bug-Hunt M25): "ß".toUpperCase() ist
+  // "SS" — mit Strg wurde daraus \x13 (XOFF), das Terminal fror ein.
+  const gross = (c) => {
+    const g = c.toUpperCase();
+    return g.length === 1 ? g : c;
+  };
+  let out = mods.shift ? gross(ch) : ch;
   if (mods.ctrl) {
-    const code = out.toUpperCase().charCodeAt(0);
+    const code = gross(out).charCodeAt(0);
     if (code === 63) out = "\x7f"; // Strg+? → DEL
     else if (code >= 64 && code <= 95) out = String.fromCharCode(code & 0x1f);
     else if (out === " ") out = "\x00";

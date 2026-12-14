@@ -690,4 +690,5 @@ export default {
   "Künftig immer wecken": "Always wake from now on",
   "Leerer Text wird nicht gespeichert — zum Entfernen die Rolle löschen.":
     "Empty text is not saved — delete the role to remove it.",
+  " (gekürzt)": " (truncated)",
 };

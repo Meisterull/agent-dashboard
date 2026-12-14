@@ -61,9 +61,12 @@ export function sprachMerken(sprache) {
   try {
     localStorage.setItem(SCHLUESSEL, neu);
   } catch {
-    /* Privatmodus: dann gilt weiter das globale Setting beim nächsten Laden */
+    // Privatmodus: nicht gemerkt. Bug-Hunt M26: hier „geändert" zu melden,
+    // hieß neu laden — und nach dem Laden war wieder nichts gemerkt, also
+    // wieder neu laden: Endlosschleife. Nur melden, was wirklich gilt.
+    return false;
   }
-  return neu !== alt;
+  return neu !== alt && aktuelleSprache() === neu;
 }
 
 /**

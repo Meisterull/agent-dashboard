@@ -13,6 +13,7 @@ import {
   weckeAutomatik,
   setNotaus,
   getOutboxEintrag,
+  getInboxTask,
   getAgentArchiv,
 } from "../api";
 import { bestaetigen, melden } from "./Dialog";
@@ -218,8 +219,9 @@ function kurzZeit(iso) {
 }
 
 // Tokenzahlen kompakt (Verbrauchszähler, St.3): 1234 → "1 k", 2500000 → "2.5 M".
+// Grenze 999 500 statt 1e6 (Bug-Hunt N10): 999 999 rundete sonst zu „1000 k"
 const fmtTok = (n) =>
-  n >= 1e6
+  n >= 999500
     ? (n / 1e6).toFixed(1) + " M"
     : n >= 1e3
       ? Math.round(n / 1e3) + " k"
@@ -355,15 +357,25 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
           // (Issue #33): unbekannter Schlüssel + Status "neu" -> Reiter blinkt.
           for (const m of t?.messages || []) snap[`${a}/msg/${m.id}`] = "neu";
         }
+        // Bug-Hunt N8: nur Agenten vergleichen, für die es schon einen Stand
+        // gab — scheiterte ihr erster Abruf, blinkte der Reiter sonst beim
+        // ersten erfolgreichen für längst erledigte Tasks.
         const prev = prevRef.current;
+        const kannteSchon = prev?.gesehen || new Set();
         if (
           prev &&
           Object.entries(snap).some(
-            ([k, st]) => ALERT_STATUS.includes(st) && prev[k] !== st,
+            ([k, st]) =>
+              ALERT_STATUS.includes(st) &&
+              kannteSchon.has(k.split("/")[0]) &&
+              prev.stand[k] !== st,
           )
         )
           onAttentionRef.current?.();
-        prevRef.current = snap;
+        prevRef.current = {
+          stand: snap,
+          gesehen: new Set(Object.entries(merged).filter(([, t]) => t).map(([a]) => a)),
+        };
       } catch {
         // Letzten bekannten Stand STEHEN lassen — ein einzelner
         // fehlgeschlagener Poll (Reload des Containers, kurzer Netzhänger)
@@ -1027,7 +1039,16 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                 tasks.inbox.map((tk) => (
                   <div
                     key={tk.task_id}
-                    onClick={() => toggleOffen(`inbox/${tk.task_id}`)}
+                    onClick={() => {
+                      toggleOffen(`inbox/${tk.task_id}`);
+                      // Bug-Hunt N9: lange Anweisungen kommen gekürzt — beim
+                      // Aufklappen die vollständige einmal nachladen
+                      const k = `${selected}/inbox/${tk.task_id}`;
+                      if (!offen.has(`inbox/${tk.task_id}`) && tk.gekuerzt && !voll[k])
+                        getInboxTask(selected, tk.task_id)
+                          .then((r) => setVoll((v) => ({ ...v, [k]: r })))
+                          .catch(() => {});
+                    }}
                     className="mb-1 cursor-pointer rounded bg-slate-50 p-1.5 dark:bg-slate-800"
                   >
                     <div className="flex items-center justify-between gap-1">
@@ -1130,7 +1151,12 @@ export default function AgentsPanel({ refreshKey, sichtbar = true, onAttention }
                           : "truncate"
                       } text-slate-500 dark:text-slate-400`}
                     >
-                      {tk.instruction}
+                      {offen.has(`inbox/${tk.task_id}`) && voll[`${selected}/inbox/${tk.task_id}`]
+                        ? voll[`${selected}/inbox/${tk.task_id}`].instruction
+                        : tk.instruction}
+                      {tk.gekuerzt &&
+                        !(offen.has(`inbox/${tk.task_id}`) && voll[`${selected}/inbox/${tk.task_id}`]) &&
+                        t(" (gekürzt)")}
                     </div>
                   </div>
                 ))

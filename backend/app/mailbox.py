@@ -362,9 +362,13 @@ def _lese_ordner(ordner: Path) -> list[tuple[Path, dict[str, Any]]]:
     out = []
     for p in ordner.glob("*.json"):
         try:
-            out.append((p, json.loads(p.read_text(encoding="utf-8"))))
-        except (json.JSONDecodeError, OSError):
+            env = json.loads(p.read_text(encoding="utf-8"))
+        except (ValueError, OSError):  # kaputt, Nicht-UTF-8, weg
             continue
+        # Bug-Hunt M6: `[]`/`null`/`"s"` legten mit einem AttributeError im
+        # Sortierschlüssel die ganze Mailbox lahm
+        if isinstance(env, dict):
+            out.append((p, env))
     out.sort(key=lambda paar: _sortier_schluessel(paar[1], paar[0]))
     return out
 
@@ -626,11 +630,14 @@ class Mailbox:
             if ergaenzt:
                 atomic_write_json(target, response)
                 # nachgetragene Lauf-Daten → nachgetragene Ereignisse
-                ereignisse.lauf_ereignisse(
-                    self.root, self.agent, task_id, str(response.get("status") or "done"),
-                    None, None,
-                    verbrauch if "verbrauch" in ergaenzt else None,
-                    lauf if "lauf" in ergaenzt else None, nachgetragen=True)
+                try:
+                    ereignisse.lauf_ereignisse(
+                        self.root, self.agent, task_id, str(response.get("status") or "done"),
+                        None, None,
+                        verbrauch if "verbrauch" in ergaenzt else None,
+                        lauf if "lauf" in ergaenzt else None, nachgetragen=True)
+                except Exception as exc:  # noqa: BLE001 — Bug-Hunt M20, s. _write_response
+                    print(f"[ereignisse] {self.agent}/{task_id}: {exc}", flush=True)
             return ergaenzt
 
     def claim_task(self, task_id: str, erneut: bool = False,
@@ -1095,12 +1102,18 @@ class Mailbox:
                 f"von der Pflege aufgegeben: {aufgegeben}",
                 schwere="fehler", task_id=task_id, grund=aufgegeben)
         elif task_env is not None:
-            ereignisse.lauf_ereignisse(
-                self.root, self.agent, task_id, status,
-                task_env.get("claimed_at") or task_env.get("created_at"),
-                response["responded_at"], verbrauch, lauf,
-                claim_von=task_env.get("claim_von"), grund=log or "",
-                erstellt_at=task_env.get("created_at") if task_env.get("claimed_at") else None)
+            # Bug-Hunt M20: die Antwort ist schon geschrieben — ein krummer
+            # Wert in `lauf` darf den Abschluss nicht nachträglich scheitern
+            # lassen (der Aufrufer hielte ihn sonst für misslungen)
+            try:
+                ereignisse.lauf_ereignisse(
+                    self.root, self.agent, task_id, status,
+                    task_env.get("claimed_at") or task_env.get("created_at"),
+                    response["responded_at"], verbrauch, lauf,
+                    claim_von=task_env.get("claim_von"), grund=log or "",
+                    erstellt_at=task_env.get("created_at") if task_env.get("claimed_at") else None)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[ereignisse] {self.agent}/{task_id}: {exc}", flush=True)
         return target
 
     def nach_aufgabe_oeffnen(self, task_id: str) -> bool:
@@ -1323,7 +1336,10 @@ class Mailbox:
                 if ohne_watcher:
                     stand = "automatik aus"
                 elif watcher:
-                    versuche = int(env.get("requeues") or 0) + 1
+                    try:
+                        versuche = int(env.get("requeues") or 0) + 1
+                    except (TypeError, ValueError):  # Bug-Hunt M7
+                        versuche = 1
                     if versuche > max_versuche:
                         aufgegeben[task_id] = versuche
                         continue
@@ -1656,6 +1672,10 @@ def pflege(
                 ereignisse.schreibe(root, box.agent, "pflege",
                                     f"{fertig['wann']} {menge} archiviert",
                                     anzahl=n, tag=fertig["tag"])
-        except OSError:
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            # Bug-Hunt M7: EIN kaputter Envelope (z. B. ungültige task_id)
+            # hielt die Pflege für alle folgenden Mailboxen dauerhaft an
+            print(f"[pflege] {box.agent}: übersprungen ({type(exc).__name__}: {exc})",
+                  flush=True)
             continue
     return bericht

@@ -5,7 +5,7 @@ import { t } from "../sprache";
 // gemeldet (OpenTelemetry), nicht aus den Automatik-Läufen. Kompakt: heute in
 // einer Zeile, die letzten sieben Tage als Mini-Balken; aufgeklappt je Modell
 // und je Reasoning-Stufe. Keine breite Tabelle (Handy).
-const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n || 0));
+const fmtTok = (n) => (n >= 999500 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n || 0));
 
 export default function Sitzungsverbrauch({ daten }) {
   const [offen, setOffen] = useState(false);

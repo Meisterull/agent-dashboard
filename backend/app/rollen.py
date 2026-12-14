@@ -97,6 +97,10 @@ def _parse(text: str) -> dict[str, Any]:
     Rechte-Wirkung). Kaputtes YAML wirft RollenFehler — eine Rolle, deren
     Rechte-Angabe still ignoriert würde, wäre ein Sicherheitsproblem.
     """
+    # Bug-Hunt M21: ein UTF-8-BOM (Windows-Editoren) vor dem `---` ließ das
+    # Frontmatter unerkannt — die ganze Datei wurde Prompt, permission_mode/
+    # allowed_tools fielen STILL weg (voller Agentenzugriff)
+    text = text.lstrip("\ufeff")
     meta: dict[str, Any] = {}
     prompt = text
     m = _FRONTMATTER_RE.match(text)

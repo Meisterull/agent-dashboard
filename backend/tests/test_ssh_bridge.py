@@ -194,6 +194,75 @@ class TestReattachReplay(unittest.TestCase):
         asyncio.run(szenario())
 
 
+class TestBugHuntRunde2(unittest.TestCase):
+    """Bug-Hunt 22.10.2026, M12 (Replay-Lücke) und M13 (Doppel-Connect)."""
+
+    def setUp(self) -> None:
+        ssh_bridge._sessions.clear()
+        ssh_bridge._aufbau.clear()
+
+    def tearDown(self) -> None:
+        ssh_bridge._sessions.clear()
+        ssh_bridge._aufbau.clear()
+
+    def test_ausgabe_waehrend_replay_kommt_an(self):
+        sess = _session(chunks=("eins", "zwei"))
+        sess.detached_at = 1.0
+
+        def pumpt(n: int) -> None:  # _pump liest weiter, während nachgespielt wird
+            if n <= 2:
+                _buffer_append(sess, f"neu{n}")
+
+        ws = _FakeWs(beim_senden=pumpt)
+        asyncio.run(ssh_bridge.bridge(ws, "erp"))
+        self.assertEqual(ws.gesendet, ["eins", "zwei", "neu1", "neu2"])
+
+    def test_zwei_gleichzeitige_verbindungen_eine_shell(self):
+        verbindungen = []
+
+        class _Conn(_FakeConn):
+            async def create_process(self, *a, **k):
+                return _FakeProc()
+
+        async def connect(_cfg):
+            await asyncio.sleep(0.05)  # SSH-Aufbau dauert
+            c = _Conn()
+            verbindungen.append(c)
+            return c
+
+        alt_connect, alt_cfg, alt_pump = (ssh_bridge.connect_ssh, ssh_bridge._agent_connection,
+                                          ssh_bridge._pump)
+        ssh_bridge.connect_ssh = connect
+        ssh_bridge._agent_connection = lambda _n: {"host": "h"}
+
+        async def pump(_sess):
+            await asyncio.sleep(10)
+
+        ssh_bridge._pump = pump
+        try:
+            async def szenario():
+                a, b = _FakeWs(), _FakeWs()
+                await asyncio.gather(ssh_bridge.bridge(a, "erp"), ssh_bridge.bridge(b, "erp"))
+                for s_ in list(ssh_bridge._sessions.values()):
+                    s_.pump_task.cancel()
+                    if s_.expire_task:
+                        s_.expire_task.cancel()
+
+            asyncio.run(szenario())
+        finally:
+            ssh_bridge.connect_ssh, ssh_bridge._agent_connection, ssh_bridge._pump = (
+                alt_connect, alt_cfg, alt_pump)
+        self.assertEqual(len(verbindungen), 1, "zweite SSH-Verbindung aufgebaut")
+        self.assertFalse(verbindungen[0].closed)
+
+    def test_kill_traegt_nachfolgerin_nicht_aus(self):
+        alt = _session(chunks=("a",))
+        neu = _Session("erp:main", "erp", "main", _FakeConn(), _FakeProc())
+        ssh_bridge._sessions["erp:main"] = neu
+        asyncio.run(ssh_bridge._kill(alt, notify=False))
+        self.assertIs(ssh_bridge._sessions.get("erp:main"), neu)
+
+
 class TestKontrollkanal(unittest.TestCase):
     """Ping/Pong und der Wächter gegen Zwergen-Maße (10.09.2026)."""
 

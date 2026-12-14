@@ -237,6 +237,12 @@ def test_unbekannter_empfaenger_wird_abgelehnt(ws: Path) -> None:
     boese = t["send_task"](to="../../etc", instruction="x", sender="chef")
     assert "error" in boese, boese
 
+    # Bug-Hunt M10: answer mit reply_to auf eine Frage, die es nicht gibt,
+    # und einem Tippfehler-Empfänger — darf ebenso keine Mailbox anlegen
+    antwort = t["answer"](to="wroker", text="ja", sender="chef", reply_to="q-gibtsnicht")
+    assert "error" in antwort, antwort
+    assert not (ws / "mailboxes" / "wroker").exists(), "Geister-Mailbox über answer reply_to!"
+
     # Der Orchestrator gilt immer als bekannt, auch ohne eigene Mailbox —
     # sonst käme keine Rückfrage eines Agenten mehr bei ihm an.
     assert not (ws / "mailboxes" / "orchestrator").exists()

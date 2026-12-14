@@ -167,8 +167,12 @@ export function wischScrollen(term) {
  * was der Leser behalten will — der wird gemerkt und wiederhergestellt.
  */
 export function fittenOhneSprung(term, fit) {
-  const puffer = term.buffer.active;
-  const abstand = puffer.baseY - puffer.viewportY;
+  const abstand = term.buffer.active.baseY - term.buffer.active.viewportY;
   fit();
-  if (abstand > 0) term.scrollLines(-abstand);
+  // Auf den gemerkten Abstand SETZEN statt relativ zu scrollen (Bug-Hunt
+  // N11): änderte fit() nichts, blieb der Blick stehen — das relative
+  // scrollLines(-abstand) schob ihn dann bei jedem Resize weiter nach oben.
+  const nachher = term.buffer.active;
+  if (abstand > 0 && nachher.baseY - nachher.viewportY !== abstand)
+    term.scrollToLine(Math.max(0, nachher.baseY - abstand));
 }

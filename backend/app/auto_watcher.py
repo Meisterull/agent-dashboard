@@ -146,12 +146,18 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if not Path(key_file).exists():
         return None
+    # Bug-Hunt M16: `port: "abc"` warf hier — und brach damit Abgleich und
+    # Status für ALLE Agenten. Ein solcher Agent ist schlicht nicht startbar.
+    port = _ganzzahl(conn.get("port", 22))
+    mcp_port = _ganzzahl(conn.get("mcp_port", REMOTE_MCP_PORT_DEFAULT))
+    if not port or not mcp_port or not (0 < port < 65536 and 0 < mcp_port < 65536):
+        return None
     return {
         "host": conn["host"],
-        "port": int(conn.get("port", 22)),
+        "port": port,
         "user": conn.get("user"),
         "key_file": key_file,
-        "mcp_port": int(conn.get("mcp_port", REMOTE_MCP_PORT_DEFAULT)),
+        "mcp_port": mcp_port,
         # Optional in agents.yaml: Arbeitsverzeichnis / Python- / Claude-Kommando
         "workdir": agent.get("workdir") or conn.get("workdir"),
         "python": agent.get("python") or conn.get("python") or "python3",
@@ -859,8 +865,18 @@ class AutoWatcherManager:
                     env_sig = geheimnisse.signatur(name)
                     if env_sig:
                         cmd += " --erwartet-env"
+                    # Bug-Hunt M15: „Aus" während „startet" kam bisher an, als
+                    # es noch keinen Prozess gab — _stopp_sanft meldete „aus",
+                    # und hier wurde der Watcher trotzdem gestartet und lief weiter.
+                    if w.beenden:
+                        return
                     proc = await conn.create_process(cmd, stderr=asyncssh.STDOUT)
                     w.proc = proc
+                    if w.beenden:  # während create_process ausgeschaltet
+                        try:
+                            proc.stdin.write("kill\n" if w.hart else "stop\n")
+                        except Exception:  # noqa: BLE001
+                            pass
                     if env_sig:
                         try:
                             proc.stdin.write(geheimnisse.env_zeile(name))

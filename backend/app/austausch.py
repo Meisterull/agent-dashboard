@@ -335,10 +335,13 @@ async def _oeffne_teil(sftp, ordner: str, name: str) -> tuple[Any, str, str]:
             continue
         try:
             datei = await sftp.open(teil, "xb")
-        except Exception:  # noqa: BLE001 — jemand war schneller: nächster Name
+        except Exception as exc:  # noqa: BLE001 — jemand war schneller: nächster Name
             if await sftp.exists(teil):
                 continue
-            raise
+            # Bug-Hunt M14: als AustauschError, damit die Datei in `fehler`
+            # landet — ein roher SFTP-Fehler brach die ganze Sendung ab, und die
+            # schon zugestellten Dateien bekamen keine Meldung an den Empfänger.
+            raise AustauschError(f"Ziel nicht beschreibbar: {teil} ({exc})") from exc
         return datei, teil, ziel
     raise AustauschError(f"kein freier Name für {name!r} im Zielordner")
 

@@ -475,6 +475,11 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
     if ((!text && !anhaenge.length) || loading) return;
     setError(null);
     setLoading(true);
+    // Bug-Hunt M29: die Ansicht VOR dem Upload merken — wechselte der Mensch
+    // währenddessen die Unterhaltung, landeten Frage und Antwort sonst im
+    // Verlauf der neuen. Gesendet wird weiter an die ursprüngliche (sessionId
+    // aus diesem Aufruf); dort steht beides beim Zurückwechseln.
+    const view = viewRef.current;
 
     // Erst hochladen, dann senden: Der Orchestrator bekommt die Pfade als
     // Textzeile mit — Claude-Code-Agenten können Bilder unter diesem Pfad
@@ -495,9 +500,10 @@ export default function Chat({ sessionId, setSessionId, onActivity, onDone }) {
     setZeilen(2);
     setCanSend(false);
     setAnhaenge([]);
-    amBodenRef.current = true; // eigene Nachricht: immer zu ihr springen
-    setMessages((m) => [...m, { role: "user", text: volltext }]);
-    const view = viewRef.current;
+    if (viewRef.current === view) {
+      amBodenRef.current = true; // eigene Nachricht: immer zu ihr springen
+      setMessages((m) => [...m, { role: "user", text: volltext }]);
+    }
     try {
       // Streaming (F3): Tool-Calls kommen live als Events — sichtbar, was der
       // Orchestrator gerade tut, plus Abbrechen-Knopf statt Blackbox-POST.

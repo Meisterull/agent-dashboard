@@ -28,6 +28,7 @@ Eintrag:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -98,6 +99,42 @@ def pfad(root: str | os.PathLike, agent: str) -> Path:
     return Path(root) / agent / DATEI
 
 
+@contextlib.contextmanager
+def _gesperrt(p: Path):
+    """flock auf `.<datei>.lock` (Bug-Hunt M19): Anhängen und Rotieren dürfen
+    sich nicht überholen — sonst hängte der MCP-Prozess seine Zeile an die
+    alte Datei, die `rotiere` gleich darauf durch die neue ersetzte. Ohne
+    fcntl (Windows-Tests) läuft es ungesperrt wie früher."""
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover
+        yield
+        return
+    # eigene Datei, NICHT der Mailbox-Lock `<agent>/.lock`: schreibe() läuft oft
+    # unter ihm, und ein zweites flock im selben Prozess bliebe dort hängen
+    with open(p.with_name("." + p.name + ".lock"), "a") as sperre:
+        fcntl.flock(sperre, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(sperre, fcntl.LOCK_UN)
+
+
+def _zeilen(text: str) -> list[str]:
+    """JSONL-Zeilen. NUR an \\n trennen (Bug-Hunt M18): str.splitlines()
+    trennt auch an U+2028/U+2029/U+0085, die ensure_ascii=False roh in einen
+    Text schreibt — der Eintrag zerfiel in zwei unlesbare Hälften, und
+    `rotiere` warf beide weg."""
+    return [z for z in text.split("\n") if z.strip()]
+
+
+def _int(wert: Any) -> int | None:
+    try:
+        return int(float(wert))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def schreibe(root: str | os.PathLike, agent: str, art: str, text: str,
              schwere: str = "info", task_id: str | None = None,
              **details: Any) -> dict[str, Any]:
@@ -120,7 +157,7 @@ def schreibe(root: str | os.PathLike, agent: str, art: str, text: str,
     try:
         p = pfad(root, agent)
         p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "a", encoding="utf-8") as f:
+        with _gesperrt(p), open(p, "a", encoding="utf-8") as f:
             f.write(zeile + "\n")
     except OSError:
         pass
@@ -140,7 +177,7 @@ def _alle(root: str | os.PathLike, agent: str) -> list[dict[str, Any]]:
         text = pfad(root, agent).read_text(encoding="utf-8")
     except (OSError, ValueError):
         return []
-    return [e for z in text.splitlines() if (e := _parse(z))]
+    return [e for z in _zeilen(text) if (e := _parse(z))]
 
 
 def lies(root: str | os.PathLike, agent: str, limit: int = STANDARD_LIMIT,
@@ -194,7 +231,7 @@ def lies_ab(root: str | os.PathLike, agent: str, offset: int) -> tuple[list[dict
     if ende < 0:
         return [], offset
     text = roh[: ende + 1].decode("utf-8", "replace")
-    return [e for z in text.splitlines() if (e := _parse(z))], offset + ende + 1
+    return [e for z in _zeilen(text) if (e := _parse(z))], offset + ende + 1
 
 
 def rotiere(root: str | os.PathLike, agent: str, tage: float = 30.0,
@@ -204,10 +241,20 @@ def rotiere(root: str | os.PathLike, agent: str, tage: float = 30.0,
     muss (atomar über tmp + replace, damit ein Leser nie eine halbe Datei sieht)."""
     try:
         p = pfad(root, agent)
+        if not p.exists():
+            return 0
+        with _gesperrt(p):
+            return _rotiere(p, tage, max_zeilen)
+    except (OSError, ValueError):
+        return 0
+
+
+def _rotiere(p: Path, tage: float, max_zeilen: int) -> int:
+    try:
         text = p.read_text(encoding="utf-8")
     except (OSError, ValueError):
         return 0
-    zeilen = text.splitlines()
+    zeilen = _zeilen(text)
     grenze = (datetime.now().astimezone() - timedelta(days=float(tage))).isoformat(timespec="seconds")
     behalten = []
     for z in zeilen:
@@ -269,7 +316,7 @@ def _tokens(verbrauch: dict[str, Any] | None) -> int:
     for feld in ("input_tokens", "output_tokens",
                  "cache_creation_input_tokens", "cache_read_input_tokens"):
         try:
-            summe += int(verbrauch.get(feld) or 0)
+            summe += _int(verbrauch.get(feld)) or 0
         except (TypeError, ValueError):
             pass
     return summe
@@ -364,7 +411,8 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
         if kosten is not None:
             teile.append(f"{kosten:.2f} $")
         if lauf.get("kontext"):
-            teile.append(f"Kontext {int(lauf['kontext']) // 1000}k")
+            if _int(lauf["kontext"]) is not None:  # Bug-Hunt M20: "abc" warf
+                teile.append(f"Kontext {_int(lauf['kontext']) // 1000}k")
         # Issue #72: Reasoning-Stufe des Laufs — bzw. dass die Claude-Code-
         # Version auf der Maschine den Schalter noch nicht kennt
         if lauf.get("effort"):
@@ -375,8 +423,8 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
             teile.append("Kostendeckel ignoriert (Claude Code zu alt)")
         # Issue #78: hat der Lauf Subagenten gestartet?
         sub = lauf.get("subagenten") if isinstance(lauf.get("subagenten"), dict) else {}
-        if sub.get("gestartet"):
-            teile.append(f"{int(sub['gestartet'])} Subagent(en)")
+        if _int(sub.get("gestartet")):
+            teile.append(f"{_int(sub['gestartet'])} Subagent(en)")
         # Issue #55: auffälliges Verhältnis Kosten zu Dauer (kalter Cache,
         # riesiger Kontext) — gelb statt unauffällig.
         teuer = bool(kosten is not None and kosten >= TEUER_AB_USD and dauer is not None
@@ -398,8 +446,8 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
         zusatz = []
         if isinstance(lauf.get("pause"), (int, float)):
             zusatz.append(f"Pause {_dauer_text(float(lauf['pause']))}")
-        if lauf.get("kontext"):
-            zusatz.append(f"Kontext {int(lauf['kontext']) // 1000}k")
+        if _int(lauf.get("kontext")):
+            zusatz.append(f"Kontext {_int(lauf['kontext']) // 1000}k")
         if lauf.get("cache_kalt") is True:
             zusatz.append("Cache kalt (gemessen)")
         elif lauf.get("cache_kalt") is False:
@@ -424,7 +472,8 @@ def lauf_ereignisse(root: str | os.PathLike, agent: str, task_id: str, status: s
             f"{len(verweigert)} verweigerte Aufrufe: {', '.join(werkzeuge)}",
             schwere="warnung", task_id=task_id, anzahl=len(verweigert),
             werkzeuge=werkzeuge,
-            beispiel=str((verweigert[0] or {}).get("eingabe") or "")[:200] or None))
+            beispiel=str((verweigert[0] if isinstance(verweigert[0], dict) else {})
+                         .get("eingabe") or "")[:200] or None))
     if lauf.get("budget_erreicht"):
         # Issue #76: am Kostendeckel angehalten — eigener Grund, kein Fehlschlag
         deckel = lauf.get("budget")

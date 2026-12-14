@@ -572,14 +572,25 @@ async def _fuehre_aus(conn, befehl: str, frist: float) -> tuple[str, bool, str]:
     return als_text(bytes(roh)), abgebrochen, als_text(bytes(fehler))
 
 
+# Erkennt in EINEM Aufruf das System und ob find `-printf` kann (GNU). BSD-find
+# (macOS) und BusyBox (Alpine) können es nicht. Bug-Hunt N2: bisher wurde das
+# an der Fehlermeldung von find erkannt — die verschluckte aber `2>/dev/null`.
+SYSTEM_PROBE = "uname -s; find . -maxdepth 0 -printf '%y' 2>/dev/null"
+
+
 async def _system(agent_name: str, conn) -> str:
-    """Einmal je Verbindung: POSIX (uname antwortet) oder Windows."""
+    """Einmal je Verbindung: "posix" (GNU-find), "posix-ohne-printf" oder
+    "windows" (uname antwortet nicht)."""
     bekannt = _betriebssystem.get(agent_name)
     if bekannt:
         return bekannt
     try:
-        text, _, _ = await _fuehre_aus(conn, "uname -s", 10)
-        art = "posix" if text.strip() else "windows"
+        text, _, _ = await _fuehre_aus(conn, SYSTEM_PROBE, 10)
+        zeilen = text.split()
+        if not zeilen:
+            art = "windows"
+        else:
+            art = "posix" if zeilen[-1] == "d" else "posix-ohne-printf"
     except Exception:  # noqa: BLE001
         art = "windows"
     _betriebssystem[agent_name] = art
@@ -590,7 +601,9 @@ def _posix_befehl(base: str, q: str, inhalt: bool, limit: int) -> str:
     prune = " -o ".join(f"-name {shlex.quote(n)}" for n in _AUSGELASSEN_REMOTE)
     if inhalt:
         excl = " ".join(f"--exclude-dir={shlex.quote(n)}" for n in _AUSGELASSEN_REMOTE)
-        return (f"grep -rIn -i -m 1 {excl} -e {shlex.quote(q)} {shlex.quote(base)} "
+        # --null: Dateiname endet mit \0 statt „:" — Pfade mit Doppelpunkt
+        # gingen sonst verloren (Bug-Hunt N3); GNU und BSD grep kennen es
+        return (f"grep -rIn -i -m 1 --null {excl} -e {shlex.quote(q)} {shlex.quote(base)} "
                 f"2>/dev/null | head -n {limit + 1}")
     muster = shlex.quote("*" + q + "*")
     return (f"find {shlex.quote(base)} \\( {prune} \\) -prune -o -iname {muster} "
@@ -627,10 +640,14 @@ def _parse_treffer(text: str, base: str, inhalt: bool, limit: int) -> tuple[list
     treffer: list[dict[str, Any]] = []
     for z in zeilen[:limit]:
         if inhalt:
-            teile = z.split(":", 2)
-            if len(teile) < 3 or not teile[1].isdigit():
+            if "\0" in z:  # grep --null: pfad\0zeile:text
+                pfad, _, hinten = z.partition("\0")
+                nr_text, _, rest = hinten.partition(":")
+            else:  # ältere Form ohne --null
+                pfad, nr_text, rest = (z.split(":", 2) + ["", ""])[:3]
+            if not nr_text.isdigit():
                 continue
-            pfad, nr, rest = teile[0], int(teile[1]), teile[2]
+            nr = int(nr_text)
             treffer.append({"name": posixpath.basename(pfad), "path": pfad, "type": "file",
                             "size": None, "zeile": nr, "text": rest.strip()[:200]})
         else:
@@ -679,12 +696,12 @@ async def suche(agent_name: str, path: str, q: str, inhalt: bool = False,
                                     "type": typ, "size": None})
             treffer = treffer[:limit]
         else:
-            text, abgebrochen, stderr = await _fuehre_aus(
-                v.conn, _posix_befehl(base, q, inhalt, limit), frist)
-            treffer, gekuerzt = _parse_treffer(text, base, inhalt, limit)
-            if not inhalt and not treffer and not abgebrochen and "printf" in stderr:
-                # kein GNU-find (macOS/BSD: „unknown primary -printf")
-                # → ohne -printf, Typ per SFTP
+            if inhalt or system == "posix":
+                text, abgebrochen, _ = await _fuehre_aus(
+                    v.conn, _posix_befehl(base, q, inhalt, limit), frist)
+                treffer, gekuerzt = _parse_treffer(text, base, inhalt, limit)
+            else:
+                # kein GNU-find (macOS/BSD, BusyBox) → ohne -printf, Typ per SFTP
                 text, abgebrochen, _ = await _fuehre_aus(
                     v.conn, _posix_befehl_ohne_printf(base, q, limit), frist)
                 treffer, gekuerzt = _parse_treffer(text, base, False, limit)
