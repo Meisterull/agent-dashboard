@@ -215,7 +215,7 @@ async def pruefungen(name: str) -> dict[str, Any]:
     conn = _agent(name).get("connection") or {}
     if conn.get("type") != "ssh":
         raise EinrichtungFehler("Diese Maschine erreicht das Dashboard nicht per SSH.")
-    befund = await gesundheit.fern(name, conn.get("mcp_port"))
+    befund = await gesundheit.fern(name, conn.get("mcp_port") or 9000)
     gesundheit.merke(name, befund)
     fehlt = hinweise(befund)
     # tmux ist empfohlen, nicht nötig

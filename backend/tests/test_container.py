@@ -205,7 +205,8 @@ class TestPruefungen(Basis):
     def test_pfad_gequotet(self):
         self.d.wenn("docker exec nginx ls", out=LS_GNU)
         self.lauf(container.dateien("server", "docker", "nginx", "/tmp/$(reboot) x"))
-        self.assertIn("-- '/tmp/$(reboot) x'", self.d.befehle[-1])
+        # mit / am Ende: ein Link auf einen Ordner zeigt dessen Inhalt (Bug-Hunt 14.12.)
+        self.assertIn("-- '/tmp/$(reboot) x/'", self.d.befehle[-1])
 
     def test_vm_kein_zugriff(self):
         for f in (container.dateien("server", "vm", "200", "/"), container.logs("server", "vm", "200")):

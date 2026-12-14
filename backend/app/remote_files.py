@@ -566,7 +566,9 @@ async def _fuehre_aus(conn, befehl: str, frist: float) -> tuple[str, bool, str]:
         if isinstance(b, str):
             return b
         try:
-            return decode_text(b)[0]
+            # abgeschnitten (Frist): halbes Zeichen am Ende verwerfen statt
+            # die GANZE Ausgabe als cp1252 zu lesen (Bug-Hunt 14.12.)
+            return decode_text(b, truncated=abgebrochen)[0]
         except FilesError:
             return b.decode("utf-8", "replace")
     return als_text(bytes(roh)), abgebrochen, als_text(bytes(fehler))

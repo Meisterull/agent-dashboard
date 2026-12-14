@@ -219,6 +219,15 @@ class TestKonfiguration(unittest.TestCase):
             config.add_ui_connection("neu", "h", 22, "u", "/k")
         self.assertEqual(config.AGENTS_UI_YAML.read_text(encoding="utf-8"), vorher)
 
+    def test_m22_unerwarteter_aufbau_wird_nicht_ueberschrieben(self):
+        for inhalt in ('agents: "text"\n', "agents:\n  - name: a\n  - nur-text\n", "- a\n"):
+            config.AGENTS_UI_YAML.write_text(inhalt, encoding="utf-8")
+            with self.assertRaises(config.ConfigFehler, msg=inhalt):
+                config.add_ui_connection("neu", "h", 22, "u", "/k")
+            self.assertEqual(config.AGENTS_UI_YAML.read_text(encoding="utf-8"), inhalt)
+        config.AGENTS_UI_YAML.write_text("agents:\n", encoding="utf-8")  # leer ist ok
+        config.add_ui_connection("neu", "h", 22, "u", "/k")
+
     def test_m22_kaputte_projekte_werden_nicht_ueberschrieben(self):
         projekte.PROJEKTE_YAML.write_text("erp: [\n kaputt", encoding="utf-8")
         with self.assertRaises(projekte.ProjektFehler):

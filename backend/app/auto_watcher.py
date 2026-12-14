@@ -153,6 +153,10 @@ def _ssh_cfg(agent: dict[str, Any]) -> dict[str, Any] | None:
     if not port or not mcp_port or not (0 < port < 65536 and 0 < mcp_port < 65536):
         return None
     return {
+        # Schwellen der frischen Sitzung (Issue #81) gehen als --frisch an den
+        # Watcher — sie gehören in die Signatur, sonst wirkt eine Änderung im
+        # ⚙-Dialog erst beim nächsten zufälligen Neustart (Bug-Hunt 14.12.)
+        "frisch_schwellen": profil.frisch_einstellung(agent.get("name") or "", agent),
         "host": conn["host"],
         "port": port,
         "user": conn.get("user"),

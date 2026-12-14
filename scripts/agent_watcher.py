@@ -546,7 +546,11 @@ def projekt_aufloesen(basis: Path, projekt, fallback: "str | None" = None,
     vorhanden = unterverzeichnisse(basis, grenze=500)
     gleich = [n for n in vorhanden if _projekt_norm(n) == _projekt_norm(projekt)]
     if len(gleich) == 1 and _projekt_norm(projekt):
-        aus["dir"] = (basis / gleich[0]).resolve()
+        ziel2, fehler2 = projekt_workdir(basis, gleich[0])
+        if fehler2:
+            aus["fehler"] = fehler2
+            return aus
+        aus["dir"] = ziel2
         aus["hinweis"] = (f"[Hinweis des Watchers: project {projekt!r} gibt es nicht — "
                           f"gemeint ist offenbar das Verzeichnis {gleich[0]!r}, dort läufst du.]")
         return aus
@@ -2057,7 +2061,7 @@ def hooks_einrichten(projekt: Path, befehl: "str | None" = None) -> bool:
     pfad = projekt / ".claude" / "settings.local.json"
     try:
         daten = json.loads(pfad.read_text(encoding="utf-8")) if pfad.exists() else {}
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: JSONDecodeError + UnicodeDecodeError
         return False
     if not isinstance(daten, dict):
         return False
@@ -2076,8 +2080,11 @@ def hooks_einrichten(projekt: Path, befehl: "str | None" = None) -> bool:
             liste.append({"hooks": [{"type": "command", "command": befehl, "timeout": 10}]})
             geaendert = True
     if geaendert:
-        pfad.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(pfad, daten)
+        try:
+            pfad.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(pfad, daten)
+        except OSError:
+            return False
     return geaendert
 
 
@@ -2233,6 +2240,8 @@ def transkript_verbrauch(pfad: "str | None", ab: float) -> dict:
                 if t.timestamp() < ab:
                     continue
                 m = d["message"]
+                if str(m.get("model") or "") == "<synthetic>":
+                    continue  # Abbruch/API-Fehler, kein echter Aufruf (Bug-Hunt 14.12.)
                 if isinstance(m.get("usage"), dict):
                     je_nachricht[m.get("id") or d.get("uuid")] = (str(m.get("model") or ""),
                                                                   m["usage"])
@@ -2275,6 +2284,8 @@ def _task_offen(client: "McpClient | None", task_id: str) -> "bool | None":
         return None
     if isinstance(r, dict) and r.get("error"):
         return False if "liegt nicht" in str(r["error"]) else None
+    if isinstance(r, dict) and r.get("status") == "needs_confirm":
+        return False  # geparkt (Issue #17): die Antwort stößt ihn neu an
     return isinstance(r, dict)
 
 

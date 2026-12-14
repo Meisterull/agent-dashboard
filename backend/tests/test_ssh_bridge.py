@@ -217,6 +217,19 @@ class TestBugHuntRunde2(unittest.TestCase):
         asyncio.run(ssh_bridge.bridge(ws, "erp"))
         self.assertEqual(ws.gesendet, ["eins", "zwei", "neu1", "neu2"])
 
+    def test_dauerausgabe_haelt_den_reattach_nicht_auf(self):
+        # Shell schreibt ohne Pause: jedes Senden bringt ein neues Stück mit.
+        # Ohne Deckel lief der Nachtrag endlos (Bug-Hunt 14.12.).
+        sess = _session(chunks=("alt",))
+        sess.detached_at = 1.0
+        ws = _FakeWs(beim_senden=lambda n: _buffer_append(sess, f"y{n}"))
+
+        async def lauf():
+            await asyncio.wait_for(ssh_bridge.bridge(ws, "erp"), timeout=5)
+
+        asyncio.run(lauf())
+        self.assertLess(len(ws.gesendet), 100)
+
     def test_zwei_gleichzeitige_verbindungen_eine_shell(self):
         verbindungen = []
 

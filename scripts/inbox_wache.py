@@ -51,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import time
+import http.client
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -176,10 +177,28 @@ def merke_gemeldet(datei: Path, ids: list[str]) -> None:
         pass  # dann meldet die Wache eben einmal doppelt — kein Grund zu scheitern
 
 
+def _zu_frueh(e: dict) -> bool:
+    """Task mit nicht_vor in der Zukunft (wie mailbox.zu_frueh): noch nicht
+    melden — sonst gälte er als gemeldet und käme, wenn fällig, nie wieder."""
+    roh = e.get("nicht_vor")
+    if (e.get("kind") or "task") != "task" or not roh:
+        return False
+    from datetime import datetime
+    try:
+        ziel = datetime.fromisoformat(str(roh).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if ziel.tzinfo is None:
+        ziel = ziel.astimezone()
+    return ziel.timestamp() > time.time()
+
+
 def neue_post(eintraege, gemeldet: list[str]) -> list[dict]:
-    """Was noch nie gemeldet wurde — in der Reihenfolge des Postfachs."""
+    """Was noch nie gemeldet wurde und schon fällig ist — in der Reihenfolge
+    des Postfachs."""
     bekannt = set(gemeldet)
-    return [e for e in eintraege if isinstance(e, dict) and eintrag_id(e) and eintrag_id(e) not in bekannt]
+    return [e for e in eintraege if isinstance(e, dict) and eintrag_id(e)
+            and eintrag_id(e) not in bekannt and not _zu_frueh(e)]
 
 
 def meldung(neu: list[dict], frisch: tuple[str, str] | None = None) -> str:
@@ -222,7 +241,7 @@ def _melde_frisch(client: "McpClient", status: dict | None, was: str, grund: str
         client.call("session_status", {**{k: v for k, v in (status or {}).items() if v},
                                        "frisch": was, "frisch_grund": grund[:200],
                                        **({"kontext": int(kontext)} if kontext else {})})
-    except (McpFehler, OSError, ValueError):
+    except (McpFehler, http.client.HTTPException, OSError, ValueError):
         pass
 
 
@@ -387,7 +406,12 @@ def sitzung_lesen(pfad: Path, jetzt: float | None = None) -> dict | None:
         elif art == "user":
             if _ist_mensch(d):
                 mensch = _zeitpunkt(d.get("timestamp")) or mensch
-            if not d.get("isMeta"):
+            text = _text((d.get("message") or {}).get("content")).lstrip()
+            if text.startswith("[Request interrupted by user"):
+                frei = True         # Esc: Claude Code wartet wieder (Bug-Hunt 14.12.)
+            elif text.startswith(("<command-name>", "<local-command-")):
+                pass                # /model, /cost …: geht nicht ans Modell
+            elif not d.get("isMeta"):
                 frei = False        # auf diese Eingabe kam noch keine fertige Antwort
             letzte = _zeitpunkt(d.get("timestamp")) or letzte
     unter = pfad.with_suffix("") / "subagents"
@@ -670,7 +694,7 @@ def wache(client: McpClient, intervall: float, max_sekunden: float, alles: bool,
                         antwort = client.call("session_status", {k: v for k, v in status.items() if v})
                         if frisch is not None and isinstance(antwort, dict) and "frisch" in antwort:
                             frisch = frisch_einstellung(antwort["frisch"])
-                    except (McpFehler, OSError, ValueError):
+                    except (McpFehler, http.client.HTTPException, OSError, ValueError):
                         pass  # älteres Dashboard oder Tool nicht freigegeben
             post = client.call("inbox", {})
             stoerung_seit = None
@@ -686,7 +710,7 @@ def wache(client: McpClient, intervall: float, max_sekunden: float, alles: bool,
                 merke_gemeldet(gemeldet_datei, lade_gemeldet(gemeldet_datei) + [eintrag_id(e) for e in neu])
                 print(meldung(neu, aufraeumen), flush=True)
                 return 0
-        except (urllib.error.URLError, OSError, McpFehler, ValueError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, McpFehler, ValueError) as exc:
             verbunden = False
             client.session_id = None
             if einmal:
@@ -757,7 +781,10 @@ def main() -> int:
         return 0
     url = args.mcp_url or os.environ.get("DASHBOARD_MCP_URL") or mcp_url_aus_claude() or STANDARD_URL
     status = {"model": args.model, "effort": args.effort,
-              "project": args.project or os.path.basename(os.getcwd())}
+              # Helfer „Frische Sitzung" läuft in $HOME: ohne --project kein
+              # erfundenes Projekt namens basename($HOME) (Bug-Hunt 14.12.)
+              "project": args.project or (None if args.frisch
+                                          else os.path.basename(os.getcwd()))}
     if args.frisch:
         pfad = transkript_zu(args.sitzung or "")
         stand = sitzung_lesen(pfad) if pfad else None
@@ -775,7 +802,7 @@ def main() -> int:
                 client = McpClient(url)
                 client.connect()
                 _melde_frisch(client, status, was, grund, kontext)
-            except (McpFehler, OSError, ValueError):
+            except (McpFehler, http.client.HTTPException, OSError, ValueError):
                 pass
         erg = frisch_helfer(args.sitzung or "", args.pane, args.grund, args.ruhe_min,
                             args.ansage, args.wache_neu, melden=melden)

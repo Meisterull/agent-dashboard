@@ -193,15 +193,18 @@ def _yaml_agents(path: Path, streng: bool = False) -> list[dict[str, Any]]:
             raise ConfigFehler(f"{path.name} nicht lesbar ({exc}) — bitte zuerst "
                                "von Hand reparieren") from exc
         return []
-    liste = data.get("agents", []) if isinstance(data, dict) else None
-    if not isinstance(liste, list) and liste is not None:
-        liste = None
-    if liste is None and not isinstance(data, dict):
-        if streng:
-            raise ConfigFehler(f"{path.name}: oberste Ebene ist kein Mapping — bitte "
-                               "zuerst von Hand reparieren")
+    liste = data.get("agents") if isinstance(data, dict) else None
+    kaputt = (not isinstance(data, dict)
+              or not isinstance(liste, (list, type(None)))
+              or any(not isinstance(a, dict) for a in liste or []))
+    if kaputt and streng:
+        # Auch `agents: "text"` und Einträge ohne Mapping: beim Speichern
+        # gingen sie sonst still verloren (Bug-Hunt 14.12., Nachtrag zu M22)
+        raise ConfigFehler(f"{path.name}: unerwarteter Aufbau (erwartet: agents: "
+                           "[Liste von Einträgen]) — bitte zuerst von Hand reparieren")
+    if not isinstance(liste, list):
         return []
-    return [a for a in (liste or []) if isinstance(a, dict)]
+    return [a for a in liste if isinstance(a, dict)]
 
 
 # --- Agenten-Einstellungen aus dem Dashboard (Issue #73) --------------------

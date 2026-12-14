@@ -121,7 +121,10 @@ def pruefe(root: str | os.PathLike, agent: str, max_tag: Any = None,
         z["laeufe_gemeldet"] = gemeldet[-200:]
     # --- Tagesgrenze ---------------------------------------------------------
     if max_tag:
-        erlaubt = float(z.get("erlaubt") or max_tag)
+        # Freigaben („weiter") als Zuschlag merken, die Grenze selbst jedes Mal
+        # frisch aus der Konfiguration — sonst gälte eine Änderung erst morgen.
+        zusatz = float(z.get("zusatz") or 0)
+        erlaubt = max_tag + zusatz
         box = Mailbox(root, agent)
         if z.get("gesperrt") and z.get("frage_id") and not z.get("entschieden"):
             antwort = _antwort_auf(box, z["frage_id"])
@@ -129,6 +132,7 @@ def pruefe(root: str | os.PathLike, agent: str, max_tag: Any = None,
                 pfad, text = antwort
                 weiter = text.strip().lower().startswith(JA)
                 if weiter:
+                    zusatz = summe
                     erlaubt = summe + max_tag
                     z.update(gesperrt=False, frage_id=None)
                 else:
@@ -164,6 +168,7 @@ def pruefe(root: str | os.PathLike, agent: str, max_tag: Any = None,
                 f"nimmt keine neuen Tasks an, Rückfrage an den Menschen",
                 schwere="warnung", heute=round(summe, 2), grenze=erlaubt)
         z["erlaubt"] = erlaubt
+        z["zusatz"] = zusatz
         aus["grenze"] = erlaubt
         aus["gesperrt"] = bool(z.get("gesperrt"))
     if json.dumps(z, sort_keys=True) != vorher or alt.get("tag") != tag:

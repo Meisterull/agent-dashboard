@@ -837,6 +837,10 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 # Modellwahl (Issue #62) + Weckruf-Kennzeichen (Nachlauf-Modell)
                 "rollen_model": env.get("rollen_model"),
                 "model": env.get("model"),
+                # Reasoning-Stufe + Kostendeckel (Issues #72/#76)
+                "rollen_effort": env.get("rollen_effort"),
+                "effort": env.get("effort"),
+                "max_kosten": env.get("max_kosten"),
                 "weckruf": bool(env.get("weckruf")),
             }
 
@@ -1213,6 +1217,9 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 absender = ident(sender, "sender") if identity else (sender or "orchestrator")
             except ScopeError as exc:
                 return {"error": str(exc)}
+            unbekannt = _pruefe_absender(identity, absender)
+            if unbekannt:
+                return unbekannt
             _log(kanal, "deploy_status", token=token, phase=phase, sender=absender)
             try:
                 p = pakete.melde(token, phase or "", absender, title, target, repos, flags,
@@ -1449,7 +1456,7 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                 absender = ident(sender, "sender")
             except ScopeError as exc:
                 return {"error": str(exc)}
-            unbekannt = _pruefe_empfaenger(to)
+            unbekannt = _pruefe_absender(identity, absender) or _pruefe_empfaenger(to)
             if unbekannt:
                 return unbekannt
             if to == absender:

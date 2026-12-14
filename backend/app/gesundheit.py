@@ -40,6 +40,7 @@ import asyncio
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -50,6 +51,7 @@ from app.mailbox import (AGENT_NAME_RE, CLAIM_WATCHER, Mailbox, _lese_ordner,
                          alle_mailboxen, atomic_write_json, zu_frueh)
 
 CACHE = config.DATA_CONFIG_DIR / "gesundheit.json"
+_CACHE_LOCK = threading.Lock()  # merke() im Loop, merke_sitzungen() im Thread
 SITZUNG_MIN = float(os.environ.get("GESUNDHEIT_SITZUNG_MIN", "5"))
 FERN_FRIST = float(os.environ.get("GESUNDHEIT_FERN_FRIST", "25"))
 UPDATE_FRIST = 300.0
@@ -305,15 +307,16 @@ def sitzung_ampel(s: dict[str, Any], einst: dict[str, Any]) -> str:
 
 def merke_sitzungen(name: str, stand: dict[str, Any]) -> None:
     """Nur den Sitzungs-Teil des gemerkten Befunds ersetzen."""
-    daten = _lade_cache()
-    eintrag = dict(daten.get(name) or {})
-    eintrag["sitzungen"] = stand
-    daten[name] = eintrag
-    try:
-        config.DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(CACHE, daten)
-    except OSError:
-        pass
+    with _CACHE_LOCK:
+        daten = _lade_cache()
+        eintrag = dict(daten.get(name) or {})
+        eintrag["sitzungen"] = stand
+        daten[name] = eintrag
+        try:
+            config.DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(CACHE, daten)
+        except OSError:
+            pass
 
 
 async def frisch_starten(name: str, sitzung: str) -> dict[str, Any]:
@@ -397,13 +400,14 @@ def _lade_cache() -> dict[str, Any]:
 
 
 def merke(name: str, befund: dict[str, Any]) -> None:
-    daten = _lade_cache()
-    daten[name] = befund
-    try:
-        config.DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(CACHE, daten)
-    except OSError:
-        pass
+    with _CACHE_LOCK:
+        daten = _lade_cache()
+        daten[name] = befund
+        try:
+            config.DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(CACHE, daten)
+        except OSError:
+            pass
 
 
 # --- Ampeln und Zeilen ------------------------------------------------------

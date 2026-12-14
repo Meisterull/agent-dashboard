@@ -356,7 +356,13 @@ def _post_merken(root, stand: dict[str, Any]) -> None:
     from app.mailbox import atomic_write_json
     ordner = Path(root) / ORCHESTRATOR
     ordner.mkdir(parents=True, exist_ok=True)
-    stand["gemeldet"] = list(stand.get("gemeldet") or [])[-2000:]
+    # Deckel nur für Ids, die NICHT mehr in der Inbox liegen — sonst galten
+    # bei über 2000 Einträgen die ältesten wieder als neu (Bug-Hunt 14.12.)
+    from app.mailbox import Mailbox
+    da = {e.get("id") for e in Mailbox(root, ORCHESTRATOR).read_inbox()}
+    gemeldet = list(dict.fromkeys(stand.get("gemeldet") or []))
+    weg = set([i for i in gemeldet if i not in da][-2000:])
+    stand["gemeldet"] = [i for i in gemeldet if i in da or i in weg]
     atomic_write_json(ordner / POST_DATEI, stand)
 
 

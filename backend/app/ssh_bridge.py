@@ -82,6 +82,7 @@ _sessions: dict[str, _Session] = {}
 # derselben sid bauten sonst beide eine SSH-Verbindung auf; die zweite
 # verdrängte die erste aus dem Dict, deren Shell lief unsichtbar weiter.
 _aufbau: dict[str, asyncio.Lock] = {}
+NACHTRAG_RUNDEN = 20
 
 
 # ANSI-/Steuersequenzen für die Klartext-Ansicht des Replay-Puffers entfernen
@@ -318,7 +319,14 @@ async def bridge(websocket, agent_name: str) -> None:
                 # Puffer, ging aber an niemanden (sess.ws ist noch None). Nachtragen,
                 # bis nichts Neues mehr kam — die Übergabe an _pump unten passiert
                 # dann ohne await dazwischen, es kann nichts mehr durchrutschen.
-                while not sess.projekt and sess.stuecke > gesendet_bis:
+                # Höchstens NACHTRAG_RUNDEN Runden: schreibt die Shell ohne Pause
+                # (`yes`, großes `cat`), bringt jede Runde neue Stücke mit — ohne
+                # Deckel endete der Reattach nie (Bug-Hunt 14.12.). Danach geht
+                # es mit _pump weiter; höchstens die letzte Runde fehlt.
+                runden = 0
+                while (not sess.projekt and sess.stuecke > gesendet_bis
+                       and runden < NACHTRAG_RUNDEN):
+                    runden += 1
                     neu = min(sess.stuecke - gesendet_bis, len(sess.buffer))
                     stand = sess.stuecke
                     for teil in list(sess.buffer)[len(sess.buffer) - neu:]:

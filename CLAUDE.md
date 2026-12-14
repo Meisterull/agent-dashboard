@@ -265,6 +265,7 @@ cd backend && python -m tests.test_leitstand       # Leitstand (#80 B): Kanal, T
 cd backend && python -m tests.test_issue_84        # Ordner hochladen: Pfadprüfung, Unterordner, behalten, Remote/Windows, Zustellen
 cd backend && python -m tests.test_zipstrom        # Ordner als ZIP: Inhalt, Strom, Symlinks, gesperrt, Fehlerliste (Workspace + SFTP)
 cd backend && python -m tests.test_bughunt_runde2  # Bug-Hunt 22.10., Runde 2: M2–M29, N1–N11 (je Test der Name aus dem Bericht)
+cd backend && python -m tests.test_bughunt_2026_12_14  # Bug-Hunt 14.12. (Backend+Scripts seit 268e28e): je Fund ein Test
 
 # Ganzer Stack
 docker compose up --build                      # nginx+api+mcp(+tunnel) via supervisord
@@ -980,6 +981,19 @@ von Hand durchgespielt). Merker daraus: Ereignis-Log sperrt Anhängen/Rotieren �
 trennen; Schreib-Pfade für agents_ui/projekte/zeitplaene lesen streng (kaputt → ablehnen, 409);
 Remote-Suche erkennt GNU-find in der System-Probe (`SYSTEM_PROBE`), Inhaltssuche mit `grep --null`.
 Ungeprüft aus dem Bericht bleiben die 144 Verdachte mit Bewertung ≤ 3.
+
+## Bug-Hunt 14.12.2026 (Backend + Scripts seit 268e28e)
+
+44 Agenten, 22 Verdachte bewiesen → 20 Fehler, 19 gefixt (Tests `tests/test_bughunt_2026_12_14.py`, dazu
+`test_mcp_tools`, `test_ssh_bridge`, `test_bughunt_runde2`). Bericht in Claudes Memory
+(`reference_agent_dashboard_bugreport_2026-12-14.md`). Bewusst NICHT geändert: ein nach Rückfrage
+geparkter Task beginnt bei „kalt UND groß“ (#55) neu mit Übergabe — Zwischenstand und Antworten
+kommen über `merged_instruction` mit; die Regel „dieselbe task_id setzt IMMER fort“ gilt nur ohne
+diese Kostenbremse. Merker: `claim_task` muss jedes Feld liefern, das der Watcher aus dem Envelope
+liest (effort, rollen_effort, max_kosten fehlten); `gesundheit.pruef_befehl(None)` = keine
+Tunnel-Probe — SSH-Aufrufer geben `mcp_port or 9000`; alles, was als `--…` an den Watcher geht,
+gehört in `_ssh_cfg` (sonst kein Neustart bei Änderung); Monatsarchiv liest gzip-Mitglieder
+einzeln (`_gzip_zeilen`); 18 ungeprüfte Verdachte mit Bewertung 3 stehen im Bericht.
 
 ## Gotchas
 

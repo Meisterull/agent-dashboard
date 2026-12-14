@@ -1052,7 +1052,7 @@ async def gesundheit_uebersicht(frisch: bool = False) -> dict:
     `frisch=1` fragt zusätzlich die Maschinen per SSH ab (Claude-Code-Version,
     Anmeldung, Tunnel) — nur beim Öffnen der Übersicht und auf Knopfdruck."""
     if frisch:
-        port_fuer = {a["name"]: (a.get("connection") or {}).get("mcp_port")
+        port_fuer = {a["name"]: (a.get("connection") or {}).get("mcp_port") or 9000
                      for a in load_agents_full()
                      if a.get("name") and (a.get("connection") or {}).get("type") == "ssh"
                      and (a.get("connection") or {}).get("host")}
@@ -1092,7 +1092,7 @@ async def gesundheit_claude_update(name: str) -> dict:
     if not conn or conn.get("type") != "ssh":
         raise HTTPException(400, f"'{name}' ist keine SSH-Maschine.")
     ergebnis = await gesundheit.claude_update(name)
-    await gesundheit.pruefe_fern([name], {name: conn.get("mcp_port")})
+    await gesundheit.pruefe_fern([name], {name: conn.get("mcp_port") or 9000})
     return ergebnis
 
 

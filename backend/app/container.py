@@ -162,18 +162,18 @@ def _praefix(verbindung: str, werkzeug: str) -> str:
     return "sudo -n " if _sudo.get((verbindung, werkzeug)) else ""
 
 
-async def laufen(verbindung: str, werkzeug: str, befehl: str, frist: float = FRIST) -> str:
+async def laufen(verbindung: str, werkzeug: str, befehl: str, frist: float = FRIST, roh: bool = False):
     """`befehl` beginnt mit docker/pct/qm. Liefert stdout oder wirft
     ContainerFehler mit einer Meldung, die sagt, was fehlt."""
     rc, out, err = await _ausfuehren(verbindung, _praefix(verbindung, werkzeug) + befehl, frist)
     if rc == 0:
-        return _text(out)
+        return out if roh else _text(out)
     fehler = _text(err).strip() or _text(out).strip()
     if _VERWEIGERT.search(fehler) and not _sudo.get((verbindung, werkzeug)):
         rc2, out2, err2 = await _ausfuehren(verbindung, "sudo -n " + befehl, frist)
         if rc2 == 0:
             _sudo[(verbindung, werkzeug)] = True
-            return _text(out2)
+            return out2 if roh else _text(out2)
         fehler2 = _text(err2).strip()
         if _SUDO_PASSWORT.search(fehler2) or _VERWEIGERT.search(fehler2):
             raise ContainerFehler(_rechte_hinweis(werkzeug, fehler), 403)
@@ -397,7 +397,8 @@ async def dateien(verbindung: str, quelle: str, ziel: str, pfad: str | None) -> 
     pfad = _pfad(pfad)
     werkzeug = _werkzeug(quelle)
     vorsatz = _im(quelle, ziel)
-    q = shlex.quote(pfad)
+    # Schrägstrich am Ende: ls folgt so einem Symlink auf ein Verzeichnis (/bin -> usr/bin)
+    q = shlex.quote(pfad if pfad.endswith("/") else pfad + "/")
     try:
         text = await laufen(verbindung, werkzeug, f"{vorsatz}ls -lan --time-style=+%s -- {q}")
         mit_zeit = True
@@ -420,15 +421,15 @@ async def lesen(verbindung: str, quelle: str, ziel: str, pfad: str) -> dict:
     """Kleine Textdatei zum Ansehen (nur lesend)."""
     pruefe(verbindung, quelle, ziel)
     pfad = _pfad(pfad)
-    roh_text = await laufen(
+    roh = await laufen(
         verbindung, _werkzeug(quelle),
         f"{_im(quelle, ziel)}head -c {MAX_LESEN + 1} -- {shlex.quote(pfad)}",
+        roh=True,
     )
-    roh = roh_text.encode("utf-8", "replace")
-    if "\x00" in roh_text:
+    if b"\x00" in roh:
         raise ContainerFehler("Binärdatei — bitte herunterladen.", 415)
     zu_gross = len(roh) > MAX_LESEN
-    return {"pfad": pfad, "text": roh_text[:MAX_LESEN], "gekuerzt": zu_gross}
+    return {"pfad": pfad, "text": _text(roh[:MAX_LESEN]), "gekuerzt": zu_gross}
 
 
 async def herunterladen(verbindung: str, quelle: str, ziel: str, pfad: str) -> AsyncIterator[bytes]:

@@ -1516,9 +1516,8 @@ class Mailbox:
         dateien = sorted(self.monatsarchiv.glob("*.jsonl.gz"), reverse=True)
         for datei in dateien[:monate] if monate else dateien:
             try:
-                with gzip.open(datei, "rt", encoding="utf-8") as f:
-                    zeilen = f.read().splitlines()
-            except (OSError, EOFError, UnicodeDecodeError):
+                zeilen = _gzip_zeilen(datei.read_bytes())
+            except OSError:
                 continue
             teil = []
             for z in zeilen:
@@ -1626,6 +1625,34 @@ def alle_mailboxen(root: str | os.PathLike) -> list["Mailbox"]:
         except (ValueError, OSError):
             continue
     return out
+
+
+def _gzip_zeilen(roh: bytes) -> list[str]:
+    """Zeilen aus angehängten gzip-Mitgliedern — tolerant gegen ein kaputtes
+    Mitglied (Prozess beim Anhängen getötet, Platte voll). Ein einziges
+    gzip.read() warf dann für den GANZEN Monat (zlib.error), obwohl alles
+    davor und danach heil ist (Bug-Hunt 14.12.): kaputtes Mitglied
+    überspringen, beim nächsten gzip-Kopf weiterlesen."""
+    import zlib
+
+    zeilen: list[str] = []
+    pos = 0
+    while pos < len(roh):
+        d = zlib.decompressobj(31)
+        try:
+            daten = d.decompress(roh[pos:])
+            heil = d.eof
+        except zlib.error:
+            daten, heil = b"", False
+        if heil:
+            zeilen += daten.decode("utf-8", "replace").splitlines()
+            pos = len(roh) - len(d.unused_data)
+            continue
+        naechster = roh.find(b"\x1f\x8b\x08", pos + 1)
+        if naechster < 0:
+            break
+        pos = naechster
+    return zeilen
 
 
 def pflege(

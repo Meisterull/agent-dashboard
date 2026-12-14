@@ -346,6 +346,30 @@ def test_kein_tool_blockiert_den_loop(ws: Path) -> None:
     assert max(verzug) < 0.3, f"Loop stand {max(verzug):.2f}s still"
 
 
+def test_bughunt_1214_claim_traegt_effort_und_deckel(ws: Path) -> None:
+    """Bug-Hunt 14.12.: der Watcher übernimmt per claim_task — dort fehlten
+    effort, rollen_effort und max_kosten, die Automatik lief mit den Standards."""
+    mcp_server = _mcp_server_laden(ws)
+    (ws / "mailboxes" / "w1").mkdir(parents=True)
+    (ws / "mailboxes" / "chef").mkdir(parents=True)
+    mcp_server._effort_erlaubt = lambda a: ["high", "low"]
+    t = _tools(mcp_server)
+    r = t["send_task"](to="w1", instruction="x", sender="chef", effort="high", max_kosten=0.5)
+    c = t["claim_task"](task_id=r["id"], agent="w1", watcher=True)
+    assert c.get("effort") == "high" and c.get("max_kosten") == 0.5, c
+    assert "rollen_effort" in c, c
+
+
+def test_bughunt_1214_deploy_status_prueft_absender(ws: Path) -> None:
+    """Bug-Hunt 14.12.: ein erfundener Absender legte eine Geister-Mailbox an."""
+    mcp_server = _mcp_server_laden(ws)
+    (ws / "mailboxes" / "worker").mkdir(parents=True)
+    t = _tools(mcp_server)
+    r = t["deploy_status"](token="t1", phase="ausgestellt", sender="tippfehler")
+    assert "error" in r, r
+    assert not (ws / "mailboxes" / "tippfehler").exists(), "Geister-Mailbox angelegt"
+
+
 def main() -> None:
     tests = [test_project_ueberlebt_den_mcp_weg,
              test_watcher_traegt_laufdaten_nach_eigenabschluss_nach,
@@ -354,7 +378,9 @@ def main() -> None:
              test_unbekannter_empfaenger_wird_abgelehnt,
              test_antwort_raeumt_die_frage_ab,
              test_gebundener_kanal_erzwingt_identitaet,
-             test_kein_tool_blockiert_den_loop]
+             test_kein_tool_blockiert_den_loop,
+             test_bughunt_1214_claim_traegt_effort_und_deckel,
+             test_bughunt_1214_deploy_status_prueft_absender]
     for test in tests:
         tmp = Path(tempfile.mkdtemp(prefix="mcp-tools-"))
         try:
