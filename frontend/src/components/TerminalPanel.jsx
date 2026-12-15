@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { menueLage } from "../menueLage";
 import { getConnections, getProjekte, getSitzungen, getSshSessions, deleteSshSession } from "../api";
 import { kennung, sitzungFuerProjekt } from "../sitzungKennung";
 import { bestaetigen, melden } from "./Dialog";
@@ -330,13 +332,30 @@ const fensterWunsch = (aktion, n) =>
 
 // 📁 mit aufklappbarer Projektliste einer Verbindung. Schließt bei Klick
 // daneben oder Escape; ein Tipp auf ein Projekt öffnet dessen Terminal.
+// Die Liste liegt FEST am Bildschirm (Portal an body), nicht am Knopf: am
+// Handy hochkant lief sie bei einem 📁 am rechten Rand aus dem Bild, und das
+// Panel schnitt alles unterhalb ab — bei 19 Projekten war der Rest weder zu
+// sehen noch zu scrollen (15.12.2026). Jetzt: an den Bildschirm geklemmt,
+// höchstens bis zum unteren Rand hoch, darin scrollbar.
 function ProjektMenue({ name, projekte, onWahl }) {
-  const [auf, setAuf] = useState(false);
+  const [lage, setLage] = useState(null); // null = zu
   const ref = useRef(null);
+  const liste = useRef(null);
+  const auf = lage !== null;
+  const oeffnen = () => {
+    if (auf) return setLage(null);
+    const r = ref.current.getBoundingClientRect();
+    const vv = window.visualViewport;
+    setLage(menueLage(r, { w: vv?.width || window.innerWidth, h: vv?.height || window.innerHeight }));
+  };
   useEffect(() => {
     if (!auf) return;
     const zu = (e) => {
-      if (e.type === "keydown" ? e.key === "Escape" : !ref.current?.contains(e.target)) setAuf(false);
+      if (e.type === "keydown") {
+        if (e.key === "Escape") setLage(null);
+        return;
+      }
+      if (!ref.current?.contains(e.target) && !liste.current?.contains(e.target)) setLage(null);
     };
     document.addEventListener("pointerdown", zu);
     document.addEventListener("keydown", zu);
@@ -348,30 +367,41 @@ function ProjektMenue({ name, projekte, onWahl }) {
   return (
     <span ref={ref} className="relative inline-flex">
       <button
-        onClick={() => setAuf((a) => !a)}
+        onClick={oeffnen}
         title={t("Projekt-Terminal öffnen (Claude Code in tmux)")}
         data-test={`projekte-${name}`}
         className="rounded px-1 text-xs text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300"
       >
         📁
       </button>
-      {auf && (
-        <div className="absolute left-0 top-full z-20 mt-1 min-w-[10rem] rounded border border-slate-300 bg-white py-1 shadow-lg dark:border-slate-600 dark:bg-slate-800">
-          {projekte.map((p) => (
-            <button
-              key={p.name}
-              onClick={() => {
-                setAuf(false);
-                onWahl(p.name);
-              }}
-              title={`${p.pfad} — ${p.befehl}`}
-              className="block w-full px-3 py-1 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700"
-            >
-              {p.name}
-            </button>
-          ))}
-        </div>
-      )}
+      {auf &&
+        createPortal(
+          <div
+            ref={liste}
+            data-projektliste={name}
+            style={{ position: "fixed", zIndex: 60, ...lage }}
+            className="overflow-y-auto overscroll-contain rounded border border-slate-300 bg-white py-1 shadow-lg [touch-action:pan-y] dark:border-slate-600 dark:bg-slate-800"
+          >
+            {projekte.map((p) => (
+              <button
+                key={p.name}
+                onClick={() => {
+                  setLage(null);
+                  onWahl(p.name);
+                }}
+                title={`${p.pfad} — ${p.befehl}`}
+                className="block w-full px-3 py-1.5 text-left text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <span className="block truncate text-sm">{p.name}</span>
+                <span className="block truncate text-[11px] text-slate-400" dir="rtl">
+                  {/* rtl: bei Platzmangel fällt der Anfang weg, der Ordnername bleibt */}
+                  <bdi>{p.pfad}</bdi>
+                </span>
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
     </span>
   );
 }

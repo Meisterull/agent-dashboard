@@ -224,10 +224,11 @@ cd frontend && node tests/test_rollentext.mjs      # Rollen-Dialog (#72): effort
 cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennung Modell · Stufe, soll/ist
 cd frontend && node tests/test_bughunt.mjs         # Bug-Hunt Runde 2: Strg+ß, Sprachabgleich im Privatmodus, fittenOhneSprung
 cd frontend && node tests/test_schwung.mjs         # Terminal: Schwung nach dem Wischen (Messen, Auslaufen, bildratenunabhängig)
+cd frontend && node tests/test_menuelage.mjs       # Projektliste (📁) bleibt am Handy im Bild, nach oben bei wenig Platz
 # Im echten Browser (Prüfstand ohne Backend/Login, ?panel=… wählt den Teil) —
 # Aufruf steht im Kopf der Testdatei; Handy-Format + Touch-Emulation:
 #   tests/test_workspace_browser.cjs  Fensteranordnung (#24)
-#   tests/test_terminalfenster_browser.cjs  Terminal verdoppeln (◫/⇄/✕, ?panel=terminalfenster)
+#   tests/test_terminalfenster_browser.cjs  Terminal verdoppeln (◫/⇄/✕, ?panel=terminalfenster; &viele = 19 Projekte am Handy)
 #   tests/test_agents_browser.cjs     Agenten-Panel: Nachrichten (#33)
 #   tests/test_terminal_browser.cjs   Terminal wischen/Größenwechsel (#35), Wortvorschläge
 #   tests/test_keybar_browser.cjs     Tastenleiste bleibt wischbar

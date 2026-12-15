@@ -853,6 +853,14 @@ if (welches === "terminal") {
       return json({ projekte: { werkstatt: [
         { name: "zeitalter", pfad: "/home/u/zeitalter", befehl: "claude --continue" },
         { name: "bot", pfad: "/home/u/bot", befehl: "claude" },
+        // &viele: 19 Projekte wie im Echtbetrieb (Liste am Handy scrollen)
+        ...(new URLSearchParams(location.search).has("viele")
+          ? Array.from({ length: 17 }, (_, i) => ({
+              name: i === 10 ? "videolader" : `projekt-${i + 3}`,
+              pfad: `/home/u/ein/ziemlich/langer/pfad/projekt-${i + 3}`,
+              befehl: "claude --continue",
+            }))
+          : []),
       ] } });
     // „Was läuft" (Issue #75): im Projekt zeitalter hat sich eine Sitzung gemeldet.
     if (String(url).startsWith("/api/sitzungen"))

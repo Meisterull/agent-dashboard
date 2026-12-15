@@ -58,6 +58,14 @@ const tabs = (page, id) =>
         ? name(b.previousElementSibling.previousElementSibling)
         : name(b.previousElementSibling));
   });
+// Projektliste (📁) hängt als Portal am body, nicht im Panel
+const projektKlick = (page, name) =>
+  page.$eval("[data-projektliste]", (l, name) => {
+    const b = [...l.querySelectorAll("button")].find((x) => x.querySelector("span")?.textContent.trim() === name);
+    if (!b) throw new Error(`kein Projekt „${name}“`);
+    b.click();
+  }, name);
+
 const klick = (page, id, text) =>
   page.$eval(`section[data-panel-id="${id}"]`, (s, text) => {
     const b = [...s.querySelectorAll("button")].find((x) => x.textContent.trim() === text);
@@ -178,7 +186,7 @@ const klick = (page, id, text) =>
     && !(await page.$('section[data-panel-id="terminal"] [data-test="projekte-server"]')));
   await page.click('section[data-panel-id="terminal"] [data-test="projekte-werkstatt"]');
   await warte(150);
-  await klick(page, "terminal", "zeitalter");
+  await projektKlick(page, "zeitalter");
   await warte(250);
   pruefe("Projekt-Tab „werkstatt · zeitalter“ im ersten Fenster",
     (await tabs(page, "terminal")).includes("werkstatt · zeitalter"), await tabs(page, "terminal"));
@@ -189,13 +197,54 @@ const klick = (page, id, text) =>
     (await page.$$eval('section[data-panel-id="terminal"] [data-tab-kennung]', (ks) => ks.map((k) => k.textContent.trim()).join(","))) === "opus·high");
   await page.click('section[data-panel-id="terminal:2"] [data-test="projekte-werkstatt"]');
   await warte(150);
-  await klick(page, "terminal:2", "zeitalter");
+  await projektKlick(page, "zeitalter");
   await warte(250);
   pruefe("im zweiten Fenster geöffnet = herübergeholt, nicht gedoppelt",
     (await tabs(page, "terminal:2")).includes("werkstatt · zeitalter")
     && !(await tabs(page, "terminal")).includes("werkstatt · zeitalter"),
     { eins: await tabs(page, "terminal"), zwei: await tabs(page, "terminal:2") });
-  pruefe("Projektmenü ist nach der Wahl zu", !(await page.$eval('section[data-panel-id="terminal:2"]', (s) => [...s.querySelectorAll("button")].some((b) => b.textContent.trim() === "bot"))));
+  pruefe("Projektmenü ist nach der Wahl zu", !(await page.$("[data-projektliste]")));
+
+  // Handy hochkant, 19 Projekte, 📁 am rechten Rand (15.12.2026): die Liste
+  // lief rechts aus dem Bild und war unten abgeschnitten, nicht scrollbar —
+  // videolader (Nr. 12) war so gar nicht erreichbar.
+  console.log("Handy: lange Projektliste:");
+  await page.setViewport({ width: 390, height: 640, isMobile: true, hasTouch: true });
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(ZIEL + "&viele", { waitUntil: "networkidle0" });
+  await page.waitForSelector('[data-test="projekte-werkstatt"]');
+  await warte(300);
+  await page.tap('[data-test="projekte-werkstatt"]');
+  await warte(150);
+  const liste = await page.$eval("[data-projektliste]", (l) => {
+    const r = l.getBoundingClientRect();
+    return { links: r.left, rechts: r.right, unten: r.bottom, oben: r.top, scrollH: l.scrollHeight, h: l.clientHeight, n: l.querySelectorAll("button").length };
+  });
+  pruefe("19 Projekte in der Liste", liste.n === 19, liste.n);
+  pruefe("Liste ganz im Bild (links/rechts)", liste.links >= 0 && liste.rechts <= 390, JSON.stringify(liste));
+  pruefe("Liste endet über dem unteren Rand", liste.unten <= 640 && liste.oben >= 0, JSON.stringify(liste));
+  pruefe("…und scrollt (mehr Inhalt als Höhe)", liste.scrollH > liste.h, JSON.stringify(liste));
+  // mit dem Finger hinunterwischen bis videolader
+  const lr = await page.$eval("[data-projektliste]", (l) => { const r = l.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height - 20, r.top + 20]; });
+  for (let k = 0; k < 3; k++) {
+    await page.touchscreen.touchStart(lr[0], lr[1]);
+    for (let i = 1; i <= 8; i++) await page.touchscreen.touchMove(lr[0], lr[1] - ((lr[1] - lr[2]) * i) / 8);
+    await page.touchscreen.touchEnd();
+    await warte(150);
+  }
+  const gescrollt = await page.$eval("[data-projektliste]", (l) => l.scrollTop);
+  pruefe("Wischen scrollt die Liste", gescrollt > 0, gescrollt);
+  pruefe("Liste nach dem Wischen noch offen", !!(await page.$("[data-projektliste]")));
+  const sicht = await page.$eval("[data-projektliste]", (l) => {
+    const b = [...l.querySelectorAll("button")].find((x) => x.textContent.includes("videolader"));
+    b.scrollIntoView({ block: "nearest" });
+    const r = b.getBoundingClientRect(), lr = l.getBoundingClientRect();
+    return r.top >= lr.top && r.bottom <= lr.bottom;
+  });
+  pruefe("videolader erreichbar", sicht);
+  await projektKlick(page, "videolader");
+  await warte(250);
+  pruefe("Tipp öffnet „werkstatt · videolader“", JSON.stringify(await tabs(page, "terminal")).includes("werkstatt · videolader"), await tabs(page, "terminal"));
 
   pruefe("keine Skriptfehler", skriptfehler.length === 0, skriptfehler.join(" | "));
   await browser.close();
