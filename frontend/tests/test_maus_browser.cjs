@@ -242,6 +242,46 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
       pruefe("…Richtung nach oben (Finger runter = zurückblättern)", /\x1b\[<64;/.test(roh) && !/\x1b\[<65;/.test(roh), JSON.stringify(roh.slice(0, 40)));
     }
   }
+  // Schwung (15.12.2026): ein schneller Wisch rollt nach dem Loslassen weiter
+  // und läuft aus — vorher lief tmux nur genau so weit wie der Finger.
+  {
+    await leeren();
+    const zeile = await page.evaluate(() => document.querySelector(".xterm-screen").clientHeight / window.__term.rows);
+    const [x, y] = await page.$eval(".xterm-screen", (s) => { const b = s.getBoundingClientRect(); return [b.left + 120, b.top + 80]; });
+    await page.touchscreen.touchStart(x, y);
+    for (let i = 1; i <= 6; i++) await page.touchscreen.touchMove(x, y + Math.round(zeile * 20 * i / 6));
+    await page.touchscreen.touchEnd();
+    const sofort = await zaehle();
+    await warte(2500);
+    const spaeter = await zaehle();
+    pruefe(`Schneller Wisch rollt weiter (${sofort} → ${spaeter} Meldungen à 5 Zeilen)`, spaeter > sofort, `${sofort} → ${spaeter}`);
+    const n1 = await zaehle();
+    await warte(500);
+    pruefe("…und läuft von selbst aus", (await zaehle()) === n1);
+    // langsam, Finger ruht vor dem Loslassen → kein Schwung
+    await leeren();
+    await page.touchscreen.touchStart(x, y);
+    for (let i = 1; i <= 10; i++) {
+      await page.touchscreen.touchMove(x, y + Math.round(zeile * 10 * i / 10));
+      await warte(40);
+    }
+    await warte(250);
+    await page.touchscreen.touchEnd();
+    const ruhig = await zaehle();
+    await warte(1000);
+    pruefe("Langsam gelesen, Finger ruht → kein Weiterrollen", (await zaehle()) === ruhig, `${ruhig} → ${await zaehle()}`);
+    // Finger fängt den Schwung
+    await leeren();
+    await page.touchscreen.touchStart(x, y);
+    for (let i = 1; i <= 6; i++) await page.touchscreen.touchMove(x, y + Math.round(zeile * 20 * i / 6));
+    await page.touchscreen.touchEnd();
+    await warte(80);
+    await page.touchscreen.touchStart(x, y);
+    const gefangen = await zaehle();
+    await warte(600);
+    pruefe("Aufsetzen hält den Schwung an", (await zaehle()) === gefangen, `${gefangen} → ${await zaehle()}`);
+    await page.touchscreen.touchEnd();
+  }
   // Touchpad und Mausrad am PC (Desktop-Ansicht, nicht die Handy-Emulation)
   await page.setViewport({ width: 1000, height: 700 });
   await page.goto(ZIEL + "&tmux", { waitUntil: "networkidle0" });

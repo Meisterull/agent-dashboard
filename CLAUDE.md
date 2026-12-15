@@ -160,7 +160,10 @@ frontend/                  React 18 + Vite 6 + Tailwind v4 (komplettes Dashboard
                            verliert bei einer Wischgeste das Berührungsziel
                            (DOM-Renderer ersetzt die Zeilen) — Zeiger festhalten
                            statt nativ scrollen; fittenOhneSprung hält die
-                           Stelle im Verlauf beim Tastatur-Wechsel
+                           Stelle im Verlauf beim Tastatur-Wechsel; Schwung
+                           (15.12.2026): schneller Wisch rollt nach dem Loslassen
+                           weiter (v0·e^(−t/400 ms)), Aufsetzen fängt ihn — nötig,
+                           seit die tmux-Rad-Drossel den Finger 1:1 laufen lässt
   src/termEingabe.js       Bildschirmtastatur im Terminal (10.10.2026): xterm schickt
                            nach einem angenommenen Wortvorschlag die GANZE Zeile noch
                            einmal (`neu.replace(alt, "")` im CompositionHelper) — auf
@@ -218,6 +221,7 @@ cd frontend && node tests/test_maus.mjs            # Terminal-Maus (#68): Abfän
 cd frontend && node tests/test_rollentext.mjs      # Rollen-Dialog (#72): effort-Zeile im Frontmatter lesen/setzen
 cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennung Modell · Stufe, soll/ist
 cd frontend && node tests/test_bughunt.mjs         # Bug-Hunt Runde 2: Strg+ß, Sprachabgleich im Privatmodus, fittenOhneSprung
+cd frontend && node tests/test_schwung.mjs         # Terminal: Schwung nach dem Wischen (Messen, Auslaufen, bildratenunabhängig)
 # Im echten Browser (Prüfstand ohne Backend/Login, ?panel=… wählt den Teil) —
 # Aufruf steht im Kopf der Testdatei; Handy-Format + Touch-Emulation:
 #   tests/test_workspace_browser.cjs  Fensteranordnung (#24)

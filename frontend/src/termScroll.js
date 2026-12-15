@@ -11,6 +11,40 @@ function zeilenHoehe(term, el) {
   return hoehe > 0 ? hoehe : 17;
 }
 
+// Schwung nach dem Loslassen (15.12.2026): seit der Rad-Drossel für tmux
+// (termMaus.radDrossel) läuft der Inhalt genau so weit wie der Finger — am
+// Handy mit 30–40 Zeilen je Bildschirm hieß das „Scrollen geht sehr langsam“.
+// Wie überall am Handy rollt ein schneller Wisch darum weiter und läuft aus:
+// v(t) = v0 · e^(−t/τ), Gesamtweg = v0 · τ. Schnell nacheinander in dieselbe
+// Richtung geworfen, addiert sich der Schwung (wie iOS/Android).
+export const SCHWUNG_TAU = 400; // ms, Auslaufzeit
+export const SCHWUNG_FENSTER = 100; // ms, über diese Spanne wird gemessen
+export const SCHWUNG_MIN = 0.02; // Zeilen je ms — darunter kein Schwung (langsames Lesen)
+export const SCHWUNG_STOPP = 0.004; // Zeilen je ms — darunter ist er ausgelaufen
+export const SCHWUNG_MAX = 3; // Zeilen je ms — Deckel gegen Ausreißer
+
+/**
+ * Geschwindigkeit am Ende einer Geste in Zeilen je ms. `proben` = [{t, zeilen}]
+ * (Weg je Bewegung, Vorzeichen = Richtung), `jetzt` = Zeit des Loslassens.
+ * Ruhte der Finger vor dem Loslassen, gibt es keinen Schwung (0).
+ */
+export function schwungMessen(proben, jetzt, fenster = SCHWUNG_FENSTER) {
+  const frisch = proben.filter((p) => jetzt - p.t <= fenster);
+  if (frisch.length < 2) return 0;
+  const weg = frisch.slice(1).reduce((a, p) => a + p.zeilen, 0);
+  const dauer = Math.max(jetzt - frisch[0].t, 16);
+  const v = weg / dauer;
+  if (Math.abs(v) < SCHWUNG_MIN) return 0;
+  return Math.max(-SCHWUNG_MAX, Math.min(SCHWUNG_MAX, v));
+}
+
+/** Ein Zeitschritt des Auslaufens: [Weg in Zeilen, neue Geschwindigkeit]. */
+export function schwungSchritt(v, dt, tau = SCHWUNG_TAU) {
+  const neu = v * Math.exp(-dt / tau);
+  // exakt integriert, damit die Summe nicht von der Bildrate abhängt
+  return [(v - neu) * tau, Math.abs(neu) < SCHWUNG_STOPP ? 0 : neu];
+}
+
 /**
  * Wischen im Verlauf. Gibt eine Abräumfunktion zurück.
  *
@@ -71,6 +105,46 @@ export function wischScrollen(term) {
     return puffer.baseY > 0 ? "verlauf" : null;
   };
   let modus = null; // Lage beim Aufsetzen des Fingers — gilt für die ganze Geste
+  let proben = []; // [{t, zeilen}] der laufenden Geste, für den Schwung
+  let letztesEreignis = null; // Koordinaten für die Rad-Ereignisse des Schwungs
+  let schwung = 0; // Zeilen je ms, 0 = steht
+  let schwungRahmen = null;
+  let schwungZeit = 0;
+  let wurfVorher = 0; // beim Aufsetzen noch rollender Schwung
+
+  // Zeilen weiterreichen — gemeinsam für Finger und Schwung
+  const schieben = (zeilen, e) => {
+    rest += zeilen;
+    const ganze = Math.trunc(rest);
+    if (!ganze) return true;
+    rest -= ganze;
+    // Finger nach unten = zurück: negative Zeilen = Rad nach oben (deltaY < 0)
+    if (modus === "verlauf") {
+      const vorher = term.buffer.active.viewportY;
+      term.scrollLines(ganze);
+      return term.buffer.active.viewportY !== vorher; // Anschlag → Schwung aus
+    }
+    radSenden(ganze, e);
+    return true;
+  };
+
+  const schwungStopp = () => {
+    if (schwungRahmen !== null) cancelAnimationFrame(schwungRahmen);
+    schwungRahmen = null;
+    schwung = 0;
+  };
+
+  const schwungRollen = (zeit) => {
+    const dt = Math.min(zeit - schwungZeit, 50); // Hintergrund-Tab: kein Riesensprung
+    schwungZeit = zeit;
+    const [weg, neu] = schwungSchritt(schwung, dt);
+    schwung = neu;
+    if (!schieben(weg, letztesEreignis) || !schwung) {
+      schwungStopp();
+      return;
+    }
+    schwungRahmen = requestAnimationFrame(schwungRollen);
+  };
 
   // Fingerweg als Mausrad weiterreichen, ein Ereignis je Zeile: im Maus-Modus
   // macht xterm aus JEDEM wheel genau einen Report, egal wie groß deltaY ist.
@@ -98,11 +172,14 @@ export function wischScrollen(term) {
 
   const runter = (e) => {
     if (e.pointerType === "mouse") return;
+    wurfVorher = schwung; // Finger fängt den Schwung (wie überall am Handy)
+    schwungStopp();
     modus = lage();
     if (!modus) return;
     zeiger = e.pointerId;
     letzteY = e.clientY;
     rest = 0;
+    proben = [{ t: e.timeStamp, zeilen: 0 }];
     try {
       wurzel.setPointerCapture(e.pointerId);
     } catch {
@@ -114,14 +191,11 @@ export function wischScrollen(term) {
     if (zeiger !== e.pointerId) return;
     const weg = letzteY - e.clientY; // Finger nach oben = weiter nach unten im Verlauf
     letzteY = e.clientY;
-    rest += weg / zeilenHoehe(term, scrollflaeche());
-    const ganze = Math.trunc(rest);
-    if (ganze) {
-      rest -= ganze;
-      // Finger nach unten = zurück: negative Zeilen = Rad nach oben (deltaY < 0)
-      if (modus === "verlauf") term.scrollLines(ganze);
-      else radSenden(ganze, e);
-    }
+    const zeilen = weg / zeilenHoehe(term, scrollflaeche());
+    proben.push({ t: e.timeStamp, zeilen });
+    if (proben.length > 30) proben.shift();
+    letztesEreignis = { clientX: e.clientX, clientY: e.clientY };
+    schieben(zeilen, e);
   };
 
   const ende = (e) => {
@@ -132,6 +206,16 @@ export function wischScrollen(term) {
     } catch {
       /* schon losgelassen */
     }
+    if (e.type !== "pointerup" || !letztesEreignis) return;
+    let v = schwungMessen(proben, e.timeStamp);
+    // noch rollender Schwung in dieselbe Richtung: obendrauf (zweiter Wurf)
+    if (v && Math.sign(wurfVorher) === Math.sign(v)) {
+      v = Math.max(-SCHWUNG_MAX, Math.min(SCHWUNG_MAX, v + wurfVorher));
+    }
+    if (!v || typeof requestAnimationFrame !== "function") return;
+    schwung = v;
+    schwungZeit = performance.now();
+    schwungRahmen = requestAnimationFrame(schwungRollen);
   };
 
   // Während WIR die Geste führen, darf xterms eigene Touch-Behandlung nicht
@@ -149,6 +233,7 @@ export function wischScrollen(term) {
   wurzel.addEventListener("pointercancel", ende, fangen);
   wurzel.addEventListener("touchmove", touchAbfangen, { ...fangen, passive: false });
   return () => {
+    schwungStopp();
     wurzel.style.touchAction = vorherigeTouchAction;
     wurzel.removeEventListener("pointerdown", runter, fangen);
     wurzel.removeEventListener("pointermove", bewegen, fangen);
