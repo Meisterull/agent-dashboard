@@ -9,6 +9,7 @@ import {
   setzeMausStandard,
 } from "../termMaus";
 import { t } from "../sprache";
+import { WISCH_TEMPI, WISCH_TEMPO_EREIGNIS, setzeWischTempo, wischTempo } from "../termScroll";
 
 // Hinweis oben rechts im Terminal (Issue #68). Bisher stand „App steuert die
 // Maus …" dauerhaft da, sobald eine TUI Maus-Reporting einschaltete — in
@@ -113,13 +114,19 @@ function Wahl({ wert, werte, onWahl, name }) {
 export function TerminalMausEinstellung() {
   const [stufe, setStufe] = useState(hinweisStufe);
   const [standard, setStandard] = useState(mausStandard);
+  const [tempo, setTempo] = useState(wischTempo);
   useEffect(() => {
     const neu = () => {
       setStufe(hinweisStufe());
       setStandard(mausStandard());
+      setTempo(wischTempo());
     };
     window.addEventListener(EREIGNIS, neu);
-    return () => window.removeEventListener(EREIGNIS, neu);
+    window.addEventListener(WISCH_TEMPO_EREIGNIS, neu);
+    return () => {
+      window.removeEventListener(EREIGNIS, neu);
+      window.removeEventListener(WISCH_TEMPO_EREIGNIS, neu);
+    };
   }, []);
   const stufenName = { aus: t("aus"), kurz: t("kurz"), immer: t("immer") };
   return (
@@ -150,6 +157,18 @@ export function TerminalMausEinstellung() {
             onWahl={setzeMausStandard}
           />
         </label>
+        <label className="flex flex-wrap items-center gap-2">
+          <span className="w-40">{t("Wisch-Tempo (Finger)")}</span>
+          <Wahl
+            name="wischtempo"
+            wert={tempo}
+            werte={WISCH_TEMPI.map((v) => [v, t(`${String(v).replace(".", ",")}×`)])}
+            onWahl={setzeWischTempo}
+          />
+        </label>
+        <p className="text-slate-400">
+          {t("Wisch-Tempo: so viele Zeilen rollt der Verlauf je Zeile Fingerweg — der Schwung nach dem Loslassen wird mit schneller. 1× = genau mit dem Finger.")}
+        </p>
         <p className="text-slate-400">
           {t("„kurz“ zeigt den Hinweis 4 s, wenn eine App die Maus übernimmt. „✂ zum Markieren“: Ziehen markiert wie gewohnt, Klicks und Mausrad erreichen tmux/Claude Code dann nicht — den Verlauf zeigt der Kopier-Modus (⎘). Je Terminal umschaltbar mit 🖱/✂ in der Tastenleiste.")}
         </p>

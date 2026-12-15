@@ -1,3 +1,5 @@
+import { lsGet, lsSet } from "./speicher.js";
+
 // Wischen und Größenwechsel im Terminal (xterm) — die zwei Stellen, an denen
 // xterm.js am Handy nicht das tut, was ein Finger erwartet.
 //
@@ -22,6 +24,25 @@ export const SCHWUNG_FENSTER = 100; // ms, über diese Spanne wird gemessen
 export const SCHWUNG_MIN = 0.02; // Zeilen je ms — darunter kein Schwung (langsames Lesen)
 export const SCHWUNG_STOPP = 0.004; // Zeilen je ms — darunter ist er ausgelaufen
 export const SCHWUNG_MAX = 3; // Zeilen je ms — Deckel gegen Ausreißer
+
+// Wisch-Tempo je Gerät (15.12.2026): so viele Zeilen läuft der Inhalt je
+// Fingerzeile — und der Schwung danach entsprechend schneller. 1 = genau
+// mit dem Finger. Gelesen bei jedem Aufsetzen, wirkt also sofort.
+export const LS_WISCH_TEMPO = "term.wischTempo";
+export const WISCH_TEMPI = [1, 1.5, 2, 3, 4];
+export const WISCH_TEMPO_STANDARD = 2;
+export const WISCH_TEMPO_EREIGNIS = "term:wisch-tempo";
+
+export function wischTempo() {
+  const v = Number(lsGet(LS_WISCH_TEMPO));
+  return WISCH_TEMPI.includes(v) ? v : WISCH_TEMPO_STANDARD;
+}
+
+export function setzeWischTempo(v) {
+  if (!WISCH_TEMPI.includes(v)) return;
+  lsSet(LS_WISCH_TEMPO, String(v));
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(WISCH_TEMPO_EREIGNIS));
+}
 
 /**
  * Geschwindigkeit am Ende einer Geste in Zeilen je ms. `proben` = [{t, zeilen}]
@@ -111,6 +132,7 @@ export function wischScrollen(term) {
   let schwungRahmen = null;
   let schwungZeit = 0;
   let wurfVorher = 0; // beim Aufsetzen noch rollender Schwung
+  let tempo = 1; // Wisch-Tempo der laufenden Geste
 
   // Zeilen weiterreichen — gemeinsam für Finger und Schwung
   const schieben = (zeilen, e) => {
@@ -179,6 +201,7 @@ export function wischScrollen(term) {
     zeiger = e.pointerId;
     letzteY = e.clientY;
     rest = 0;
+    tempo = wischTempo();
     proben = [{ t: e.timeStamp, zeilen: 0 }];
     try {
       wurzel.setPointerCapture(e.pointerId);
@@ -195,7 +218,7 @@ export function wischScrollen(term) {
     proben.push({ t: e.timeStamp, zeilen });
     if (proben.length > 30) proben.shift();
     letztesEreignis = { clientX: e.clientX, clientY: e.clientY };
-    schieben(zeilen, e);
+    schieben(zeilen * tempo, e);
   };
 
   const ende = (e) => {
@@ -207,10 +230,12 @@ export function wischScrollen(term) {
       /* schon losgelassen */
     }
     if (e.type !== "pointerup" || !letztesEreignis) return;
-    let v = schwungMessen(proben, e.timeStamp);
+    // gemessen in Fingerzeilen (Schwellen gelten für den Finger), dann im Tempo
+    let v = schwungMessen(proben, e.timeStamp) * tempo;
     // noch rollender Schwung in dieselbe Richtung: obendrauf (zweiter Wurf)
     if (v && Math.sign(wurfVorher) === Math.sign(v)) {
-      v = Math.max(-SCHWUNG_MAX, Math.min(SCHWUNG_MAX, v + wurfVorher));
+      const max = SCHWUNG_MAX * tempo;
+      v = Math.max(-max, Math.min(max, v + wurfVorher));
     }
     if (!v || typeof requestAnimationFrame !== "function") return;
     schwung = v;

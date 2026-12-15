@@ -9,6 +9,10 @@ export default {
   "Wirkt sofort und nur auf diesem Gerät.": "Takes effect immediately and only on this device.",
   "Maus-Hinweis im Terminal": "Mouse hint in the terminal",
   "Maus in neuen Terminals": "Mouse in new terminals",
+  "Wisch-Tempo (Finger)": "Swipe speed (finger)",
+  "1,5×": "1.5×",
+  "Wisch-Tempo: so viele Zeilen rollt der Verlauf je Zeile Fingerweg — der Schwung nach dem Loslassen wird mit schneller. 1× = genau mit dem Finger.":
+    "Swipe speed: how many lines the scrollback moves per line of finger travel — the fling after letting go speeds up too. 1× = exactly with the finger.",
   "🖱 für die App": "🖱 for the app",
   "✂ zum Markieren": "✂ for selecting",
   "„kurz“ zeigt den Hinweis 4 s, wenn eine App die Maus übernimmt. „✂ zum Markieren“: Ziehen markiert wie gewohnt, Klicks und Mausrad erreichen tmux/Claude Code dann nicht — den Verlauf zeigt der Kopier-Modus (⎘). Je Terminal umschaltbar mit 🖱/✂ in der Tastenleiste.":

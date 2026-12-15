@@ -163,7 +163,9 @@ frontend/                  React 18 + Vite 6 + Tailwind v4 (komplettes Dashboard
                            Stelle im Verlauf beim Tastatur-Wechsel; Schwung
                            (15.12.2026): schneller Wisch rollt nach dem Loslassen
                            weiter (v0·e^(−t/400 ms)), Aufsetzen fängt ihn — nötig,
-                           seit die tmux-Rad-Drossel den Finger 1:1 laufen lässt
+                           seit die tmux-Rad-Drossel den Finger 1:1 laufen lässt; Wisch-Tempo je
+                           Gerät (`term.wischTempo`, 1–4×, Standard 2×, Einstellungen → Terminal)
+                           vervielfacht Fingerweg UND Schwung
   src/termEingabe.js       Bildschirmtastatur im Terminal (10.10.2026): xterm schickt
                            nach einem angenommenen Wortvorschlag die GANZE Zeile noch
                            einmal (`neu.replace(alt, "")` im CompositionHelper) — auf

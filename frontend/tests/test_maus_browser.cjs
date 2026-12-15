@@ -226,6 +226,8 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   for (const tmux of [false, true]) {
     // frühere Schritte haben „Markieren“ als Standard gemerkt — hier gilt „App“
     await page.evaluate(() => localStorage.setItem("term.mausStandard", "app"));
+    // Wisch-Tempo 1× = Finger 1:1 (Standard ist 2×, eigener Fall unten)
+    await page.evaluate(() => localStorage.setItem("term.wischTempo", "1"));
     await page.goto(ZIEL + (tmux ? "&tmux" : ""), { waitUntil: "networkidle0" });
     await page.waitForFunction(() => window.__term && window.__maus, { timeout: 8000 });
     await schreibe("\x1b[?1000h\x1b[?1006h\x1b[?1049h");
@@ -242,6 +244,24 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
       pruefe("…Richtung nach oben (Finger runter = zurückblättern)", /\x1b\[<64;/.test(roh) && !/\x1b\[<65;/.test(roh), JSON.stringify(roh.slice(0, 40)));
     }
   }
+  // Wisch-Tempo (15.12.2026): 3× → 20 Zeilen Fingerweg = 60 Zeilen = 12 Meldungen;
+  // ohne Eintrag gilt 2× (Standard). Gelesen beim Aufsetzen, kein Neuladen nötig.
+  for (const [wert, soll] of [["3", 12], [null, 8]]) {
+    await page.evaluate((w) => (w ? localStorage.setItem("term.wischTempo", w) : localStorage.removeItem("term.wischTempo")), wert);
+    await leeren();
+    const zeile = await page.evaluate(() => document.querySelector(".xterm-screen").clientHeight / window.__term.rows);
+    // gezählt direkt beim Loslassen — danach rollt der Schwung (auch im Tempo) weiter
+    const [x, y] = await page.$eval(".xterm-screen", (s) => { const b = s.getBoundingClientRect(); return [b.left + 120, b.top + 80]; });
+    await page.touchscreen.touchStart(x, y);
+    for (let i = 1; i <= 20; i++) await page.touchscreen.touchMove(x, y + (Math.round(zeile * 20) * i) / 20);
+    const n = await zaehle();
+    await page.touchscreen.touchEnd();
+    await page.touchscreen.touchStart(x, y); // Schwung fangen, damit er den nächsten Fall nicht stört
+    await page.touchscreen.touchEnd();
+    await warte(100);
+    pruefe(`Wisch-Tempo ${wert ? wert + "×" : "Standard (2×)"}: 20 Zeilen Wisch → ${soll} Meldungen`, n === soll, `${n}`);
+  }
+  await page.evaluate(() => localStorage.setItem("term.wischTempo", "1"));
   // Schwung (15.12.2026): ein schneller Wisch rollt nach dem Loslassen weiter
   // und läuft aus — vorher lief tmux nur genau so weit wie der Finger.
   {
