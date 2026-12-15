@@ -20,73 +20,159 @@ Docker-Container auf deinem eigenen Server.
 
 ## Highlights
 
-- **Orchestrator-Chat** — ein LLM plant Aufgaben und delegiert sie über
-  MCP-Tools. Läuft mit der **Claude-API** oder **jedem tool-fähigen
-  Ollama-Modell** (komplett lokal, kein API-Key).
-- **Datei-Mailbox als Transport** — jeder Task und jede Antwort ist eine
-  JSON-Datei in `inbox/`/`outbox/`: robust, offline-tolerant, atomar — und
-  mit `cat` debugbar.
-- **Agenten fragen zurück** — braucht ein Worker Klärung, parkt sein Task; du
-  antwortest im Banner, der Task läuft mit deiner Antwort im Kontext weiter.
-- **Verbrauchszähler** — je Agent: heutiger und rollierender
-  5-Stunden-Verbrauch (Tokens/Kosten) aus den result-Events der Läufe;
-  eine optionale Schwelle pausiert *geplante* Tasks über Budget (ehrliche,
-  selbst gesetzte Bremse — die Abo-Limits sind headless nicht abfragbar).
-- **Geplante Tasks** — einmalig („führ das um 22 Uhr aus") per
-  Nicht-vor-Zeitpunkt und wiederkehrend („werktags 7:00, Rolle review") im
-  Dialog; Verpasstes verfällt (je Plan ein Nachzügler zuschaltbar), Ergebnisse
-  kommen wie gewohnt als Push.
-- **Rollen für Läufe** — Rollen wie ein Nur-Lese-`review` zentral definieren
-  (Prompt + Rechte-Teilmenge) und jedem Task mitgeben; eine Rolle kann die
-  Rechte eines Agenten nur einschränken, nie erweitern.
-- **Automatikmodus** — je Agent hält das Dashboard einen Watcher auf dem
-  entfernten Rechner, der die Inbox selbständig abarbeitet; Folge-Tasks
-  setzen dieselbe Claude-Sitzung fort, statt jedes Mal bei null anzufangen;
-  ein globaler Not-Aus stoppt alles auf einmal.
-- **Interaktive Sitzungen im Blick** — du arbeitest von Hand in Claude Code,
-  eine Inbox-Wache wartet auf neue Post; das Dashboard zeigt je Maschine
-  Größe und Alter der Sitzung, hält lange Tasks am Leben und startet eine
-  frische Sitzung, wenn eine zu groß geworden ist (nie, während du tippst).
-  Mit „Zustellung in die Sitzung" landen Automatik-Tasks im offenen
-  Projekt-Terminal statt in einem eigenen headless-Lauf.
-- **Leitstand** — auf Wunsch antwortet im Chat eine echte Claude-Code-Sitzung
-  auf einer deiner Maschinen als Orchestrator; ihre Freigabe-Anfragen
-  erscheinen direkt im Chat.
-- **Gesundheits-Übersicht** — eine Zeile je Maschine: Claude-Code-Version,
-  Anmeldung, MCP, wer das Postfach liest, offene Post, Sitzungsgröße;
-  Einrichtungs-Assistent für neue Maschinen (Schlüssel, Host-Key, MCP,
-  Skills, Probe in einem Durchgang).
-- **Agenten-Einstellungen in der Oberfläche** — Modell, Reasoning-Stufe,
-  Kostendeckel, Subagenten-Regel u. v. m. je Agent, geprüft, mit Verlauf und
-  Zurückrollen; kein Handeditieren der `agents.yaml`, kein Neustart.
-- **Echte SSH-Terminals im Browser** — Tabs je Host, mehrere Terminals pro
-  Verbindung, Sessions überleben Verbindungsabbrüche (später wieder andocken,
-  auch von einem anderen Gerät), Wisch-Scrollen, das auf Touchscreens
-  wirklich funktioniert.
-- **Projekt-Terminals** — je Verbindung eine Projektliste (Pfad + Startbefehl,
-  Default `claude --continue`); ein Tipp auf 📁 öffnet eine dauerhafte
-  tmux-Sitzung im Projektordner mit laufendem Claude Code. Sie überlebt
-  Dashboard-Neustarts und zeichnet sich beim Wiederanhängen sauber neu.
-- **Dateiaustausch zwischen Maschinen** — je Maschine lässt sich ein
-  Austausch-Ordner einschalten; Agenten (`send_file`) und du (Datei-Panel)
-  legen Dateien in den Ordner einer anderen Maschine. Das Dashboard kopiert
-  per SFTP von Platte zu Platte — Binäres und Großes läuft nie durch einen
-  LLM-Kontext.
-- **Arbeitsflächen-Ansichten** — Chat, Dateien, Terminals und Agenten-Monitor
-  frei anordnen und als benannte Layouts speichern.
-- **Agenten ohne SSH** — Rechner hinter NAT (etwa ein Windows-Notebook mit
-  Claude Desktop) melden sich per Token-HTTPS statt über einen Tunnel an.
-- **Identität aus dem Kanal** — jeder Agent bekommt seinen eigenen MCP-Port
-  oder Token; *wer da ruft* leitet der Server aus dem Kanal selbst ab, und
-  optionale Tool-Allowlists je Agent begrenzen, was ein Kanal darf.
-- **Config-getriebene Integrationen** — benannte HTTP-APIs (Ticketsystem,
-  ERP, Hausautomatisierung, …) per YAML als aufrufbare Tools anhängen, ohne
-  Code.
-- **Oberfläche auf Deutsch und Englisch** — umschaltbar in den Einstellungen,
-  über alle Geräte hinweg abgeglichen.
-- **Ein gehärteter Container** — nginx + FastAPI + MCP-Server unter
-  supervisord: non-root, `cap_drop: ALL`, kein `docker.sock`,
-  Path-Traversal-sichere Dateizugriffe, passwortgeschützte Oberfläche.
+Eine ausführliche Tour, Funktion für Funktion, steht in **[docs/FUNKTIONEN.md](docs/FUNKTIONEN.md)**.
+
+### Orchestrierung und Agenten
+
+- **Orchestrator-Chat**: Ein LLM plant Aufgaben und delegiert sie über
+  MCP-Tools. Das geht mit der **Claude-API** oder mit **jedem tool-fähigen
+  Ollama-Modell** (komplett lokal, ohne API-Key). Modell und Reasoning-Stufe
+  wählst du je Unterhaltung, und jede Antwort nennt, womit sie entstand.
+  Dateien und ganze Ordner lassen sich anhängen.
+- **Leitstand (optional)**: Eine echte Claude-Code-Sitzung auf einem deiner
+  Rechner antwortet im Chat als Orchestrator. Ihre Freigabe-Fragen erscheinen
+  direkt im Chat, und neue Post an den Orchestrator wird ihr gebündelt
+  zugestellt.
+- **Datei-Mailbox als Transport**: Jeder Task und jede Antwort ist eine
+  schlichte JSON-Datei in `inbox/`/`outbox/`. Das ist robust, offline-tolerant
+  und atomar, und du kannst es mit `cat` debuggen.
+- **Agenten reden miteinander**: Tasks, Nachrichten, Rückfragen und Antworten
+  laufen zwischen Agenten hin und her. Ergebnisse gehen an den Auftraggeber
+  zurück. Zusammengehörige Tasks über mehrere Agenten bilden einen *Vorgang*
+  mit gemeinsamem Stand.
+- **Agenten dürfen nachfragen**: Ein Worker, der eine Klärung braucht, parkt
+  seinen Task. Du antwortest im Banner (oder per Push), und der Task läuft
+  mit deiner Antwort im Kontext weiter.
+- **Automatikmodus**: Je Agent hält das Dashboard einen Watcher auf dem
+  entfernten Rechner am Laufen, der die Inbox selbstständig abarbeitet.
+  - Folgeaufgaben setzen dieselbe Claude-Sitzung fort, statt bei null zu
+    beginnen.
+  - Für jeden Lauf gelten eine Leerlauf- und eine Gesamt-Zeitgrenze.
+  - Auf Wunsch wecken auch Nachrichten den Agenten, nicht nur Tasks.
+  - Ein globaler Not-Aus stoppt alles auf einmal.
+- **Rollen und geplante Tasks**: Rollen wie ein lesendes `review` legst du
+  zentral an (Prompt, Teilmenge der Rechte, Modell, Effort). Eine Rolle kann
+  Rechte nur einschränken, nie erweitern. Dazu einmalige („um 22 Uhr“) und
+  wiederkehrende Pläne („werktags 7:00“); verpasste Termine verfallen, außer
+  Nachholen ist eingeschaltet.
+- **Agenten-Einstellungen in der Oberfläche**: Modell, Reasoning-Stufe,
+  Berechtigungen, Kostendeckel, Subagenten-Regel, Zeitgrenzen und mehr je
+  Agent. Jede Änderung wird geprüft und mit Verlauf und Zurückrollen
+  gespeichert. Du musst `agents.yaml` nicht von Hand bearbeiten, und es
+  braucht keinen Neustart.
+- **Mehrere Claude-Konten**: Du legst Konten an (`CLAUDE_CONFIG_DIR`) und
+  wählst eines je Agent und je Projekt. Der Einrichtungs-Assistent bereitet
+  den Ordner vor, angemeldet wird einmal im Terminal. Es gibt keinen
+  automatischen Wechsel.
+- **Agenten ohne SSH**: Rechner hinter NAT (etwa ein Windows-Notebook) melden
+  sich per Token über HTTPS statt über einen Tunnel an. Dateien tauschen sie
+  dann per Link aus.
+
+### Handbetrieb in Claude Code
+
+- **Interaktive Sitzungen, betreut**: Du arbeitest von Hand in Claude Code,
+  während eine Inbox-Wache auf neue Post wartet.
+  - Das Dashboard zeigt Größe und Alter der Sitzung je Rechner.
+  - Es hält lange Tasks am Leben.
+  - Ist eine Sitzung zu groß geworden, startet es eine frische, nie während
+    du tippst.
+- **Zustellung in die Sitzung**: Automatik-Tasks können in das offene
+  Projekt-Terminal getippt werden, statt headless zu laufen. Du siehst sie
+  arbeiten, und der Verbrauch wird trotzdem aus dem Transkript gezählt.
+- **Verbrauch der interaktiven Sitzungen**: Die eigene Telemetrie von Claude
+  Code kommt je Rechner und je Konto an. Gespeichert werden nur Zahlen, nie
+  Mail-Adressen oder Konto-IDs.
+
+### Terminal, auch fürs Handy gemacht
+
+- **Echte SSH-Terminals im Browser**: Tabs je Host und mehrere Terminals je
+  Verbindung.
+  - Sitzungen überleben Verbindungsabbrüche; du kannst später wieder
+    andocken, auch von einem anderen Gerät.
+  - Bis zu vier Terminal-Fenster nebeneinander.
+- **Projekt-Terminals**: Je Verbindung eine Projektliste (Pfad und
+  Startbefehl, Standard `claude --continue`). Ein Tipp öffnet eine dauerhafte
+  tmux-Sitzung im Projektordner. Sie übersteht auch Neustarts des Dashboards.
+- **Touch, das funktioniert**:
+  - Wischen scrollt mit Schwung, im Tempo, das du je Gerät wählst (1–4×).
+  - Ein langer Druck kopiert Zeile oder Absatz.
+  - Die Bildschirmtastatur ändert die Terminalgröße nicht.
+  - Wortvorschläge kommen ohne Doppelung an.
+  - Ein Maus-Schalter wechselt zwischen „App“ (tmux/Claude Code) und
+    „Markieren“.
+  - Die Tastenleiste hat Esc, Tab, Strg und Pfeile, und eine mitgelieferte
+    Schrift kennt die Symbole von Claude Code.
+- **Uploads ins Terminal**: Dateien oder Ordner aufs Terminal ziehen (oder
+  einfügen). Sie landen in einem Eingangsordner auf dem Rechner, und ihr Pfad
+  wird dir eingetippt.
+- **Container-Fenster**: Docker- und Proxmox-Container je Rechner, *nur
+  lesend*: Liste, Logs, Dateien, dazu eine Shell per Tipp.
+
+### Dateien
+
+- **Datei-Browser für den Workspace und jeden SSH-Rechner**: ein Editor, der
+  UTF-16/cp1252 beibehält, gestreamter Upload (Grenze standardmäßig 5 GB),
+  Download, Umbenennen, Löschen und Suche nach Name oder Inhalt.
+- **Ordner rein und raus**: Ganze Ordner per Drag & Drop oder Auswahl
+  hochladen. Gibt es den Ordner schon, fragt das Dashboard nach
+  zusammenführen, behalten oder umbenennen. Jeden Ordner kannst du als ZIP
+  herunterladen, gestreamt schon beim Packen.
+- **Dateiaustausch zwischen Rechnern**: Je Rechner lässt sich ein
+  Austausch-Ordner einschalten. Agenten (`send_file`) und du (Datei-Panel)
+  legen Dateien in den Ordner eines anderen Rechners. Das Dashboard kopiert
+  per SFTP von Platte zu Platte, Binäres und Großes läuft also nie durch
+  einen LLM-Kontext.
+
+### Im Blick behalten
+
+- **Agenten-Monitor**: Tasks, Ergebnisse, Nachrichten und Rückfragen je
+  Agent, live aktualisiert. Er zeigt, wer einen Task beansprucht hat und wie
+  lange es schon still ist.
+- **Ereignis-Log je Agent**: Läufe, Sitzungswechsel, verweigerte Werkzeuge,
+  Zeitüberschreitungen und Rückreihungen. Routine-Einträge lassen sich
+  ausblenden.
+- **Gesundheits-Übersicht**: Eine Zeile je Rechner mit Claude-Code-Version,
+  Anmeldung je Konto, MCP, wer die Inbox liest, offener Post und
+  Sitzungsgröße.
+- **Verbrauch und Kosten**: Je Agent und je Konto, für heute und die
+  rollenden 5 Stunden.
+  - Ein Tagesdeckel sperrt neue Automatik-Läufe und fragt dich vorher.
+  - Ein harter Deckel je Lauf ist möglich.
+- **Push-Meldungen** (Web Push, auch auf Android und iOS als Home-Bildschirm-
+  App), wo sinnvoll mit Knöpfen:
+  - Rückfragen an dich, Ergebnisse und Nachrichten;
+  - Freigabe-Anfragen aus Automatik-Läufen;
+  - Post, die niemand abholt;
+  - Erinnerungen;
+  - auf Wunsch ein Tagesbericht.
+- **Erinnerungen**: Agenten (und der Orchestrator) können sich selbst oder
+  dich erinnern. Deine erscheinen als Banner mit *erledigt / später /
+  morgen*.
+
+### Arbeitsfläche und Einrichtung
+
+- **Arbeitsflächen-Ansichten**: Chat, Dateien, Terminals, Agenten-Monitor
+  und externe Web-Apps (über den Proxy, z. B. noVNC) frei anordnen. Fenster
+  je Gerät ein- und ausblenden und Anordnungen unter Namen speichern.
+- **Einrichtungs-Assistent**: Er bringt einen neuen Rechner in sechs
+  wiederholbaren Schritten ans Netz: Schlüssel, Host-Key bestätigen, MCP,
+  Skills, Konten und eine Probe.
+- **Geheimnisse**: Sie liegen verschlüsselt im Container und gehen als
+  Umgebungsvariablen an Claude Code. In allem, was zurückkommt, werden sie
+  geschwärzt.
+- **Konfigurierbare Integrationen**: Benannte HTTP-APIs (Ticketsystem, ERP,
+  Hausautomation, …) hängst du per YAML-Datei als aufrufbare Tools an, ganz
+  ohne Code.
+- **Kleine Annehmlichkeiten**:
+  - Oberfläche auf Deutsch und Englisch;
+  - der Hinweis „Neue Fassung, neu laden“ nach einem Deploy;
+  - Bildschirm wachhalten je Gerät.
+- **Ein gehärteter Container**: nginx, FastAPI und der MCP-Server laufen
+  unter supervisord.
+  - nicht als root, mit `cap_drop: ALL` und ohne `docker.sock`;
+  - Dateizugriffe sicher gegen Path-Traversal;
+  - Host-Key-Pinning;
+  - passwortgeschützte Oberfläche.
 
 ## So funktioniert es
 
@@ -140,6 +226,7 @@ Schritt-für-Schritt-Anleitung, Remote-Agenten und Troubleshooting:
 | Dokument | Inhalt |
 |---|---|
 | [START.md](START.md) | Setup Schritt für Schritt: `.env`, Konfig, erster Lauf, Remote-Agenten |
+| [docs/FUNKTIONEN.md](docs/FUNKTIONEN.md) | was das Dashboard kann — jede Funktion, wo sie steckt |
 | [docs/REFERENZ.md](docs/REFERENZ.md) | vollständige Architektur- und API-Referenz |
 | [PROJECT.md](PROJECT.md) | Designentscheidungen und Projektgeschichte |
 | [skills/](skills/) | Claude-Code-Skills für die Agenten-PCs (z. B. `dateiaustausch`: wie `send_file` und die Austausch-Ordner funktionieren) — installiert von `scripts/setup_agent_pc.sh` |

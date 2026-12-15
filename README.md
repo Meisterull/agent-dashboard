@@ -18,69 +18,146 @@ No SaaS, no telemetry, one hardened Docker container on your own server.
 
 ## Highlights
 
-- **Orchestrator chat** — an LLM plans tasks and delegates them via MCP tools.
-  Works with the **Claude API** or **any tool-capable Ollama model** (fully
-  local, no API key).
-- **File-mailbox transport** — every task and reply is a plain JSON file in an
-  `inbox/`/`outbox/` pair: robust, offline-tolerant, atomic, and trivially
-  debuggable with `cat`.
-- **Agents can ask back** — a worker that needs clarification parks its task,
-  you answer in a banner, the task resumes with your answer in context.
-- **Usage meter** — per agent: today's and the rolling 5-hour token/cost
-  consumption, read from each run's result event; an optional threshold
-  pauses *scheduled* tasks above budget (an honest self-imposed brake — plan
-  limits aren't queryable headlessly).
-- **Scheduled tasks** — one-off ("run this at 10 pm") via a not-before field,
-  and recurring plans ("weekdays 7:00, role review") managed in a dialog;
-  missed slots expire by default (opt-in single catch-up), results arrive as
-  push like any other task.
-- **Roles for runs** — define roles like a read-only `review` centrally
-  (prompt + permission subset) and attach one to any task; a role can only
-  narrow an agent's permissions, never widen them.
-- **Automatic mode** — per agent, the dashboard keeps a watcher running on the
-  remote machine that works through its inbox on its own; follow-up tasks
-  resume the same Claude session instead of starting from zero each time; a
-  global emergency stop halts everything at once.
-- **Interactive sessions, looked after** — work by hand in Claude Code while
-  an inbox watch waits for new mail; the dashboard shows each machine's
-  session size and age, keeps long tasks alive, and starts a fresh session
-  when one has grown too large (never while you are typing). With "deliver
-  into session", automatic tasks are typed into the open project terminal
-  instead of running headless.
-- **Control room** — optionally, a real Claude Code session on one of your
-  machines answers in the chat as the orchestrator; its permission requests
-  appear right in the chat.
-- **Health overview** — one row per machine: Claude Code version, login, MCP,
-  who reads the inbox, open mail, session size; setup assistant for new
-  machines (keys, host key, MCP, skills, probe in one pass).
-- **Agent settings in the UI** — model, reasoning effort, cost caps,
-  subagent policy and more per agent, validated, with history and rollback;
-  no hand-editing of `agents.yaml`, no restart.
-- **Real SSH terminals in the browser** — tabs per host, several terminals per
-  connection, sessions survive disconnects (reattach later, even from another
-  device), swipe-scrolling that actually works on touch screens.
-- **Project terminals** — a project list per connection (path + start command,
-  default `claude --continue`); one tap on 📁 opens a persistent tmux session
-  in the project folder with Claude Code running. It survives dashboard
-  restarts and redraws cleanly on reattach.
-- **File exchange between machines** — switch on an exchange folder per
-  machine; agents (`send_file`) and you (file panel) drop files into another
+A complete tour, feature by feature, is in **[docs/FUNKTIONEN.md](docs/FUNKTIONEN.md)** (German).
+
+### Orchestration and agents
+
+- **Orchestrator chat**: an LLM plans tasks and delegates them via MCP tools.
+  It works with the **Claude API** or **any tool-capable Ollama model** (fully
+  local, no API key). Model and reasoning effort can be picked per
+  conversation, and every answer says which ones produced it. Files and whole
+  folders can be attached.
+- **Control room (optional)**: a real Claude Code session on one of your
+  machines answers in the chat as the orchestrator. Its permission requests
+  appear right in the chat, and new mail for the orchestrator is delivered to
+  it in bundles.
+- **File-mailbox transport**: every task and reply is a plain JSON file in an
+  `inbox/`/`outbox/` pair. It is robust, offline-tolerant and atomic, and you
+  can debug it with `cat`.
+- **Agents talk to each other**: tasks, messages, questions and answers
+  between agents. Results flow back to whoever asked. Related tasks across
+  agents form one *thread* with a shared status.
+- **Agents can ask back**: a worker that needs clarification parks its task.
+  You answer in a banner (or by push), and the task resumes with your answer
+  in context.
+- **Automatic mode**: per agent, the dashboard keeps a watcher running on the
+  remote machine, and the watcher works through the inbox on its own.
+  - Follow-up tasks resume the same Claude session instead of starting from
+    zero.
+  - Idle and wall-clock time limits apply to every run.
+  - Messages can wake the agent, not only tasks.
+  - A global emergency stop halts everything at once.
+- **Roles and scheduled tasks**: central roles such as a read-only `review`
+  (prompt, permission subset, model, effort); a role can only narrow an
+  agent's rights, never widen them. One-off ("at 10 pm") and recurring plans
+  ("weekdays 7:00"); missed slots expire unless catch-up is switched on.
+- **Agent settings in the UI**: model, reasoning effort, permissions, cost
+  caps, subagent policy, time limits and more per agent. Every change is
+  validated and kept in a history with rollback. You never hand-edit
+  `agents.yaml`, and no restart is needed.
+- **Several Claude accounts**: register accounts (`CLAUDE_CONFIG_DIR`) and
+  pick one per agent and per project; the setup assistant prepares the folder,
+  you log in once in a terminal. No automatic switching.
+- **Agents without SSH**: machines behind NAT (say, a Windows laptop) join via
+  token-authenticated HTTPS instead of a tunnel, including file transfer by
+  link.
+
+### Working by hand in Claude Code
+
+- **Interactive sessions, looked after**: you work by hand in Claude Code
+  while an inbox watch waits for new mail.
+  - The dashboard shows each machine's session size and age.
+  - It keeps long tasks alive.
+  - When a session has grown too large, it starts a fresh one, never while
+    you are typing.
+- **Deliver into the session**: automatic tasks can be typed into the open
+  project terminal instead of running headless. You watch them run, and
+  usage is still counted from the transcript.
+- **Usage of interactive sessions**: Claude Code's own telemetry is received
+  per machine and per account. Only the numbers are kept, never email
+  addresses or account IDs.
+
+### Terminal, made for the phone too
+
+- **Real SSH terminals in the browser**: tabs per host and several terminals
+  per connection.
+  - Sessions survive disconnects; you can reattach later, even from another
+    device.
+  - Split the terminal area into up to four windows side by side.
+- **Project terminals**: a project list per connection (path plus start
+  command, default `claude --continue`). One tap opens a persistent tmux
+  session in the project folder. It survives dashboard restarts.
+- **Touch that works**:
+  - Swiping scrolls, with momentum, at a speed you choose per device (1–4×).
+  - A long press copies a line or a paragraph.
+  - The on-screen keyboard does not resize the terminal.
+  - Autocorrect suggestions arrive without duplicates.
+  - A mouse toggle switches between "app" (tmux/Claude Code) and "select".
+  - A key bar has Esc, Tab, Ctrl and arrows, and a bundled font covers
+    Claude Code's symbols.
+- **Uploads into the terminal**: drop files or folders onto a terminal (or
+  paste them). They land in an inbox folder on that machine, and their path
+  is typed for you.
+- **Container window**: Docker and Proxmox containers per machine, *read
+  only*: list, logs, files, and a shell with one tap.
+
+### Files
+
+- **File browser for the workspace and every SSH machine**: editor (keeps
+  UTF-16/cp1252 encodings), streamed upload (default limit 5 GB), download,
+  rename, delete, and search by name or content.
+- **Folders in and out**: upload whole folders by drag & drop or picker, with
+  a merge/keep/rename prompt when the folder exists. Download any folder as a
+  ZIP, streamed while packing.
+- **File exchange between machines**: switch on an exchange folder per
+  machine. Agents (`send_file`) and you (file panel) drop files into another
   machine's folder. The dashboard copies disk to disk over SFTP, so binaries
   and large files never pass through an LLM context.
-- **Workspace views** — arrange chat, files, terminals and the agent monitor
-  freely and save named layouts.
-- **Agents without SSH** — machines behind NAT (say, a Windows laptop with
-  Claude Desktop) join via token-authenticated HTTPS instead of a tunnel.
-- **Identity from the channel** — each agent gets its own MCP port or token;
-  the server derives *who is calling* from the channel itself, and optional
-  per-agent tool allowlists limit what a channel may do.
-- **Config-driven integrations** — attach named HTTP APIs (ticketing, ERP,
-  home automation, …) as callable tools via a YAML file, no code.
-- **English and German UI** — switchable in the settings, synced across your
-  devices.
-- **One hardened container** — nginx + FastAPI + MCP server under supervisord:
-  non-root, `cap_drop: ALL`, no `docker.sock`, path-traversal-safe file access,
-  password-protected UI.
+
+### Keeping an eye on things
+
+- **Agent monitor**: tasks, results, messages and questions per agent, with
+  live updates. It shows who claimed a task and how long it has been quiet.
+- **Event log per agent**: runs, session changes, denied tools, timeouts and
+  requeues. Routine entries can be filtered out.
+- **Health overview**: one row per machine showing Claude Code version,
+  login per account, MCP, who reads the inbox, open mail and session size.
+- **Usage and costs**: per agent and per account, today and over the rolling
+  5 hours.
+  - A daily cost cap blocks new automatic runs and asks you first.
+  - A hard per-run budget is available.
+- **Push notifications** (Web Push, works on Android and iOS home-screen
+  apps), with action buttons where useful:
+  - questions to you, results and messages;
+  - permission requests from automatic runs;
+  - mail nobody picks up;
+  - reminders;
+  - an optional daily report.
+- **Reminders**: agents (and the orchestrator) can set reminders for
+  themselves or for you. Yours show as a banner with *done / later /
+  tomorrow*.
+
+### Desk and setup
+
+- **Workspace views**: arrange chat, files, terminals, agent monitor and
+  external web apps (proxied, e.g. noVNC) freely. Show or hide windows per
+  device and save named layouts.
+- **Setup assistant**: brings a new machine online in six repeatable steps:
+  key, host-key confirmation, MCP, skills, accounts and a probe.
+- **Secrets**: stored encrypted in the container and handed to Claude Code as
+  environment variables. They are redacted from everything that comes back.
+- **Config-driven integrations**: attach named HTTP APIs (ticketing, ERP,
+  home automation, …) as callable tools via a YAML file, no code needed.
+- **Small comforts**:
+  - English and German UI;
+  - a "new version, reload" hint after a deploy;
+  - keep-the-screen-awake per device.
+- **One hardened container**: nginx, FastAPI and the MCP server run under
+  supervisord.
+  - non-root, with `cap_drop: ALL` and no `docker.sock`;
+  - path-traversal-safe file access;
+  - host-key pinning;
+  - password-protected UI.
 
 ## How it works
 
@@ -132,6 +209,7 @@ Step-by-step setup, remote agents and troubleshooting: **[START.md](START.md)**.
 | Document | Content |
 |---|---|
 | [START.md](START.md) | setup walkthrough: `.env`, config, first run, remote agents |
+| [docs/FUNKTIONEN.md](docs/FUNKTIONEN.md) | what the dashboard can do — every feature, how to use it |
 | [docs/REFERENZ.md](docs/REFERENZ.md) | full architecture and API reference |
 | [PROJECT.md](PROJECT.md) | design decisions and project history |
 | [skills/](skills/) | Claude Code skills for the agent machines (`dateiaustausch`: how `send_file` and the exchange folders work; `inbox-wache`: watching the inbox from an interactive session) — installed by the setup assistant in the connections dialog or by `scripts/setup_agent_pc.sh` |

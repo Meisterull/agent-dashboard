@@ -1,6 +1,6 @@
 # Technische Referenz
 
-> Vollständige Architektur- und API-Doku (deutsch). Einstieg und Überblick: [README](../README.de.md) · English: [README](../README.md) · Setup Schritt für Schritt: [START.md](../START.md)
+> Vollständige Architektur- und API-Doku (deutsch). Einstieg und Überblick: [README](../README.de.md) · Funktionen: [FUNKTIONEN.md](FUNKTIONEN.md) · English: [README](../README.md) · Setup Schritt für Schritt: [START.md](../START.md)
 
 Ein Single-Container-Dashboard zur zentralen Steuerung mehrerer entfernter
 **Claude-Code-Agenten**. Ein **Orchestrator-LLM** im Container plant Aufgaben,
@@ -160,6 +160,26 @@ Status eines Tasks: `pending` · `running` · `done` · `error` · `needs_confir
 | `app/zeitplaene.py` | geplante Tasks (`config/zeitplaene.yaml`) + Planer-Loop im API-Prozess |
 | `app/verbrauch.py` | Verbrauchszähler je Agent, ON-READ aus der Outbox aggregiert |
 | `app/ereignisse.py` | Ereignis-Log je Agent (`mailboxes/<agent>/ereignisse.jsonl`): Läufe, Sitzungen, Verweigerungen, Fehlserien … — schreiben, lesen, rotieren |
+| `app/zipstrom.py` | Ordner als ZIP herunterladen (Workspace und SFTP), gestreamt beim Packen; Symlinks werden nie verfolgt, Unlesbares steht in `_DOWNLOAD_FEHLER.txt` im Archiv |
+| `app/container.py` | Container-Fenster (#49): Docker/Proxmox je Rechner **nur lesend** über die SSH-Verbindung (Liste, Logs, Dateien), Shell per `docker exec`/`pct enter` |
+| `app/erinnerungen.py` | Erinnerungen (#52/#70): MCP `remind`/`reminders`/`cancel_reminder`/`snooze_reminder`; für Agenten oder für den Menschen (Banner + Push mit Knöpfen: erledigt, später, morgen …) |
+| `app/freigaben.py` | Freigaben (#56): Claude-Code-Berechtigungsfragen eines Automatik-Laufs oder des Leitstands als Push/Banner an den Menschen (`--permission-prompt-tool mcp__dashboard__freigabe`) |
+| `app/geheimnisse.py` | Geheimnisse (#64): Fernet-verschlüsselt im Container, an den Watcher über stdin, als Umgebung an Claude Code; geschwärzt in allem, was zurückkommt |
+| `app/kosten.py` | Kostenbremsen (#55): Tagesdeckel je Agent sperrt neue Watcher-Claims und fragt den Menschen; Warnung je Lauf. Harter Deckel je Lauf (#76) über `--max-budget-usd` |
+| `app/liegezeit.py` | Liegezeit (#59): Post, die zu lange niemand abholt, meldet sich per Push (mit „einmal Automatik laufen lassen“) |
+| `app/vorgaenge.py` | Vorgänge (#58): Tasks über Agenten hinweg zu einem Faden verbinden (`thread_status`, `thread_note`) |
+| `app/pakete.py` | Deploy-Pakete (#61): generischer Status je Paket (`deploy_status`), Datei unter Lock |
+| `app/tagesbericht.py` | Tagesbericht (#63): feste Auswertung des Vortags (Läufe, Kosten, Fehler), Seite immer, Push optional |
+| `app/zwischenspeicher.py` | Dateien für Token-Maschinen (#57): Abhol-/Upload-URLs mit Schlüssel je Datei |
+| `app/zustellung.py` | Zustellung in die Terminal-Sitzung (#67): Automatik tippt Tasks in die offene Claude-Code-Sitzung im tmux statt headless |
+| `app/agent_einstellungen.py` | Agenten-Einstellungen im Dashboard (#73): Überlagerung über `agents.yaml` (die bleibt unverändert), streng geprüft, mit Verlauf und Zurückrollen |
+| `app/profil.py` | Profil auch im Handbetrieb (#75): Modell/Effort/Subagenten/Telemetrie gezielt in `~/.claude/settings.json` der Maschine; Schwellen für „frische Sitzung“ (#81) |
+| `app/subagenten.py` | Subagenten-Regel je Agent (#78): aus, nur Bibliothek (`agents/*.md`) oder frei, dazu das Modell |
+| `app/gesundheit.py` | Gesundheits-Übersicht (#77/#82): eine Zeile je Maschine — Claude-Code-Version, Anmeldung, MCP, wer liest, offene Post, Sitzungsgröße; „Frische Sitzung“ |
+| `app/telemetrie.py` | Verbrauch interaktiver Sitzungen (#74): OTLP/HTTP-JSON-Empfänger auf dem gebundenen Kanal, nur erlaubte Attribute (keine Mail, keine Konto-IDs) |
+| `app/einrichtung.py` | Einrichtungs-Assistent (#79): sechs wiederholbare Schritte je Maschine (Schlüssel, Host-Key bestätigen, MCP, Skills, Konten, Probe) |
+| `app/leitstand.py` | Leitstand (#80 B): eine echte Claude-Code-Sitzung auf einer Maschine antwortet im Chat als Orchestrator; Post wird gebündelt nachgereicht |
+| `app/konten.py` | Claude-Konten (F14): mehrere Konten über `CLAUDE_CONFIG_DIR`, wählbar je Agent und Projekt, kein automatischer Wechsel |
 
 **MCP-Tools** (im `mcp_server.py`, pfad-gehärtet gegen `WORKSPACE_DIR`):
 - Delegation: `list_agents()` · `send_task(to, instruction, sender?, project?, files?, rolle?, nicht_vor?)` — `files` sind Workspace-Pfade, die als Kontextzeile in die Instruction wandern; `nicht_vor` plant den Start (serverseitig tz-eingefroren) (`create_task` als Alias) · `list_rollen()` · `read_responses(worker, for_sender?)` (Outbox-Archiv des Bearbeiters)
@@ -393,7 +413,9 @@ Ergebnisses unterzugehen.
 | `components/FileTree.jsx` | lazy-ladender Dateibaum über `/api/files` |
 | `components/FileViewer.jsx` | Datei-Inhalt im Modal |
 | `components/AgentsPanel.jsx` | MCP-Monitor: Inbox/Outbox je Agent mit Status-Badges, dazu der Abschnitt **Nachrichten** (alles Nicht-Task aus der Inbox: Hinweise, Antworten, Task-Ergebnisse) mit Zähler am Agenten-Kopf und ✓ zum Archivieren |
-| `termScroll.js` | Wischen im Terminal-Verlauf und Größenwechsel: xterm verliert bei einer Wischgeste das Berührungsziel (der DOM-Renderer ersetzt die Zeilen darunter) — die Geste wird per Pointer-Capture selbst geführt; dazu bleibt die Stelle im Verlauf erhalten, wenn die Bildschirmtastatur auf- oder zugeht |
+| `termScroll.js` | Wischen im Terminal-Verlauf und Größenwechsel: xterm verliert bei einer Wischgeste das Berührungsziel (der DOM-Renderer ersetzt die Zeilen darunter) — die Geste wird per Pointer-Capture selbst geführt; dazu bleibt die Stelle im Verlauf erhalten, wenn die Bildschirmtastatur auf- oder zugeht; ein schneller Wisch rollt mit Schwung weiter, das Wisch-Tempo (1–4×, Standard 2×) stellt jedes Gerät selbst ein |
+| `termMaus.js` / `termLangdruck.js` / `termTastatur.js` / `termEingabe.js` | Terminal am Handy: Maus-Schalter 🖱/✂ (App oder Markieren), langer Druck kopiert Zeile/Absatz, die Bildschirmtastatur ändert die Terminalgröße nicht, Wortvorschläge kommen ohne Doppelung an |
+| `ordnerUpload.js` / `wachhalten.js` | Ordner hochladen (Auswahl oder Drag & Drop, mit Konflikt-Rückfrage) · Bildschirm wachhalten (Screen Wake Lock, je Gerät) |
 | `components/TerminalPanel.jsx` / `Terminal.jsx` | SSH-Tabs + xterm.js über `/ws/ssh`; das ganze Panel lässt sich verdoppeln (◫, bis 4 Fenster nebeneinander, Tabs per ⇄ hinüberlegen — `terminalFenster.js`); pro Verbindung mehrere Terminals (⧉-Knopf, z. B. Claude Code + eigene Shell nebeneinander); Fenster schließen detacht nur — die Session läuft serverseitig weiter (`SSH_GRACE_SECONDS`, Default 24 h, `0` = unbegrenzt) und lässt sich auch von einem anderen PC wieder öffnen; beendet wird per ⏻-Knopf. **Projekt-Terminals** (📁 an der Verbindung, Liste im Dialog „+" → Projekte): Tab `werkstatt · zeitalter` = tmux-Sitzung `zeitalter` im Projektpfad mit Startbefehl (Default `claude --continue`); ⏻ killt die tmux-Sitzung nach Rückfrage, × detacht nur; „Voller Verlauf" im Kopier-Modus liest `tmux capture-pane` |
 | `components/Settings.jsx` | Einstellungen-Modal (Modellwahl/Sprache/externe Fenster) |
 | `components/Modal.jsx` | generischer Modal-Container (Escape schließt nur den obersten Dialog) |
