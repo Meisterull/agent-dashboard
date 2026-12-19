@@ -314,6 +314,25 @@ def tmux_kill_kommando(projekt: dict[str, str]) -> str:
     return f"tmux kill-session -t {shlex.quote('=' + tmux_sitzung(projekt['name']))}"
 
 
+def tmux_neuzeichnen_kommando(projekt: dict[str, str]) -> str:
+    """Die Clients der Sitzung neu zeichnen lassen — OHNE Größenänderung.
+
+    Nach einem Reattach ist das neue xterm leer, tmux spielt nichts nach.
+    Bis 19.12.2026 holte ein Resize-Wackler (eine Spalte schmaler, dann
+    zurück) den Bildschirm; tmux reicht das aber als ZWEI SIGWINCH an das
+    Programm in der Pane weiter (nachgemessen mit tmux 3.4), und Claude Code
+    zeichnet darauf seine Ausgabe neu, ohne die alte zu löschen — am Handy
+    (Bildschirm aus, Netzwechsel → Reattach) stand jeder Absatz mehrfach im
+    Verlauf. `refresh-client` zeichnet nur den Client: 0 SIGWINCH."""
+    s = shlex.quote(tmux_sitzung(projekt["name"]))
+    exakt = shlex.quote("=" + tmux_sitzung(projekt["name"]))
+    return (
+        f"tmux has-session -t {exakt} 2>/dev/null && "
+        f"tmux list-clients -t {s} -F '#{{client_name}}' | "
+        'while IFS= read -r c; do tmux refresh-client -t "$c"; done'
+    )
+
+
 def tmux_verlauf_kommando(projekt: dict[str, str]) -> str:
     """Ganzer Verlauf (Scrollback + Bildschirm) als Klartext, Farben entfernt —
     nur wenn es die Sitzung exakt gibt (sonst griffe capture-pane per Präfix)."""

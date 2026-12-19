@@ -259,6 +259,23 @@ async def _wackler(sess: _Session, cols: int, rows: int) -> None:
         pass
 
 
+async def _neu_zeichnen(sess: _Session, cols: int, rows: int) -> None:
+    """Reattach bei gleicher Größe: den leeren Bildschirm holen. Mit tmux
+    über `refresh-client` (kein SIGWINCH → Claude Code zeichnet nichts
+    doppelt), sonst bzw. wenn das scheitert über den Wackler."""
+    if sess.projekt and sess.tmux:
+        try:
+            ergebnis = await sess.conn.run(
+                projekte.tmux_neuzeichnen_kommando(sess.projekt), check=False, timeout=10
+            )
+            if ergebnis.exit_status == 0:
+                return
+        except Exception:
+            pass
+    await _wackler(sess, cols, rows)
+    sess.proc.change_terminal_size(cols, rows)
+
+
 async def _projekt_start(conn, projekt: dict, agent_name: str = "") -> tuple[str, bool]:
     """Startkommando für ein Projekt-Terminal bestimmen: POSIX mit tmux (oder
     dem tmux-losen Rückfall in derselben Zeile) bzw. Windows ohne tmux.
@@ -442,13 +459,14 @@ async def bridge(websocket, agent_name: str) -> None:
                         # Rohstrom stimmt schon. Jedes SIGWINCH ließe Claude Code
                         # den Bildschirm NEU zeichnen, ohne den alten zu löschen —
                         # die letzte Antwort stand dann zwei- bis dreimal
-                        # untereinander (Screenshots 12./14.10.2026). Nur tmux
-                        # (kein Replay, Fenster leer) braucht den Wackler.
+                        # untereinander (Screenshots 12./14.10.2026). Nur
+                        # Projekt-Sessions (kein Replay, Fenster leer) müssen
+                        # neu zeichnen lassen — tmux per refresh-client.
                         if gleich and not sess.projekt:
                             continue
                         if gleich:
-                            await _wackler(sess, cols, rows)
-                            gleich = False
+                            await _neu_zeichnen(sess, cols, rows)
+                            continue
                     if not gleich:
                         sess.proc.change_terminal_size(cols, rows)
                         sess.cols, sess.rows = cols, rows

@@ -245,11 +245,26 @@ class TestBruecke(unittest.TestCase):
 
     def test_projekt_session_ohne_replay(self):
         p = {"name": "zeitalter", "pfad": "/x", "befehl": "claude"}
-        # gleiche Größe: tmux hat nichts nachgespielt → Wackler holt den Bildschirm
+        # gleiche Größe: tmux hat nichts nachgespielt → refresh-client holt
+        # den Bildschirm, OHNE Größenänderung (jedes SIGWINCH ließe Claude
+        # Code seine Ausgabe doppelt in den Verlauf zeichnen, 19.12.2026)
         s = _session("p:zeitalter", p, tmux=True, groesse=(80, 24))
         ws = self._reattach(s, [{"type": "resize", "cols": 80, "rows": 24}])
         self.assertNotIn("alter output", ws.gesendet)
-        self.assertEqual(s.proc.groessen, [(79, 24), (80, 24)])
+        self.assertEqual(s.proc.groessen, [])
+        self.assertEqual(len(s.conn.befehle), 1)
+        self.assertIn("refresh-client", s.conn.befehle[0])
+        self.assertIn("has-session -t =zeitalter", s.conn.befehle[0])
+        # refresh-client scheitert (z. B. tmux weg) → Rückfall auf den Wackler
+        s1 = _session("p:zeitalter", p, tmux=True, groesse=(80, 24))
+        s1.conn.antwort = _Ergebnis(1, "")
+        self._reattach(s1, [{"type": "resize", "cols": 80, "rows": 24}])
+        self.assertEqual(s1.proc.groessen, [(79, 24), (80, 24)])
+        # Projekt ohne tmux (Windows-Rückfall): Wackler wie bisher
+        s0 = _session("p:zeitalter", p, tmux=False, groesse=(80, 24))
+        self._reattach(s0, [{"type": "resize", "cols": 80, "rows": 24}])
+        self.assertEqual(s0.proc.groessen, [(79, 24), (80, 24)])
+        self.assertEqual(s0.conn.befehle, [])
         # andere Größe: die Änderung selbst zeichnet
         s2 = _session("p:zeitalter", p, tmux=True, groesse=(120, 40))
         self._reattach(s2, [{"type": "resize", "cols": 80, "rows": 24}])

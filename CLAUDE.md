@@ -1074,10 +1074,13 @@ einzeln (`_gzip_zeilen`); 18 ungeprüfte Verdachte mit Bewertung 3 stehen im Ber
   tmux (Windows-PC: `uname -s` scheitert) Rückfall `cd && befehl` ohne
   Dauerhaftigkeit. **Kein Replay** für Projekt-Sessions beim Reattach (tmux
   zeichnet selbst); tmux-kill NUR bei ⏻/kill, nie wenn der SSH-Prozess von
-  selbst endet (Strg-b d = bewusstes Detach). **Resize-Wackler** (`_wackler`:
-  Spalten −1, dann echt) NUR für tmux-Sessions bei unveränderter Größe nach
-  Reattach — dort ist nichts nachgespielt und ohne SIGWINCH bliebe das Fenster
-  leer. Replay-Sessions bekommen bei gleicher Größe GAR KEIN Resize (14.10.2026):
+  selbst endet (Strg-b d = bewusstes Detach). **Neuzeichnen nach Reattach** bei unveränderter Größe
+  NUR für Projekt-Sessions (dort ist nichts nachgespielt, das Fenster bliebe
+  leer): mit tmux per `refresh-client` (`projekte.tmux_neuzeichnen_kommando`,
+  19.12.2026) — der frühere Resize-Wackler (Spalten −1, dann echt) kam als
+  ZWEI SIGWINCH bei Claude Code in der Pane an (nachgemessen, tmux 3.4), und
+  jedes Wiederverbinden am Handy legte jeden Absatz noch einmal in den
+  Verlauf. `_wackler` nur noch ohne tmux bzw. wenn refresh-client scheitert. Replay-Sessions bekommen bei gleicher Größe GAR KEIN Resize (14.10.2026):
   Claude Code zeichnet auf jedes SIGWINCH den Bildschirm neu, ohne den alten zu
   löschen — Replay + Wackler ließen die letzte Antwort zwei- bis dreimal
   untereinander stehen. Die Brücke merkt sich `sess.cols/rows` und reicht nur
