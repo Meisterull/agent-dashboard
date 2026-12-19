@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getQuestions, answerQuestion, closeQuestion } from "../api";
 import { nachfragen } from "./Dialog";
 import { t } from "../sprache";
+import { BANNER_LISTE, useBannerKlappe } from "../bannerKlappe";
 
 // Offene Rückfragen (needs_confirm) über alle Agenten. Hier beantwortet der
 // Mensch eine Worker-Rückfrage, ohne ins jeweilige Fenster zu wechseln.
@@ -19,6 +20,7 @@ export default function QuestionsBanner({ refreshKey, onAnswered, onNew }) {
   const [questions, setQuestions] = useState([]);
   const [offline, setOffline] = useState(false); // letzter Poll fehlgeschlagen
   const [zeigeFremde, setZeigeFremde] = useState(false); // Agent-an-Agent aufgeklappt?
+  const [zu, umschalten] = useBannerKlappe("rueckfragen"); // ganzes Banner, je Gerät
   const inputsRef = useRef({}); // q.id -> <input>-Element
   const prevIdsRef = useRef(null); // erste Antwort = Basis, kein Blinken beim Laden
   const onNewRef = useRef(onNew);
@@ -184,9 +186,21 @@ export default function QuestionsBanner({ refreshKey, onAnswered, onNew }) {
   if (questions.length === 0) return null;
 
   return (
-    <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 dark:border-amber-800 dark:bg-amber-950">
-      <div className="mb-1 text-xs font-semibold text-amber-700 dark:text-amber-400">
-        {meine.length > 0 ? t("Offene Rückfragen ({0})", meine.length) : t("Keine Rückfrage an dich")}
+    <div
+      data-rueckfragen-banner={zu ? "zu" : "auf"}
+      className="shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-1.5 dark:border-amber-800 dark:bg-amber-950"
+    >
+      <button
+        onClick={umschalten}
+        aria-expanded={!zu}
+        title={zu ? t("Rückfragen aufklappen") : t("Rückfragen einklappen")}
+        data-banner-umschalten="rueckfragen"
+        className="flex min-h-[28px] w-full min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-amber-700 dark:text-amber-400"
+      >
+        <span className="shrink-0">{zu ? "▸" : "▾"}</span>
+        <span className="shrink-0">
+          {meine.length > 0 ? t("Offene Rückfragen ({0})", meine.length) : t("Keine Rückfrage an dich")}
+        </span>
         {offline && (
           <span
             title={t(
@@ -197,7 +211,14 @@ export default function QuestionsBanner({ refreshKey, onAnswered, onNew }) {
             · {t("Verbindung gestört")}
           </span>
         )}
-      </div>
+        {zu && meine.length > 0 && (
+          <span className="min-w-0 truncate font-normal text-amber-800/80 dark:text-amber-300/80">
+            · {meine[0].sender}: {meine[0].text}
+          </span>
+        )}
+      </button>
+      {/* eingeklappt nur versteckt: die Antwort-Entwürfe stehen im DOM */}
+      <div className={zu ? "hidden" : `mt-1 pb-1 ${BANNER_LISTE}`}>
       <div className="space-y-2">{meine.map(frageZeile)}</div>
 
       {fremde.length > 0 && (
@@ -222,6 +243,7 @@ export default function QuestionsBanner({ refreshKey, onAnswered, onNew }) {
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

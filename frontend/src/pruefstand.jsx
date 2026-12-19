@@ -5,6 +5,7 @@
 //   ?panel=agenten               Agenten-Panel     -> tests/test_agents_browser.cjs
 //   ?panel=maus                  Maus für App/Markieren (#68) -> tests/test_maus_browser.cjs
 //   ?panel=erinnerungen          Erinnerungen an den Menschen (#70) -> tests/test_erinnerungen_browser.cjs
+//   ?panel=banner                Rückfragen/Freigaben/Erinnerungen eingeklappt -> tests/test_banner_browser.cjs
 //   ?panel=keybar                Tastenleiste      -> tests/test_keybar_browser.cjs
 //   ?panel=terminal              xterm + Leiste    -> tests/test_terminal_browser.cjs
 //   ?panel=dateien               Datei-Panel       -> tests/test_dateien_browser.cjs
@@ -44,6 +45,8 @@ import { ausDrop } from "./ordnerUpload";
 import { uploadEingang } from "./api";
 import { DialogHost } from "./components/Dialog";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
+import QuestionsBanner from "./components/QuestionsBanner";
+import FreigabenBanner from "./components/FreigabenBanner";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
 import { useEffect as useEffectP, useRef as useRefP, useState as useStateP } from "react";
 import { mausSchalter, mausStandard, rechtsklickFuerBrowser } from "./termMaus";
@@ -849,6 +852,11 @@ if (welches === "terminal") {
     if (String(url).startsWith("/api/ssh/sessions"))
       return json({ sessions: [{ name: "server", sid: "main" }, { name: "server", sid: "2" }] });
     // Projekt-Terminals (11.10.2026): nur werkstatt hat welche.
+    // F14: Konto des Projekts zeitalter — steht seit 19.12.2026 im Tab
+    if (/^\/api\/projekte\/[^/]+\/[^/]+\/konto/.test(String(url))) {
+      const firma = { id: "konto2", name: "Firma", farbe: "lila" };
+      return json({ soll: firma, ist: firma });
+    }
     if (String(url).startsWith("/api/projekte"))
       return json({ projekte: { werkstatt: [
         { name: "zeitalter", pfad: "/home/u/zeitalter", befehl: "claude --continue" },
@@ -992,6 +1000,38 @@ if (welches === "terminal") {
       <ContainerPanel />
     </div>,
   );
+} else if (welches === "banner") {
+  // Alle drei Banner übereinander (19.12.2026): am Handy eingeklappt, damit
+  // vom Chat etwas bleibt; Antwort-Entwürfe überstehen das Ein-/Ausklappen.
+  const lang = "ein ziemlich langer Text, der am Handy mehrere Zeilen braucht. ".repeat(3);
+  const fragen = Array.from({ length: 4 }, (_, i) => ({
+    id: `q${i}`, agent: "orchestrator", sender: `agent${i}`, fuer_mensch: true, text: `Frage ${i}: ${lang}`,
+  }));
+  const freigaben = Array.from({ length: 3 }, (_, i) => ({
+    id: `f${i}`, agent: "werkstatt", tool: "Bash", task_id: `t${i}`, frist: Date.now() / 1000 + 600,
+    text: `rm -rf /tmp/probe-${i} && ${lang}`, vorschlag: "Bash(rm:*)",
+  }));
+  const erinnerungen = Array.from({ length: 4 }, (_, i) => ({
+    id: `erin-${i}`, agent: "werkstatt", von: "werkstatt", fuer: "mensch", zustand: "faellig",
+    faellig: "2026-12-19T08:00", text: `Erinnerung ${i}: ${lang}`,
+  }));
+  window.fetch = (url) => {
+    const json = (data) => Promise.resolve({ ok: true, status: 200, json: async () => data });
+    url = String(url);
+    if (url.startsWith("/api/questions")) return json({ questions: fragen });
+    if (url.startsWith("/api/freigaben")) return json({ offen: freigaben });
+    if (url.startsWith("/api/erinnerungen/mensch")) return json({ erinnerungen });
+    return json({});
+  };
+  createRoot(document.getElementById("root")).render(
+    <div className="flex h-dvh flex-col">
+      <QuestionsBanner refreshKey={0} />
+      <FreigabenBanner />
+      <ErinnerungenBanner />
+      <div data-arbeitsflaeche className="min-h-0 flex-1 p-4 text-sm text-slate-400">Chat</div>
+      <DialogHost />
+    </div>,
+  );
 } else if (welches === "erinnerungen") {
   // Erinnerungen an den Menschen (Issue #70): Banner + Liste, Backend als Doppel
   window.__posts = [];
@@ -1004,6 +1044,12 @@ if (welches === "terminal") {
     { id: "erin-0000000003", agent: "zabbix", von: "zabbix", fuer: "mensch", zustand: "offen",
       faellig: jetztIso(3 * 1440), text: "Zertifikat läuft ab — verlängern" },
   ];
+  // &viele: acht fällige mit langem Text (Banner am Handy, 19.12.2026)
+  if (new URLSearchParams(location.search).has("viele"))
+    for (let i = 4; i <= 9; i++)
+      eintraege.push({ id: `erin-000000000${i}`, agent: "werkstatt", von: "werkstatt", fuer: "mensch",
+        zustand: "faellig", faellig: jetztIso(-i),
+        text: `Erinnerung ${i}: ` + "ein ziemlich langer Text, der am Handy mehrere Zeilen braucht. ".repeat(3) });
   window.fetch = (url, opt = {}) => {
     const json = (data) => Promise.resolve({ ok: true, status: 200, json: async () => data });
     if (opt.method === "POST") {

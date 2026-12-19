@@ -25,6 +25,7 @@ const klick = (page, beschriftung, nr = 0) =>
     nr,
   );
 const posts = (page) => page.evaluate(() => window.__posts);
+const warte = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
   const browser = await puppeteer.launch({ args: ["--no-sandbox", "--disable-dev-shm-usage"] });
@@ -85,6 +86,34 @@ const posts = (page) => page.evaluate(() => window.__posts);
   pruefe("„auch Erledigte zeigen“ blendet sie ein", /Erledigt \(1\)/.test(await text(page)));
   pruefe("Liste passt aufs Handy",
     !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)));
+
+  // Handy mit Touch (19.12.2026): das Banner stand mit allen Erinnerungen
+  // ausgeklappt über dem Chat — vom Chat war nichts mehr zu sehen.
+  console.log("Handy: Banner eingeklappt:");
+  await page.setViewport({ width: 390, height: 780, hasTouch: true, isMobile: true });
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(ZIEL + "&viele", { waitUntil: "networkidle0" });
+  await page.waitForSelector("[data-erinnerungen-banner]");
+  const banner = () => page.$eval("[data-erinnerungen-banner]", (b) => ({
+    zustand: b.dataset.erinnerungenBanner, h: Math.round(b.getBoundingClientRect().height), text: b.innerText }));
+  let b = await banner();
+  pruefe("am Handy ohne Eintrag eingeklappt", b.zustand === "zu", b.zustand);
+  pruefe("eingeklappt eine Zeile hoch (≤ 48 px)", b.h <= 48, b.h);
+  pruefe("…mit Zahl und Anfang der ersten", /Erinnerungen für dich \(8\)/.test(b.text) && b.text.includes("Zählerstand"), b.text);
+  pruefe("…ohne Knöpfe", !(await page.$$eval("button", (bs) => bs.some((x) => x.textContent.includes("Erledigt")))));
+  await page.tap("[data-erinnerungen-umschalten]");
+  await warte(150);
+  b = await banner();
+  pruefe("Tipp klappt auf", b.zustand === "auf" && b.text.includes("Erledigt"), b.zustand);
+  pruefe("aufgeklappt höchstens ~45 % der Höhe (8 lange Erinnerungen)", b.h <= 780 * 0.45, b.h);
+  const scrollt = await page.$eval("[data-erinnerungen-banner] > div:last-child", (l) => l.scrollHeight > l.clientHeight);
+  pruefe("…und scrollt in sich", scrollt);
+  await page.reload({ waitUntil: "networkidle0" });
+  await page.waitForSelector("[data-erinnerungen-banner]");
+  pruefe("Zustand je Gerät gemerkt (nach Neuladen auf)", (await banner()).zustand === "auf");
+  await page.tap("[data-erinnerungen-umschalten]");
+  await warte(100);
+  pruefe("wieder zu", (await banner()).zustand === "zu");
 
   pruefe("keine Fehler in der Konsole", fehlerImLog.length === 0, fehlerImLog.join(" | "));
   await browser.close();

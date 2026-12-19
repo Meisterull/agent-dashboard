@@ -3,6 +3,7 @@ import { getMenschErinnerungen, loescheErinnerung, menschErinnerungAktion } from
 import { bestaetigen, melden, nachfragen } from "./Dialog";
 import Modal from "./Modal";
 import { t } from "../sprache";
+import { BANNER_LISTE, useBannerKlappe } from "../bannerKlappe";
 
 // Erinnerungen an den MENSCHEN (Issue #70). Bisher konnte ein Agent nur sich
 // selbst erinnern — was er dem Menschen sagen wollte, lag als Task in seiner
@@ -180,6 +181,7 @@ function Liste({ onClose, onAenderung }) {
 
 export default function ErinnerungenBanner({ onNew }) {
   const [faellig, setFaellig] = useState([]);
+  const [zu, umschalten] = useBannerKlappe("erinnerungen");
   const [listeOffen, setListeOffen] = useState(
     () => new URLSearchParams(window.location.search).get("zeige") === "erinnerungen",
   );
@@ -227,14 +229,32 @@ export default function ErinnerungenBanner({ onNew }) {
   return (
     <>
       {faellig.length > 0 && (
-        <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 dark:border-amber-800 dark:bg-amber-950">
-          <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-400">
-            <span className="flex-1">⏰ {t("Erinnerungen für dich ({0})", faellig.length)}</span>
-            <button onClick={() => setListeOffen(true)} className="rounded px-2 py-0.5 font-normal underline">
+        <div
+          data-erinnerungen-banner={zu ? "zu" : "auf"}
+          className="shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-1.5 dark:border-amber-800 dark:bg-amber-950"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-400">
+            <button
+              onClick={umschalten}
+              aria-expanded={!zu}
+              title={zu ? t("Erinnerungen aufklappen") : t("Erinnerungen einklappen")}
+              data-erinnerungen-umschalten
+              className="flex min-h-[28px] min-w-0 flex-1 items-center gap-1.5 text-left"
+            >
+              <span className="shrink-0">{zu ? "▸" : "▾"}</span>
+              <span className="shrink-0">⏰ {t("Erinnerungen für dich ({0})", faellig.length)}</span>
+              {zu && (
+                <span className="min-w-0 truncate font-normal text-amber-800/80 dark:text-amber-300/80">
+                  · {text(faellig[0])}
+                </span>
+              )}
+            </button>
+            <button onClick={() => setListeOffen(true)} className="shrink-0 rounded px-2 py-0.5 font-normal underline">
               {t("alle anzeigen")}
             </button>
           </div>
-          <div className="space-y-2">
+          {!zu && (
+          <div className={`mt-1 space-y-2 pb-1 ${BANNER_LISTE}`}>
             {faellig.map((e) => (
               <div
                 key={`${e.agent}/${e.id}`}
@@ -261,6 +281,7 @@ export default function ErinnerungenBanner({ onNew }) {
               </div>
             ))}
           </div>
+          )}
         </div>
       )}
       {listeOffen && <Liste onClose={() => setListeOffen(false)} onAenderung={laden} />}

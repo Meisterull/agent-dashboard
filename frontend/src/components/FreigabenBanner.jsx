@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { entscheideFreigabe, getFreigaben } from "../api";
 import { melden, nachfragen } from "./Dialog";
 import { t } from "../sprache";
+import { BANNER_LISTE, useBannerKlappe } from "../bannerKlappe";
 
 // Freigabe-Anfragen der Automatik (Issue #56): Ein headless-Lauf braucht für
 // einen Werkzeug-Aufruf eine Berechtigung und WARTET — hier entscheidet der
@@ -9,6 +10,7 @@ import { t } from "../sprache";
 // Befehl mit Frist, nicht um eine Frage mit Freitext-Antwort.
 export default function FreigabenBanner({ onNew }) {
   const [offen, setOffen] = useState([]);
+  const [zu, umschalten] = useBannerKlappe("freigaben");
   const [jetzt, setJetzt] = useState(Date.now() / 1000);
   const bekannt = useRef(null);
   const onNewRef = useRef(onNew);
@@ -78,11 +80,28 @@ export default function FreigabenBanner({ onNew }) {
   if (offen.length === 0) return null;
   const knopf = "rounded px-3 py-1 text-sm font-medium";
   return (
-    <div className="border-b border-sky-300 bg-sky-50 px-4 py-2 dark:border-sky-800 dark:bg-sky-950">
-      <div className="mb-1 text-xs font-semibold text-sky-700 dark:text-sky-400">
-        🔐 {t("Freigabe-Anfragen der Automatik ({0}) — der Lauf wartet", offen.length)}
-      </div>
-      <div className="space-y-2">
+    <div
+      data-freigaben-banner={zu ? "zu" : "auf"}
+      className="shrink-0 border-b border-sky-300 bg-sky-50 px-4 py-1.5 dark:border-sky-800 dark:bg-sky-950"
+    >
+      <button
+        onClick={umschalten}
+        aria-expanded={!zu}
+        title={zu ? t("Freigabe-Anfragen aufklappen") : t("Freigabe-Anfragen einklappen")}
+        data-banner-umschalten="freigaben"
+        className="flex min-h-[28px] w-full min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-sky-700 dark:text-sky-400"
+      >
+        <span className="shrink-0">{zu ? "▸" : "▾"}</span>
+        <span className={zu ? "shrink-0" : "min-w-0"}>
+          🔐 {t("Freigabe-Anfragen der Automatik ({0}) — der Lauf wartet", offen.length)}
+        </span>
+        {zu && (
+          <span className="min-w-0 truncate font-normal text-sky-800/80 dark:text-sky-300/80">
+            · {offen[0].agent}: {offen[0].tool}
+          </span>
+        )}
+      </button>
+      <div className={zu ? "hidden" : `mt-1 space-y-2 pb-1 ${BANNER_LISTE}`}>
         {offen.map((a) => {
           const rest = Math.max(0, Math.round((a.frist - jetzt) / 60));
           return (
