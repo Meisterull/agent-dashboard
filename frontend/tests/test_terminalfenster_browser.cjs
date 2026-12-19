@@ -50,7 +50,7 @@ const tabs = (page, id) =>
   page.$eval(`section[data-panel-id="${id}"]`, (s) => {
     const name = (b) => {
       const k = b.cloneNode(true);
-      k.querySelectorAll("[data-tab-kennung]").forEach((x) => x.remove());
+      k.querySelectorAll("[data-tab-kennung], [data-konto]").forEach((x) => x.remove());
       return k.textContent.trim();
     };
     return [...s.querySelectorAll("button")].filter((b) => b.textContent.trim() === "×")
@@ -193,6 +193,11 @@ const klick = (page, id, text) =>
   // „Was läuft" (Issue #75): die gemeldete Sitzung des Projekts steht als
   // Kennung am Tab. (Das Öffnen eines Projekt-Tabs ließ die ganze Oberfläche
   // abstürzen, solange das Panel die Sitzungen nicht aus dem Vorrat bekam.)
+  await warte(300);
+  pruefe("PC: Konto „Firma“ mit Namen im Tab",
+    await page.$eval('section[data-panel-id="terminal"] [data-tab-aktiv] [data-konto="konto2"]', (k) => k.textContent.includes("Firma")).catch(() => false));
+  pruefe("PC: ⏻ an jedem Tab",
+    (await page.$$eval('section[data-panel-id="terminal"] [data-test="session-beenden"]', (bs) => bs.filter((b) => b.offsetParent).length)) === (await tabs(page, "terminal")).length);
   pruefe("Projekt-Tab trägt die Kennung der gemeldeten Sitzung (opus·high)",
     (await page.$$eval('section[data-panel-id="terminal"] [data-tab-kennung]', (ks) => ks.map((k) => k.textContent.trim()).join(","))) === "opus·high");
   await page.click('section[data-panel-id="terminal:2"] [data-test="projekte-werkstatt"]');
@@ -245,6 +250,44 @@ const klick = (page, id, text) =>
   await projektKlick(page, "videolader");
   await warte(250);
   pruefe("Tipp öffnet „werkstatt · videolader“", JSON.stringify(await tabs(page, "terminal")).includes("werkstatt · videolader"), await tabs(page, "terminal"));
+
+  // Tab-Leiste am Handy (19.12.2026): mit sechs Tabs brach sie auf zwei
+  // Reihen um, Namen über drei Zeilen, ⇄ × ⏻ an jedem Tab, ⏻ als Kästchen.
+  console.log("Handy: Tab-Leiste:");
+  for (const p of ["zeitalter", "bot", "projekt-3", "projekt-4"]) {
+    await page.tap('[data-test="projekte-werkstatt"]');
+    await warte(120);
+    await projektKlick(page, p);
+    await warte(200);
+  }
+  const leiste = await page.$eval("[data-tab-leiste]", (l) => {
+    const r = l.getBoundingClientRect();
+    const tabsH = [...l.querySelectorAll("button")].filter((b) => b.textContent.includes("·")).map((b) => Math.round(b.getBoundingClientRect().height));
+    return { h: Math.round(r.height), scrollW: l.scrollWidth, w: l.clientWidth, tabsH };
+  });
+  pruefe("Leiste bleibt eine Zeile (≤ 40 px)", leiste.h <= 40, leiste);
+  pruefe("Tab-Namen brechen nicht um", leiste.tabsH.every((h) => h <= 32), leiste);
+  pruefe("…dafür waagerecht wischbar", leiste.scrollW > leiste.w, leiste);
+  const knoepfe = await page.$$eval('[data-test="session-beenden"]', (bs) => bs.filter((b) => b.offsetParent).length);
+  pruefe("⇄ × ⏻ nur am aktiven Tab", knoepfe === 1, knoepfe);
+  const aktivSichtbar = await page.$eval("[data-tab-leiste]", (l) => {
+    const t = l.querySelector("[data-tab-aktiv]").getBoundingClientRect(), r = l.getBoundingClientRect();
+    return t.left >= r.left - 1 && t.right <= r.right + 1;
+  });
+  pruefe("aktiver Tab ist ins Bild gerollt", aktivSichtbar);
+  pruefe("⏻ und ⧉ als SVG, keine Schriftzeichen",
+    await page.$eval('[data-test="session-beenden"]', (b) => !!b.querySelector("svg") && !/[⏻⧉]/.test(b.textContent))
+    && (await page.$$eval('[data-test="terminal-weiteres"]', (bs) => bs.every((b) => b.querySelector("svg")))));
+  // Konto (F14): im Tab, nicht mehr über dem Terminal
+  await page.$$eval("[data-tab-leiste] button", (bs) => bs.find((b) => b.textContent.includes("zeitalter")).click());
+  await warte(400);
+  const konto = await page.evaluate(() => ({
+    imTab: !!document.querySelector('[data-tab-leiste] [data-tab-aktiv] [data-konto="konto2"]'),
+    ueberTerminal: !!document.querySelector('[data-projekt-konto]'),
+    nameSichtbar: (() => { const s = document.querySelector('[data-tab-leiste] [data-konto="konto2"] span'); return s ? !!s.offsetParent : null; })(),
+  }));
+  pruefe("Konto-Abzeichen im Tab, nicht über dem Terminal", konto.imTab && !konto.ueberTerminal, konto);
+  pruefe("…am Handy nur als Punkt", konto.nameSichtbar === false, konto);
 
   pruefe("keine Skriptfehler", skriptfehler.length === 0, skriptfehler.join(" | "));
   await browser.close();

@@ -10,7 +10,8 @@ export const KONTO_FARBE = {
   grau: "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200",
 };
 
-export default function KontoAbzeichen({ konto, title, className = "" }) {
+// kurz: am Handy (unter md) nur der farbige Punkt — für die Tab-Leiste.
+export default function KontoAbzeichen({ konto, title, className = "", kurz = false }) {
   if (!konto) return null;
   return (
     <span
@@ -18,7 +19,7 @@ export default function KontoAbzeichen({ konto, title, className = "" }) {
       title={title || konto.name}
       className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[10px] leading-4 ${KONTO_FARBE[konto.farbe] || KONTO_FARBE.grau} ${className}`}
     >
-      ● {konto.name}
+      ●{kurz ? <span className="max-md:hidden"> {konto.name}</span> : ` ${konto.name}`}
     </span>
   );
 }

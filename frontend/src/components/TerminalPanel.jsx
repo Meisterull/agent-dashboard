@@ -7,6 +7,7 @@ import { bestaetigen, melden } from "./Dialog";
 import Terminal from "./Terminal";
 import ConnectionsModal from "./ConnectionsModal";
 import ProjektKonto from "./ProjektKonto";
+import KontoAbzeichen from "./KontoAbzeichen";
 import { lsGet, lsSet } from "../speicher";
 import {
   MAX_FENSTER,
@@ -330,6 +331,16 @@ export function TerminalVorrat({ fenster, children }) {
 const fensterWunsch = (aktion, n) =>
   window.dispatchEvent(new CustomEvent("terminal:fenster", { detail: { aktion, n } }));
 
+// ⏻ und ⧉ fehlen in vielen Handy-Schriften (leere Kästchen, 19.12.2026) —
+// die Tab-Leiste ist normales HTML ohne die Terminal-Schrift. Darum SVG.
+const Symbol = ({ d }) => (
+  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true" className="inline-block align-[-2px]">
+    {d}
+  </svg>
+);
+const SYMBOL_AUS = <Symbol d={<><path d="M8 2v6" /><path d="M4.6 4.2a5 5 0 1 0 6.8 0" /></>} />;
+const SYMBOL_NOCH_EINS = <Symbol d={<><rect x="5" y="5" width="9" height="9" rx="1.5" /><path d="M11 3V2.5A1.5 1.5 0 0 0 9.5 1h-7A1.5 1.5 0 0 0 1 2.5v7A1.5 1.5 0 0 0 2.5 11H3" /><path d="M9.5 7.5v4M7.5 9.5h4" /></>} />;
+
 // 📁 mit aufklappbarer Projektliste einer Verbindung. Schließt bei Klick
 // daneben oder Escape; ein Tipp auf ein Projekt öffnet dessen Terminal.
 // Die Liste liegt FEST am Bildschirm (Portal an body), nicht am Knopf: am
@@ -425,6 +436,21 @@ export default function TerminalPanel({ n = 1 }) {
     return () => window.removeEventListener("terminal:oeffnen", zu);
   }, []);
 
+  // F14: Konto je Projekt-Tab, gemeldet von ProjektKonto — steht im Tab
+  const [kontoJeTab, setKontoJeTab] = useState({});
+  const kontoMelden = (key, konto) =>
+    setKontoJeTab((alt) => (alt[key]?.id === konto?.id && alt[key]?.name === konto?.name ? alt : { ...alt, [key]: konto }));
+  // Am Handy liegt die Leiste in einer wischbaren Zeile: der aktive Tab
+  // (samt seinen Knöpfen) wird ins Bild gerollt.
+  const leisteRef = useRef(null);
+  useEffect(() => {
+    const tab = leisteRef.current?.querySelector("[data-tab-aktiv]");
+    const leiste = leisteRef.current;
+    if (!tab || !leiste || leiste.scrollWidth <= leiste.clientWidth) return;
+    const l = tab.getBoundingClientRect(), r = leiste.getBoundingClientRect();
+    if (l.left < r.left || l.right + 80 > r.right) leiste.scrollLeft += l.left - r.left - 40;
+  }, [active, open.length]);
+
   const runningDot = (
     <span
       title={t("Session läuft")}
@@ -434,8 +460,16 @@ export default function TerminalPanel({ n = 1 }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex flex-wrap items-center gap-1 border-b bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-slate-900">
-        <span className="mr-2 text-xs font-semibold text-slate-500 dark:text-slate-400">SSH</span>
+      {/* Am Handy (unter md) EINE Zeile, waagerecht wischbar — umbrochen
+          nahm die Leiste mit sechs Tabs ein Viertel des Bildschirms ein
+          (19.12.2026). Am PC bricht sie wie bisher um. */}
+      <div className="flex items-center gap-1 border-b bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-slate-900">
+        <div
+          ref={leisteRef}
+          data-tab-leiste
+          className="flex min-w-0 flex-1 items-center gap-1 max-md:overflow-x-auto max-md:overscroll-x-contain max-md:[scrollbar-width:none] md:flex-wrap"
+        >
+        <span className="mr-2 shrink-0 text-xs font-semibold text-slate-500 dark:text-slate-400">SSH</span>
         {connections.length === 0 && (
           <span className="text-xs text-slate-400">{t("keine Verbindungen")}</span>
         )}
@@ -451,11 +485,11 @@ export default function TerminalPanel({ n = 1 }) {
           );
           if (tabs.length === 0)
             return (
-              <span key={c.name} className="inline-flex items-center">
+              <span key={c.name} className="inline-flex shrink-0 items-center">
                 <button
                   onClick={() => activate(c.name, n)}
                   title={`${c.user}@${c.host}`}
-                  className="rounded bg-slate-200 px-2 py-0.5 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  className="whitespace-nowrap rounded bg-slate-200 px-2 py-0.5 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300"
                 >
                   {running.some((r) => r.name === c.name) && runningDot}
                   {c.name}
@@ -464,13 +498,18 @@ export default function TerminalPanel({ n = 1 }) {
               </span>
             );
           return (
-            <span key={c.name} className="inline-flex items-center">
-              {tabs.map((tab) => (
-                <span key={keyOf(tab)} className="inline-flex items-center">
+            <span key={c.name} className="inline-flex shrink-0 items-center">
+              {tabs.map((tab) => {
+                const istAktiv = active === keyOf(tab);
+                // am Handy nur am aktiven Tab: ⇄ × ⏻ (sonst drei Knöpfe je Tab)
+                const knopfSicht = istAktiv ? "" : "max-md:hidden";
+                return (
+                <span key={keyOf(tab)} className="inline-flex shrink-0 items-center">
                   <button
                     onClick={() => setActive(keyOf(tab))}
                     title={`${c.user}@${c.host}`}
-                    className={`rounded px-2 py-0.5 text-xs ${
+                    data-tab-aktiv={istAktiv ? "1" : undefined}
+                    className={`inline-flex items-center whitespace-nowrap rounded px-2 py-0.5 text-xs ${
                       active === keyOf(tab)
                         ? "bg-slate-700 text-white dark:bg-slate-600"
                         : "bg-emerald-100 text-slate-700 dark:bg-emerald-900 dark:text-emerald-200"
@@ -486,12 +525,16 @@ export default function TerminalPanel({ n = 1 }) {
                           {kennung(sitzungFuerProjekt(sitzungen[c.name]?.sitzungen, String(tab.sid).slice(2)))}
                         </span>
                       )}
+                    {/* F14: Konto der Projekt-Sitzung (vorher über dem Terminal) */}
+                    {kontoJeTab[keyOf(tab)] && (
+                      <KontoAbzeichen konto={kontoJeTab[keyOf(tab)]} kurz className="ml-1" title={t("Claude-Konto dieser Sitzung")} />
+                    )}
                   </button>
                   {fenster.length > 1 && (
                     <button
                       onClick={() => verschieben(tab)}
                       title={t("In das nächste Terminal-Fenster legen")}
-                      className="ml-0.5 rounded px-1 text-xs text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+                      className={`ml-0.5 rounded px-1 text-xs ${knopfSicht} text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300`}
                     >
                       ⇄
                     </button>
@@ -499,25 +542,28 @@ export default function TerminalPanel({ n = 1 }) {
                   <button
                     onClick={() => close(tab)}
                     title={t("Fenster schließen (Session läuft weiter)")}
-                    className="ml-0.5 rounded px-1 text-xs text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300"
+                    className={`ml-0.5 rounded px-1 text-xs ${knopfSicht} text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300`}
                   >
                     ×
                   </button>
                   <button
                     onClick={() => endSession(tab)}
                     title={istProjektSid(tab.sid) ? t("Projekt-Terminal beenden") : t("Session beenden")}
-                    className="rounded px-1 text-xs text-slate-400 hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-950 dark:hover:text-red-400"
+                    data-test="session-beenden"
+                    className={`rounded px-1 text-xs ${knopfSicht} text-slate-400 hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-950 dark:hover:text-red-400`}
                   >
-                    ⏻
+                    {SYMBOL_AUS}
                   </button>
                 </span>
-              ))}
+                );
+              })}
               <button
                 onClick={() => openExtra(c.name, n)}
                 title={t("Weiteres Terminal auf dieser Verbindung öffnen")}
+                data-test="terminal-weiteres"
                 className="rounded px-1 text-xs text-slate-400 hover:bg-slate-200 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300"
               >
-                ⧉
+                {SYMBOL_NOCH_EINS}
               </button>
               {menue}
             </span>
@@ -530,6 +576,7 @@ export default function TerminalPanel({ n = 1 }) {
         >
           +
         </button>
+        </div>
         {/* Rechts außen: das ganze Fenster verdoppeln bzw. ein Zweitfenster
             wieder schließen (seine Terminals wandern ins erste). */}
         <span className="ml-auto inline-flex shrink-0 items-center gap-1">
@@ -575,7 +622,12 @@ export default function TerminalPanel({ n = 1 }) {
             />
             {/* F14: Claude-Konto der Projekt-Sitzung, Neustart bei Abweichung */}
             {String(t.sid).startsWith("p:") && (
-              <ProjektKonto name={t.name} projekt={String(t.sid).slice(2)} aktiv={active === keyOf(t)} />
+              <ProjektKonto
+                name={t.name}
+                projekt={String(t.sid).slice(2)}
+                aktiv={active === keyOf(t)}
+                onKonto={(k) => kontoMelden(keyOf(t), k)}
+              />
             )}
           </div>
         ))}

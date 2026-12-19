@@ -228,7 +228,8 @@ cd frontend && node tests/test_menuelage.mjs       # Projektliste (📁) bleibt 
 # Im echten Browser (Prüfstand ohne Backend/Login, ?panel=… wählt den Teil) —
 # Aufruf steht im Kopf der Testdatei; Handy-Format + Touch-Emulation:
 #   tests/test_workspace_browser.cjs  Fensteranordnung (#24)
-#   tests/test_terminalfenster_browser.cjs  Terminal verdoppeln (◫/⇄/✕, ?panel=terminalfenster; &viele = 19 Projekte am Handy)
+#   tests/test_terminalfenster_browser.cjs  Terminal verdoppeln (◫/⇄/✕, ?panel=terminalfenster; &viele = 19 Projekte
+#                                     und Tab-Leiste am Handy: eine Zeile, Knöpfe nur am aktiven Tab, Konto im Tab)
 #   tests/test_agents_browser.cjs     Agenten-Panel: Nachrichten (#33)
 #   tests/test_terminal_browser.cjs   Terminal wischen/Größenwechsel (#35), Wortvorschläge
 #   tests/test_keybar_browser.cjs     Tastenleiste bleibt wischbar
@@ -239,7 +240,8 @@ cd frontend && node tests/test_menuelage.mjs       # Projektliste (📁) bleibt 
 #   tests/test_fenster_browser.cjs    Fenster ein-/ausblenden (#50): Platz frei, kein Remount, Neuladen, Ansicht (?panel=fenster)
 #   tests/test_container_browser.cjs  Container-Fenster (#49): Karten, Knöpfe je Zustand, Shell-Ereignis, Logs, Dateien (?panel=container)
 #   tests/test_maus_browser.cjs       Maus für App/Markieren (#68) gegen echtes xterm, Hinweis-Stufen, Finger (?panel=maus)
-#   tests/test_erinnerungen_browser.cjs  Erinnerungen an den Menschen (#70): Banner, Liste, Verschieben (?panel=erinnerungen)
+#   tests/test_erinnerungen_browser.cjs  Erinnerungen an den Menschen (#70): Banner, Liste, Verschieben (?panel=erinnerungen; &viele = am Handy eingeklappt/gedeckelt)
+#   tests/test_banner_browser.cjs        Rückfragen/Freigaben/Erinnerungen: am Handy eingeklappt, gedeckelt, Entwurf bleibt (?panel=banner)
 #   tests/test_einstellungen_browser.cjs Agent bearbeiten (#73/#74/#75/#78): Felder, Herkunft, Verlauf (?panel=agenten)
 #   tests/test_gesundheit_browser.cjs    Gesundheits-Übersicht (#77): Ampeln, eine Abfrage, Update-Knopf (?panel=agenten)
 #   tests/test_einrichtung_browser.cjs   Einrichtungs-Assistent (#79): sechs Schritte, Token-Weg, geänderter Host-Key (?panel=einrichtung)
@@ -1032,6 +1034,14 @@ gehört in `_ssh_cfg` (sonst kein Neustart bei Änderung); Monatsarchiv liest gz
 einzeln (`_gzip_zeilen`); 18 ungeprüfte Verdachte mit Bewertung 3 stehen im Bericht.
 
 ## Gotchas
+
+- **Banner + Tab-Leiste am Handy** (19.12.2026): Rückfragen/Freigaben/Erinnerungen über
+  `bannerKlappe.js` einklappbar (je Banner + Gerät `ui.bannerZu.<name>`, am Handy ohne Eintrag
+  zu), aufgeklappt `BANNER_LISTE` = höchstens 35vh. Eingeklappt mit `hidden`, nie aushängen —
+  das Rückfragen-Banner hält Antwort-Entwürfe in ungesteuerten Inputs. SSH-Tab-Leiste unter md
+  eine wischbare Zeile, ⇄ × ⏻ nur am aktiven Tab; ⏻/⧉ als SVG (fehlen in Android-Schriften —
+  die Leiste ist HTML ohne Terminal-Schrift). Das Konto-Abzeichen (F14) steht im Tab
+  (`ProjektKonto` meldet per `onKonto`), über dem Terminal nur Fehler/Abweichung.
 
 - **Auth:** alle /api-Routen außer health/auth verlangen das Session-Cookie
   (`app/auth.py`, Passwort = ADMIN_INITIAL_PASSWORD). Für curl-Tests erst

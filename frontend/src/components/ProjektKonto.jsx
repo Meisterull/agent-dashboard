@@ -4,7 +4,10 @@ import { bestaetigen, melden } from "./Dialog";
 import KontoAbzeichen from "./KontoAbzeichen";
 import { t } from "../sprache";
 
-// Claude-Konto eines Projekt-Terminals (F14), oben rechts ÜBER dem Terminal —
+// Claude-Konto eines Projekt-Terminals (F14). Seit 19.12.2026 steht der
+// Normalfall als Abzeichen IM TAB (onKonto) — oben rechts über dem Terminal
+// verdeckte „● Firma“ am Handy Text. Über dem Terminal bleiben nur Fehler
+// und der Abweichungs-Hinweis mit Neustart-Knopf (selten, will eine Handlung) —
 // bewusst als Überlagerung: eine Zeile, die die Terminalhöhe ändert, ließe
 // Claude Code neu zeichnen (doppelte Zeilen, s. CLAUDE.md → Projekt-Terminals).
 // Gefragt wird beim Aktivieren des Tabs und nach Änderungen an Projekten bzw.
@@ -12,7 +15,7 @@ import { t } from "../sprache";
 // eingestellt, gibt es Hinweis + Neustart-Knopf (Claude wird beendet und mit
 // `claude --continue` unter dem neuen Konto gestartet — Verlauf bleibt, weil
 // die Konten ihr Gedächtnis teilen).
-export default function ProjektKonto({ name, projekt, aktiv }) {
+export default function ProjektKonto({ name, projekt, aktiv, onKonto }) {
   const [stand, setStand] = useState(null);
   const [weg, setWeg] = useState(false); // Hinweis für diesen Stand weggeklickt
   const [busy, setBusy] = useState(false);
@@ -41,6 +44,12 @@ export default function ProjektKonto({ name, projekt, aktiv }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name, projekt, aktiv]);
+
+  const gemeldet = stand && !stand.fehler ? stand.ist || stand.soll || null : null;
+  useEffect(() => {
+    onKonto?.(gemeldet);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gemeldet?.id, gemeldet?.name, gemeldet?.farbe]);
 
   if (!aktiv || !stand) return null;
   if (stand.fehler)
@@ -76,12 +85,7 @@ export default function ProjektKonto({ name, projekt, aktiv }) {
     }
   };
 
-  if (!abweichend || weg)
-    return (
-      <div data-projekt-konto={ist?.id || soll?.id} className="pointer-events-none absolute right-2 top-1 z-10 opacity-80">
-        <KontoAbzeichen konto={ist || soll} title={t("Claude-Konto dieser Sitzung")} />
-      </div>
-    );
+  if (!abweichend || weg) return null; // Abzeichen steht im Tab
   return (
     <div
       data-projekt-konto="abweichend"
