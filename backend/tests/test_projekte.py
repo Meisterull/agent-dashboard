@@ -270,6 +270,28 @@ class TestBruecke(unittest.TestCase):
         self._reattach(s2, [{"type": "resize", "cols": 80, "rows": 24}])
         self.assertEqual(s2.proc.groessen, [(80, 24)])
 
+    def test_reattach_spielt_modi_vor(self):
+        # refresh-client schickt die Maus-Modi nicht noch einmal (tmux 3.4,
+        # nachgemessen) — das neue xterm bekommt den gemerkten Stand, sonst
+        # blättern Rad und Finger ins Leere (19.12.2026)
+        p = {"name": "zeitalter", "pfad": "/x", "befehl": "claude"}
+        s = _session("p:zeitalter", p, tmux=True, groesse=(80, 24))
+        # so beginnt tmux beim Anhängen; eine Folge über die Stückgrenze geteilt
+        for stueck in ["\x1b[?1049h\x1b[?1000l\x1b[?1002l\x1b[?10", "06l\x1b[?2004h",
+                       "text\x1b[?1000h\x1b[?1002h", "\x1b[?1006h\x1b[?25l\x1b[?2004l\x1b[0m"]:
+            ssh_bridge._modi_merken(s, stueck)
+        self.assertEqual(s.modi_rest, "\x1b[0m")
+        folge = ssh_bridge.modi_folge(s)
+        self.assertEqual(folge, "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?25l\x1b[?2004l")
+        ws = self._reattach(s, [{"type": "resize", "cols": 80, "rows": 24}])
+        self.assertEqual(ws.gesendet[0], folge)          # VOR allem anderen
+        self.assertNotIn("alter output", ws.gesendet)
+        self.assertIn("refresh-client", s.conn.befehle[0])
+        # nichts gemerkt → nichts vorgespielt
+        s2 = _session("p:zeitalter", p, tmux=True, groesse=(80, 24))
+        ws2 = self._reattach(s2, [{"type": "resize", "cols": 80, "rows": 24}])
+        self.assertFalse(any("\x1b[?" in m for m in ws2.gesendet))
+
     def test_kill_nimmt_tmux_nur_ausdruecklich_mit(self):
         p = {"name": "zeitalter", "pfad": "/x", "befehl": "claude"}
         s = _session("p:zeitalter", p, tmux=True)

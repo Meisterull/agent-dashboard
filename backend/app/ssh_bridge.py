@@ -76,6 +76,8 @@ class _Session:
         self.cols: int | None = None           # zuletzt gesetzte Größe — gleiche Größe
         self.rows: int | None = None           # heißt: kein SIGWINCH, kein Neuzeichnen
         self.stuecke = 0                       # je angehängtem Stück +1 (Replay-Nachtrag, M12)
+        self.modi: dict[str, bool] = {}        # DEC-Modi (?1000, ?1049 …) → zuletzt an/aus
+        self.modi_rest = ""                    # angefangene Folge am Ende eines Stücks
 
 
 _sessions: dict[str, _Session] = {}
@@ -141,6 +143,38 @@ async def hole_verlauf(agent_name: str, sid: str) -> str | None:
     return strip_ansi("".join(sess.buffer))
 
 
+# Terminal-Modi, die das Programm im Ausgabestrom setzt (\e[?1000h …). tmux
+# schickt Maus, Alternativ-Bildschirm, Bracketed Paste usw. nur beim Anhängen
+# und bei echten Größenänderungen — `refresh-client` (Reattach bei gleicher
+# Größe) zeichnet neu, setzt die Modi aber NICHT noch einmal (nachgemessen,
+# tmux 3.4). Ein frisch verbundenes xterm wüsste dann nicht, dass tmux die
+# Maus will: Rad und Wischen blätterten ins Leere (19.12.2026). Darum merkt
+# sich die Brücke den letzten Stand und spielt ihn beim Reattach vor.
+_MODUS_RE = re.compile(r"\x1b\[\?([0-9;]+)([hl])")
+_MODUS_REST_MAX = 32
+
+
+def _modi_merken(sess: _Session, data: str) -> None:
+    text = sess.modi_rest + data if sess.modi_rest else data
+    ende = 0
+    for m in _MODUS_RE.finditer(text):
+        an = m.group(2) == "h"
+        for n in m.group(1).split(";"):
+            if n:
+                sess.modi.pop(n, None)  # Reihenfolge = zuletzt geändert zuletzt
+                sess.modi[n] = an
+        ende = m.end()
+    # über die Stückgrenze geteilte Folge fürs nächste Stück aufheben
+    i = text.rfind("\x1b", ende)
+    sess.modi_rest = text[i:] if i != -1 and len(text) - i < _MODUS_REST_MAX else ""
+
+
+def modi_folge(sess: _Session) -> str:
+    """Der gemerkte Modus-Stand als eine Folge, in der Reihenfolge der
+    letzten Änderung (bei den Maus-Protokollen gilt das zuletzt gesetzte)."""
+    return "".join(f"\x1b[?{n}{'h' if an else 'l'}" for n, an in sess.modi.items())
+
+
 def _buffer_append(sess: _Session, data: str) -> None:
     sess.buffer.append(data)
     sess.stuecke += 1
@@ -203,6 +237,7 @@ async def _pump(sess: _Session) -> None:
             if not data:
                 break
             _buffer_append(sess, data)
+            _modi_merken(sess, data)
             ws = sess.ws
             if ws is not None:
                 try:
@@ -336,7 +371,12 @@ async def bridge(websocket, agent_name: str) -> None:
             # Projekt-Terminal: kein Replay — tmux zeichnet beim Anhängen selbst,
             # und der Rohstrom passte nach einem Browser-Neustart ohnehin nicht
             # mehr zur neuen Breite. Der Wackler unten holt den Bildschirm.
-            schnappschuss = [] if sess.projekt else list(sess.buffer)
+            # Statt des Rohstroms bekommt es den gemerkten Modus-Stand (Maus!),
+            # den refresh-client nicht noch einmal schickt.
+            if sess.projekt:
+                schnappschuss = [modi_folge(sess)] if sess.modi else []
+            else:
+                schnappschuss = list(sess.buffer)
             gesendet_bis = sess.stuecke
             try:
                 for teil in schnappschuss:

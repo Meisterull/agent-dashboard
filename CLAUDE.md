@@ -1080,7 +1080,7 @@ einzeln (`_gzip_zeilen`); 18 ungeprüfte Verdachte mit Bewertung 3 stehen im Ber
   19.12.2026) — der frühere Resize-Wackler (Spalten −1, dann echt) kam als
   ZWEI SIGWINCH bei Claude Code in der Pane an (nachgemessen, tmux 3.4), und
   jedes Wiederverbinden am Handy legte jeden Absatz noch einmal in den
-  Verlauf. `_wackler` nur noch ohne tmux bzw. wenn refresh-client scheitert. Replay-Sessions bekommen bei gleicher Größe GAR KEIN Resize (14.10.2026):
+  Verlauf. `_wackler` nur noch ohne tmux bzw. wenn refresh-client scheitert. **refresh-client schickt die Terminal-Modi NICHT** (Maus ?1000/?1002/?1006, ?1049, ?2004 — nur Anhängen und echte Größenänderung tun das): die Brücke merkt sich den Modus-Stand aus dem Strom (`_modi_merken`) und spielt ihn beim Reattach vor (`modi_folge`), sonst blättern Rad und Finger im neuen xterm ins Leere. Replay-Sessions bekommen bei gleicher Größe GAR KEIN Resize (14.10.2026):
   Claude Code zeichnet auf jedes SIGWINCH den Bildschirm neu, ohne den alten zu
   löschen — Replay + Wackler ließen die letzte Antwort zwei- bis dreimal
   untereinander stehen. Die Brücke merkt sich `sess.cols/rows` und reicht nur
