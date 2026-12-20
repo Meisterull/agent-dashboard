@@ -6,7 +6,8 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import "@xterm/xterm/css/xterm.css";
 import { SCHRIFT_FAMILIE, schriftenLaden, schriftFuerSpalten, vergroessernErlaubt } from "../termSchrift";
 import { tastaturRahmen } from "../termTastatur";
-import { langDruck, pufferZeileBei } from "../termLangdruck";
+import { langDruck, kurzTipp, pufferZeileBei, spalteBei } from "../termLangdruck";
+import { linkAn, linksInZeile, oeffenbar, zeileLesen } from "../termLink";
 import { logischeZeilen, textBei } from "../termAbsatz";
 import KeyBar from "./KeyBar";
 import { tastaturOffen, tastaturSchliessen } from "../viewport";
@@ -597,16 +598,58 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
     // alte Fassung im Verlauf stehen (doppelte Texte, 08.11.2026).
     const rahmen = grob ? tastaturRahmen(termEl, term, tastaturOffen) : null;
     // Langer Druck → Kopier-Menü an der Stelle (statt erst ⎘ umzuschalten).
+    // Link unter dem Finger bzw. Zeiger (termLink.js) — auch über Zeilen,
+    // die Claude Code selbst umbrochen hat.
+    const lesen = (r) => zeileLesen(term.buffer.active, r);
+    const linkBei = (x, y) => {
+      const zeile = pufferZeileBei(term, y);
+      const spalte = spalteBei(term, x);
+      return zeile >= 0 && spalte >= 0 ? linkAn(lesen, zeile, spalte, term.cols) : null;
+    };
+    const menueAuf = (x, y, inhalt) => {
+      const r = huelleRef.current?.getBoundingClientRect();
+      setLangMenue({ x: x - (r?.left || 0), y: y - (r?.top || 0), ...inhalt });
+    };
     const langWeg = grob
       ? langDruck(termEl, ({ x, y }) => {
           const zeile = pufferZeileBei(term, y);
           const treffer = zeile >= 0 ? textBei(logischeZeilen(term.buffer.active), zeile) : null;
-          if (!treffer) return;
+          const link = linkBei(x, y);
+          if (!treffer && !link) return;
           navigator.vibrate?.(15);
-          const r = huelleRef.current?.getBoundingClientRect();
-          setLangMenue({ x: x - (r?.left || 0), y: y - (r?.top || 0), treffer });
+          menueAuf(x, y, { treffer, link });
         })
       : null;
+    // Am Handy: Tipp auf einen Link → kleines Menü (öffnen / kopieren). Nicht
+    // sofort öffnen — ins Terminal tippt man auch, um es anzufassen.
+    const tippWeg = grob
+      ? kurzTipp(termEl, ({ x, y }) => {
+          const link = linkBei(x, y);
+          if (!link) return;
+          const tastaturWarOffen = tastaturOffen();
+          menueAuf(x, y, { treffer: null, link });
+          // xterm holt sich nach dem Tipp den Fokus (Tastatur ginge auf)
+          if (!tastaturWarOffen) setTimeout(() => term.blur(), 60);
+        })
+      : null;
+    // Am PC: xterm unterstreicht beim Darüberfahren, Klick öffnet.
+    const linkAnbieter = grob
+      ? null
+      : term.registerLinkProvider({
+          provideLinks(y, liefern) {
+            const links = linksInZeile(lesen, y - 1, term.cols);
+            liefern(
+              links.length
+                ? links.map((l) => ({
+                    range: { start: l.start, end: l.end },
+                    text: l.url,
+                    decorations: { underline: true, pointerCursor: true },
+                    activate: (_e, url) => window.open(oeffenbar(url), "_blank", "noopener,noreferrer"),
+                  }))
+                : undefined,
+            );
+          },
+        });
     const cursorWeg = rahmen ? term.onCursorMove(() => rahmen.nachfuehren()) : null;
 
     const onResize = () => {
@@ -706,6 +749,8 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
       cursorWeg?.dispose();
       rahmen?.loesen();
       langWeg?.();
+      tippWeg?.();
+      linkAnbieter?.dispose();
       setLangMenue(null);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
@@ -917,19 +962,53 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
               className="absolute z-30 w-60 max-w-[90%] rounded-md border border-slate-600 bg-slate-900 p-1 shadow-xl"
               style={{
                 left: Math.max(4, Math.min(langMenue.x - 120, (huelleRef.current?.clientWidth || 300) - 244)),
-                top: Math.max(4, Math.min(langMenue.y + 12, (huelleRef.current?.clientHeight || 300) - 150)),
+                top: Math.max(4, Math.min(langMenue.y + 12, (huelleRef.current?.clientHeight || 300) - (langMenue.link && langMenue.treffer ? 290 : 160))),
               }}
             >
-              <div className="truncate px-2 py-1 text-[11px] text-slate-400">{langMenue.treffer.zeile}</div>
-              <button onClick={() => langKopieren(langMenue.treffer.zeile)} className="block w-full rounded px-2 py-2 text-left text-sm text-slate-100 hover:bg-slate-700">
-                {t("Zeile kopieren")}
-              </button>
-              <button onClick={() => langKopieren(langMenue.treffer.absatz)} className="block w-full rounded px-2 py-2 text-left text-sm text-slate-100 hover:bg-slate-700">
-                {t("Absatz kopieren")}
-              </button>
-              <button onClick={langMarkieren} className="block w-full rounded px-2 py-2 text-left text-sm text-slate-100 hover:bg-slate-700">
-                {t("Markieren …")}
-              </button>
+              {langMenue.link ? (
+                <>
+                  <div data-link-ziel className="break-all px-2 py-1 font-mono text-[11px] text-sky-300 line-clamp-3">
+                    {langMenue.link}
+                  </div>
+                  <a
+                    data-link-oeffnen
+                    href={oeffenbar(langMenue.link)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setLangMenue(null)}
+                    className="block w-full rounded px-2 py-2 text-left text-sm text-slate-100 hover:bg-slate-700"
+                  >
+                    {t("Link öffnen ↗")}
+                  </a>
+                  <button
+                    data-link-kopieren
+                    onClick={() => {
+                      copyText(langMenue.link, null);
+                      setLangMenue(null);
+                      kurzKopiert();
+                    }}
+                    className="block w-full rounded px-2 py-2 text-left text-sm text-slate-100 hover:bg-slate-700"
+                  >
+                    {t("Link kopieren")}
+                  </button>
+                </>
+              ) : null}
+              {langMenue.treffer ? (
+                <>
+                  <div className={`truncate px-2 py-1 text-[11px] text-slate-400 ${langMenue.link ? "mt-1 border-t border-slate-700" : ""}`}>
+                    {langMenue.treffer.zeile}
+                  </div>
+                  <button onClick={() => langKopieren(langMenue.treffer.zeile)} className="block w-full rounded px-2 py-2 text-left text-sm text-slate-100 hover:bg-slate-700">
+                    {t("Zeile kopieren")}
+                  </button>
+                  <button onClick={() => langKopieren(langMenue.treffer.absatz)} className="block w-full rounded px-2 py-2 text-left text-sm text-slate-100 hover:bg-slate-700">
+                    {t("Absatz kopieren")}
+                  </button>
+                  <button onClick={langMarkieren} className="block w-full rounded px-2 py-2 text-left text-sm text-slate-100 hover:bg-slate-700">
+                    {t("Markieren …")}
+                  </button>
+                </>
+              ) : null}
             </div>
           </>
         )}

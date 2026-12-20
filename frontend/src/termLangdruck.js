@@ -72,3 +72,49 @@ export function pufferZeileBei(term, y) {
   if (zeile < 0 || zeile >= term.rows) return -1;
   return term.buffer.active.viewportY + zeile;
 }
+
+/**
+ * Kurzer Tipp (Finger): aufsetzen, kaum bewegen, schnell loslassen. Für Links
+ * im Terminal (termLink.js) — Wischen und langer Druck bleiben unberührt.
+ */
+export function kurzTipp(wurzel, ausloesen, { toleranz = 10, hoechstens = 450 } = {}) {
+  let zeiger = null;
+  let startX = 0;
+  let startY = 0;
+  let start = 0;
+  const runter = (e) => {
+    if (e.pointerType === "mouse") return;
+    zeiger = e.pointerId;
+    startX = e.clientX;
+    startY = e.clientY;
+    start = e.timeStamp;
+  };
+  const bewegen = (e) => {
+    if (zeiger === e.pointerId && Math.hypot(e.clientX - startX, e.clientY - startY) > toleranz) zeiger = null;
+  };
+  const hoch = (e) => {
+    if (zeiger !== e.pointerId) return;
+    zeiger = null;
+    if (e.type === "pointerup" && e.timeStamp - start <= hoechstens) ausloesen({ x: startX, y: startY });
+  };
+  const fangen = { capture: true };
+  wurzel.addEventListener("pointerdown", runter, fangen);
+  wurzel.addEventListener("pointermove", bewegen, fangen);
+  wurzel.addEventListener("pointerup", hoch, fangen);
+  wurzel.addEventListener("pointercancel", hoch, fangen);
+  return () => {
+    wurzel.removeEventListener("pointerdown", runter, fangen);
+    wurzel.removeEventListener("pointermove", bewegen, fangen);
+    wurzel.removeEventListener("pointerup", hoch, fangen);
+    wurzel.removeEventListener("pointercancel", hoch, fangen);
+  };
+}
+
+/** Bildschirmpunkt → Spalte im xterm (oder -1). */
+export function spalteBei(term, x) {
+  const screen = term.element?.querySelector(".xterm-screen");
+  if (!screen || !term.cols) return -1;
+  const r = screen.getBoundingClientRect();
+  const spalte = Math.floor(((x - r.left) / r.width) * term.cols);
+  return spalte < 0 || spalte >= term.cols ? -1 : spalte;
+}

@@ -13,6 +13,7 @@
 //   ?panel=schrift               Terminal-Schrift, Unicode 11, Mindestspalten -> tests/test_schrift_browser.cjs
 //   ?panel=tastatur              Tastatur ohne Größenänderung -> tests/test_tastatur_browser.cjs
 //   ?panel=langdruck             Langer Druck → Zeile/Absatz  -> tests/test_langdruck_browser.cjs
+//   ?panel=link                  Links im Terminal (echtes Terminal.jsx) -> tests/test_link_browser.cjs
 //   ?panel=fenster               Fenster ein-/ausblenden (#50) -> tests/test_fenster_browser.cjs
 //   ?panel=container             Container-Fenster (#49)       -> tests/test_container_browser.cjs
 //
@@ -39,6 +40,7 @@ import FensterMenue from "./components/FensterAuswahl";
 import ContainerPanel from "./components/ContainerPanel";
 import ConnectionsModal from "./components/ConnectionsModal";
 import Chat from "./components/Chat";
+import Terminal from "./components/Terminal";
 import { WachhaltenKnopf, WachhaltenEinstellung } from "./components/Wachhalten";
 import { starteWachhalten } from "./wachhalten";
 import { ausDrop } from "./ordnerUpload";
@@ -596,6 +598,51 @@ if (welches === "terminal") {
       fertig({ zeilen: term.rows, groessen: window.__groessen, cursorSichtbar: cursorOben >= h.top && cursorOben + zelle <= h.bottom + 1 });
     }, 100);
   });
+} else if (welches === "link") {
+  // Links im Terminal (20.12.2026): das ECHTE Terminal.jsx, die Gegenstelle
+  // ist ein nachgebauter WebSocket, der beim Öffnen eine Claude-Code-artige
+  // Ausgabe schickt — mit &maus vorher die Maus-Modi wie tmux (`mouse on`).
+  window.fetch = (url) =>
+    Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => "" });
+  class GegenWS {
+    constructor() {
+      this.readyState = 0;
+      window.__ws = this;
+      window.__gesendet = [];
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.();
+        const maus = new URLSearchParams(location.search).has("maus") ? "\x1b[?1000h\x1b[?1002h\x1b[?1006h" : "";
+        // Breite aus der ersten Größenmeldung: die lange Adresse bricht wie bei
+        // Claude Code GENAU am Rand um (harter Wechsel + zwei Leerzeichen)
+        const gr = window.__gesendet.map((x) => JSON.parse(x)).find((x) => x.type === "resize");
+        const cols = gr?.cols || 40;
+        const lang = "⏺ Doku: https://example.com/doku/" + "abcdefghij".repeat(20);
+        const stuecke = [lang.slice(0, cols - 1)];
+        for (let i = cols - 1; i < lang.length; i += cols - 3) stuecke.push("  " + lang.slice(i, i + cols - 3));
+        const letzt = stuecke.pop();
+        window.__langeAdresse = "https://example.com/doku/" + "abcdefghij".repeat(20) + "/ende";
+        const zeilen = [];
+        for (let i = 1; i <= 40; i++) zeilen.push(`Verlauf ${i}`);
+        zeilen.push("", "⏺ Fertig. Der PR liegt hier:", "  https://github.com/b/p/pull/42", "",
+          ...stuecke, letzt + "/ende", "  und noch Text", "", "> ");
+        this.onmessage?.({ data: maus + zeilen.join("\r\n") });
+      }, 50);
+    }
+    send(d) {
+      window.__gesendet.push(d);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  GegenWS.OPEN = 1;
+  window.WebSocket = GegenWS;
+  createRoot(document.getElementById("root")).render(
+    <div className="h-[100dvh] w-full">
+      <Terminal name="server" sid="p:test" />
+    </div>,
+  );
 } else if (welches === "langdruck") {
   // Echtes xterm mit Claude-Code-artigem Inhalt, Wischen (termScroll.js) UND
   // langer Druck (termLangdruck.js) an derselben Wurzel wie in Terminal.jsx.

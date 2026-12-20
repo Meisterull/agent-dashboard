@@ -75,6 +75,8 @@ export default {
   "Markierung kopieren": "Copy selection",
   // Terminal.jsx — Kopier-Menü bei langem Druck (termLangdruck.js)
   "Zeile kopieren": "Copy line",
+  "Link öffnen ↗": "Open link ↗",
+  "Link kopieren": "Copy link",
   "Absatz kopieren": "Copy paragraph",
   "Markieren …": "Select …",
   "Schließen": "Close",
