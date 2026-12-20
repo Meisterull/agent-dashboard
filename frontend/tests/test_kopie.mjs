@@ -73,5 +73,45 @@ pruefe(
   `${"x".repeat(45)}\nkurz`,
 );
 
+console.log("Rahmen (Claude Code 2.1.353, echter Bildschirm 20.12.2026):");
+// Markdown-Zitat: „● ▎ “ in der ersten, „  ▎ “ in jeder weiteren Zeile, leere als „  ▎“
+const zitat = [
+  "● ▎ Hallo [Vorname],",
+  "  ▎",
+  "  ▎ vielen Dank für Ihre Nachricht zu [Thema]. Ich",
+  "  ▎ habe Ihr Anliegen geprüft und melde mich bis",
+  "  ▎ [Datum] mit einer konkreten Antwort bei Ihnen.",
+  "  ▎",
+  "  ▎ Viele Grüße",
+  "  ▎ [Ihr Name]",
+].join("\n");
+pruefe(
+  "Zitat: keine ▎ mehr, Umbrüche der TUI wieder zusammen, Leerzeilen bleiben",
+  kopierSauber(zitat, { spalten: 52 }),
+  "Hallo [Vorname],\n\nvielen Dank für Ihre Nachricht zu [Thema]. Ich habe Ihr Anliegen geprüft und melde mich bis [Datum] mit einer konkreten Antwort bei Ihnen.\n\nViele Grüße\n[Ihr Name]",
+);
+pruefe("Zitat ohne Breite: nur die Striche weg", kopierSauber("  ▎ eins\n  ▎ zwei"), "eins\nzwei");
+pruefe("eine Zitatzeile", kopierSauber("● ▎ Bitte morgen anrufen."), "Bitte morgen anrufen.");
+pruefe("Einrückung im Zitat bleibt", kopierSauber("  ▎ def f():\n  ▎     return 1"), "def f():\n    return 1");
+pruefe(
+  "Auswahl beginnt mitten in der ersten Zitatzeile",
+  kopierSauber("Nachricht zu [Thema].\n  ▎ Viele Grüße", { versatz: 30 }),
+  "Nachricht zu [Thema].\nViele Grüße",
+);
+pruefe(
+  "Kasten │…│ mit Kanten: Rahmen und Kanten weg",
+  kopierSauber("╭──────────────╮\n│ git push     │\n│ git status   │\n╰──────────────╯"),
+  "git push\ngit status",
+);
+const tabelle =
+  "┌──────────┬──────────┐\n│ Spalte 1 │ Spalte 2 │\n├──────────┼──────────┤\n│ Zeile 1  │ Zeile 1  │\n└──────────┴──────────┘";
+pruefe("Tabelle bleibt unverändert", kopierSauber(tabelle), tabelle);
+pruefe(
+  "Text davor und danach bleibt, nur das Zitat verliert ▎",
+  kopierSauber("● Hier die Mail:\n\n  ▎ Hallo\n\n  Fertig."),
+  "● Hier die Mail:\n\n  Hallo\n\n  Fertig.",
+);
+pruefe("ein einzelnes | im Text bleibt", kopierSauber("a | b"), "a | b");
+
 console.log(fehler ? `\n${fehler} Prüfung(en) fehlgeschlagen` : "\nalles grün");
 process.exit(fehler ? 1 : 0);

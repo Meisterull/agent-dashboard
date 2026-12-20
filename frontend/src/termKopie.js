@@ -24,6 +24,42 @@ const ADRESSE_OFFEN = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S*$/i;
 const RAND = 2;
 
 const ende = (z) => z.replace(/[ \t\u00a0]+$/, "");
+
+// RAHMEN (20.12.2026): Claude Code zeichnet ein Markdown-Zitat mit „▎ “ vor
+// JEDER Zeile (auch umbrochenen und leeren, die erste als „● ▎ “) und Kästen
+// mit „│ … │“ samt Kanten ╭─╮/╰─╯ — gemessen mit 2.1.353. Beim Kopieren
+// gehören die Striche nicht dazu („ohne Pipes" musste man sonst jedes Mal
+// dazusagen). Tabellen (├┼┤, innere │) bleiben, wie sie sind.
+const ZITAT = /^(\s*)(?:[●⏺](\s+))?▎(?: |$)/;
+const KASTEN_L = /^(\s*)(?:[●⏺](\s+))?[│┃](?: |$)/;
+const KASTEN_R = /(?:^| )[│┃]\s*$/;
+const KANTE = /^\s*[╭┌╰└][─━]*[╮┐╯┘]\s*$/;
+const TABELLE = /[┬┼┴╋├┤]/;
+// Marke + Strich durch Leerzeichen gleicher Breite ersetzen: die Einrückung
+// aller Zeilen bleibt gleich, die gemeinsame fällt danach in einem Zug weg.
+const links = (re) => (z) => z.replace(re, (_m, ein, zw) => ein + (zw !== undefined ? " ".repeat(1 + zw.length) : ""));
+const istKasten = (z) => KASTEN_L.test(z) && KASTEN_R.test(z);
+
+/** Zitat-Striche und Kasten-Rahmen aus den Zeilen nehmen (gleich viele Zeilen zurück). */
+export function rahmenWeg(zeilen) {
+  const raus = zeilen.map((z) => (ZITAT.test(z) ? links(ZITAT)(z) : z));
+  for (let i = 0; i < raus.length; ) {
+    if (!istKasten(raus[i]) && !KANTE.test(raus[i])) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < raus.length && (istKasten(raus[j]) || KANTE.test(raus[j]))) j++;
+    const lauf = raus.slice(i, j);
+    const innen = lauf.filter((z) => !KANTE.test(z)).map((z) => links(KASTEN_L)(z).replace(KASTEN_R, ""));
+    const tabelle = lauf.some((z) => TABELLE.test(z)) || innen.some((z) => /[│┃]/.test(z));
+    if (innen.length && !tabelle) {
+      for (let k = i; k < j; k++) raus[k] = KANTE.test(raus[k]) ? "" : links(KASTEN_L)(raus[k]).replace(KASTEN_R, "");
+    }
+    i = j;
+  }
+  return raus;
+}
 const einzug = (z) => z.length - z.trimStart().length;
 
 /** Leerzeichen an den Zeilenenden weg — sonst nichts (für „Alles kopieren"). */
@@ -37,7 +73,7 @@ export function zeilenEnden(text) {
  * `versatz`: Spalte, in der die Auswahl in ihrer ersten Zeile beginnt.
  */
 export function kopierSauber(text, { spalten = 0, versatz = 0 } = {}) {
-  const roh = text.replace(/\r/g, "").split("\n").map(ende);
+  const roh = rahmenWeg(text.replace(/\r/g, "").split("\n").map(ende)).map(ende);
 
   // Wie voll war die (letzte Bildschirm-)Zeile? Von xterm umbrochene Zeilen
   // kommen als EINE lange Zeile an — dann zählt nur ihr Rest.

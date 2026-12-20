@@ -225,6 +225,7 @@ cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennu
 cd frontend && node tests/test_bughunt.mjs         # Bug-Hunt Runde 2: Strg+ß, Sprachabgleich im Privatmodus, fittenOhneSprung
 cd frontend && node tests/test_schwung.mjs         # Terminal: Schwung nach dem Wischen (Messen, Auslaufen, bildratenunabhängig)
 cd frontend && node tests/test_menuelage.mjs       # Projektliste (📁) bleibt am Handy im Bild, nach oben bei wenig Platz
+cd frontend && node tests/test_link.mjs            # Links im Terminal finden, auch über von Claude Code umbrochene Zeilen
 # Im echten Browser (Prüfstand ohne Backend/Login, ?panel=… wählt den Teil) —
 # Aufruf steht im Kopf der Testdatei; Handy-Format + Touch-Emulation:
 #   tests/test_workspace_browser.cjs  Fensteranordnung (#24)
@@ -237,6 +238,7 @@ cd frontend && node tests/test_menuelage.mjs       # Projektliste (📁) bleibt 
 #   tests/test_schrift_browser.cjs    Terminal-Schrift geladen, Unicode 11, ≥ 50 Spalten (?panel=schrift)
 #   tests/test_tastatur_browser.cjs   Tastatur auf/zu: Zeilen bleiben, Cursor sichtbar (?panel=tastatur, ?roh = Gegenprobe)
 #   tests/test_langdruck_browser.cjs  Langer Druck → Zeile/Absatz, Tipp/Wisch lösen nicht aus (?panel=langdruck)
+#   tests/test_link_browser.cjs       Links im Terminal: Tipp → Menü (öffnen/kopieren), PC-Klick; echtes Terminal.jsx (?panel=link, &maus)
 #   tests/test_fenster_browser.cjs    Fenster ein-/ausblenden (#50): Platz frei, kein Remount, Neuladen, Ansicht (?panel=fenster)
 #   tests/test_container_browser.cjs  Container-Fenster (#49): Karten, Knöpfe je Zustand, Shell-Ereignis, Logs, Dateien (?panel=container)
 #   tests/test_maus_browser.cjs       Maus für App/Markieren (#68) gegen echtes xterm, Hinweis-Stufen, Finger (?panel=maus)
@@ -1131,6 +1133,18 @@ einzeln (`_gzip_zeilen`); 18 ungeprüfte Verdachte mit Bewertung 3 stehen im Ber
   nach jedem Kopieren (Menü, „Markierung kopieren", „Alles kopieren") und
   zeigt kurz „✓ kopiert". Android bietet für programmgesetzte Markierungen
   kein eigenes Kopieren-Menü → Knopf „Markierung kopieren".
+- **Kopieren ohne Striche** (20.12.2026, `termKopie.rahmenWeg`): Claude Code (gemessen 2.1.353) zeichnet
+  ein Markdown-Zitat mit `▎ ` vor JEDER Zeile (erste `● ▎ `, leere `  ▎`), Kästen mit `│ … │` + Kanten.
+  `kopierSauber` (Kopier-Modus, natives Kopieren, Strg+C, Langdruck über `saeubern`) nimmt das weg,
+  Marke+Strich werden durch gleich breite Leerzeichen ersetzt (gemeinsame Einrückung fällt danach in
+  einem Zug); Tabellen (├┼┤, innere │) bleiben unverändert. Codeblöcke zeichnet 2.1.353 OHNE Rahmen.
+- **Links im Terminal** (20.12.2026, `frontend/src/termLink.js`): kein web-links-Addon, eigene
+  Erkennung (nur http(s):// und www.) — setzt auch Adressen zusammen, die Claude Code SELBST
+  umbricht (harter Wechsel + Einrückung; Regel wie in termKopie.js: Vorzeile reicht an den Rand
+  und endet mitten in einer Adresse), breite Zeichen über die Zellen-Spalten. Handy: kurzer Tipp
+  (`kurzTipp` in termLangdruck.js) auf einen Link → Menü „Link öffnen ↗“ (echtes `<a target=_blank>`)
+  / „Link kopieren“, NICHT sofort öffnen (ins Terminal tippt man auch so); langer Druck zeigt Link
+  + Zeile/Absatz. PC: `registerLinkProvider` (Hervorheben + Klick, geht auch im Maus-Modus).
 - **Terminal-Fenster verdoppeln** (07.10.2026, `frontend/src/terminalFenster.js`): ◫ in
   der SSH-Leiste legt ein weiteres Terminal-Panel daneben (Panel-Ids `terminal`,
   `terminal:2`, … — höchstens 4, Liste in localStorage `terminal-fenster-v1`). Die

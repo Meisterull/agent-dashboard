@@ -2,6 +2,7 @@
 //   cd frontend && node tests/test_absatz.mjs
 import assert from "node:assert/strict";
 import { logischeZeilen, textBei, indexBei } from "../src/termAbsatz.js";
+import { kopierSauber } from "../src/termKopie.js";
 
 // Nachbau des xterm-Puffers: [text, isWrapped]
 const puffer = (zeilen) => ({
@@ -43,5 +44,30 @@ fall("Leerzeile → nichts", () => assert.equal(textBei(zeilen, 1), null));
 fall("Trennlinie zählt als leer", () => assert.equal(textBei(zeilen, 6), null));
 fall("Rahmen │…│ wird abgezogen", () => assert.equal(textBei(zeilen, 7).absatz, "Rahmen links\nzweite Zeile"));
 fall("außerhalb des Puffers → nichts", () => assert.equal(textBei(zeilen, 99), null));
+
+// Markdown-Zitat, wie Claude Code 2.1.353 es zeichnet (echter Bildschirm 20.12.2026)
+const zitat = logischeZeilen(puffer([
+  ["● Hier die Mail:", false],
+  ["", false],
+  ["● ▎ Hallo [Vorname],", false],
+  ["  ▎", false],
+  ["  ▎ vielen Dank für Ihre Nachricht zu [Thema]. Ich", false],
+  ["  ▎ habe Ihr Anliegen geprüft.", false],
+  ["  ▎", false],
+  ["  ▎ Viele Grüße", false],
+  ["", false],
+]));
+fall("Zitat: Absatz = die ganze Mail (leere ▎-Zeilen trennen nicht)", () => {
+  const t = textBei(zitat, 5);
+  assert.deepEqual([t.von, t.bis], [2, 7]);
+  assert.ok(!t.absatz.includes("▎"), t.absatz);
+});
+fall("Zitat: „Absatz kopieren“ liefert die Mail ohne Striche", () =>
+  assert.equal(
+    kopierSauber(textBei(zitat, 5).absatz, { spalten: 52 }),
+    "Hallo [Vorname],\n\nvielen Dank für Ihre Nachricht zu [Thema]. Ich habe Ihr Anliegen geprüft.\n\nViele Grüße",
+  ));
+fall("Zitat: „Zeile kopieren“ ohne Strich", () => assert.equal(textBei(zitat, 7).zeile, "Viele Grüße"));
+fall("Zitat: erste Zeile ohne ● und ▎", () => assert.equal(textBei(zitat, 2).zeile, "Hallo [Vorname],"));
 
 console.log(`\n${n} Fälle bestanden`);

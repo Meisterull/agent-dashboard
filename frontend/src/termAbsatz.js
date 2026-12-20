@@ -7,6 +7,8 @@
 // eine Antwort, ein Aufzählungspunkt oder ein Befehl. Trennlinien aus
 // Rahmenzeichen (─────) zählen als Leerzeile.
 
+import { rahmenWeg } from "./termKopie.js";
+
 /** Puffer → logische Zeilen mit dem Bereich der Pufferzeilen, die sie belegen. */
 export function logischeZeilen(buf) {
   const zeilen = [];
@@ -36,8 +38,11 @@ const RAHMEN_LINKS = /^\s*│\s?/;
 const RAHMEN_RECHTS = /\s?│\s*$/;
 
 function saeubern(zeilen) {
-  const rahmen = zeilen.length > 0 && zeilen.every((z) => RAHMEN_LINKS.test(z));
-  return zeilen
+  // Zitat-Striche (▎) und Kästen (│…│) wie beim Kopieren (termKopie.rahmenWeg);
+  // dazu wie bisher ein Rahmen nur links, wenn ihn JEDE Zeile hat.
+  const ohne = rahmenWeg(zeilen).map((z) => z.replace(/\s+$/, ""));
+  const rahmen = ohne.length > 0 && ohne.every((z) => RAHMEN_LINKS.test(z));
+  return ohne
     .map((z) => (rahmen ? z.replace(RAHMEN_LINKS, "").replace(RAHMEN_RECHTS, "").replace(/\s+$/, "") : z))
     .map((z, i) => (i === 0 ? z.replace(MARKE, "") : z));
 }
@@ -61,5 +66,5 @@ export function textBei(zeilen, zeile) {
   while (bis + 1 < zeilen.length && !istLeer(zeilen[bis + 1].text)) bis++;
   const absatz = saeubern(zeilen.slice(von, bis + 1).map((z) => z.text.replace(/\s+$/, "")));
   const eine = saeubern([zeilen[index].text.replace(/\s+$/, "")])[0];
-  return { index, zeile: eine.trim(), absatz: absatz.join("\n").replace(/\s+$/, ""), von, bis };
+  return { index, zeile: eine.trim(), absatz: absatz.join("\n").replace(/^\n+|\s+$/g, ""), von, bis };
 }
