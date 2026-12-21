@@ -134,6 +134,8 @@ backend/
                            (posix_startkommando) statt der Shell; s. Gotchas
     mcp_tunnel.py          Reverse-SSH-Tunnel: MCP-Server auf die Agenten-PCs
                            (supervisord `mcp-tunnel`, Gate MCP_TUNNEL_ENABLED)
+    lagebild.py            Lagebild (20.12.2026): Einstellungen, Lauf auf der Maschine anstoßen,
+                           Stand per SFTP lesen, Planer (s. Abschnitt „Lagebild")
     auto_watcher.py        Automatikmodus (Issue #12): hält pro Agent einen
                            Remote-Watcher per SSH (Muster mcp_tunnel, aber im
                            API-Prozess); gewünschter Zustand in settings.json
@@ -189,6 +191,8 @@ scripts/agent_watcher.py   Remote-Watcher, nur Standardlib. Transporte: --root
 scripts/setup_agent_pc.sh  auf dem Agenten-PC: Dashboard-MCP in Claude-Code
                            registrieren (http://127.0.0.1:<mcp_port>/mcp) und
                            die Skills aus skills/ nach ~/.claude/skills/ legen
+scripts/lagebild.py        Lagebild-Lauf auf der Maschine (nur Standardlib): Seiten je Projekt/Vorhaben
+                           in ~/lagebild/, Docs-Abgleich mit claude.ai (Abholen vor Schreiben)
 scripts/inbox_wache.py     Inbox-Wache für interaktive Sitzungen (#79), nur Standardlib:
                            fragt das Postfach über den MCP-Kanal ab und endet, sobald
                            NEUE Post da ist — der Assistent legt sie auf die Maschine
@@ -239,6 +243,7 @@ cd frontend && node tests/test_link.mjs            # Links im Terminal finden, a
 #   tests/test_tastatur_browser.cjs   Tastatur auf/zu: Zeilen bleiben, Cursor sichtbar (?panel=tastatur, ?roh = Gegenprobe)
 #   tests/test_langdruck_browser.cjs  Langer Druck → Zeile/Absatz, Tipp/Wisch lösen nicht aus (?panel=langdruck)
 #   tests/test_link_browser.cjs       Links im Terminal: Tipp → Menü (öffnen/kopieren), PC-Klick; echtes Terminal.jsx (?panel=link, &maus)
+#   tests/test_lagebild_browser.cjs   Lagebild-Dialog: Stand, unterwegs abhaken, Vorschläge, Freischalten, Vorhaben, Lauf (?panel=lagebild)
 #   tests/test_fenster_browser.cjs    Fenster ein-/ausblenden (#50): Platz frei, kein Remount, Neuladen, Ansicht (?panel=fenster)
 #   tests/test_container_browser.cjs  Container-Fenster (#49): Karten, Knöpfe je Zustand, Shell-Ereignis, Logs, Dateien (?panel=container)
 #   tests/test_maus_browser.cjs       Maus für App/Markieren (#68) gegen echtes xterm, Hinweis-Stufen, Finger (?panel=maus)
@@ -277,6 +282,7 @@ cd backend && python -m tests.test_issue_84        # Ordner hochladen: Pfadprüf
 cd backend && python -m tests.test_zipstrom        # Ordner als ZIP: Inhalt, Strom, Symlinks, gesperrt, Fehlerliste (Workspace + SFTP)
 cd backend && python -m tests.test_bughunt_runde2  # Bug-Hunt 22.10., Runde 2: M2–M29, N1–N11 (je Test der Name aus dem Bericht)
 cd backend && python -m tests.test_bughunt_2026_12_14  # Bug-Hunt 14.12. (Backend+Scripts seit 268e28e): je Fund ein Test
+cd backend && python -m tests.test_lagebild        # Lagebild: Skript gegen nachgebautes claude (Sperre, Konto, Abholen vor Schreiben) + Dashboard-Seite
 cd backend && python -m tests.test_f14_konten     # F14 Claude-Konten: Liste, Startzeilen (echtes tmux), Watcher, Leitstand, Verbrauch, Assistent
 
 # Ganzer Stack
@@ -994,6 +1000,35 @@ automatischer Wechsel, keine Limit-Erkennung** (bewusst; Nutzungsgrenzen nicht u
   Shell-Zeile; Marke heißt `@@angemeldet`, weil der Prüfbefehl das Wort „login“ nicht enthalten darf).
 Nicht gebaut: Konto für Token-Maschinen (dort setzt der Mensch die Variable selbst). Handsitzungen
 ohne Dashboard (z. B. Alias) zählen im Verbrauch als Konto 1, solange sie das OTEL-Attribut nicht setzen.
+
+## Lagebild (20.12.2026, per /ausfragen abgenommen) — Tests `tests/test_lagebild.py`, Browser `test_lagebild_browser.cjs`
+
+Gemeinsames Gedächtnis über alle Projekt-Terminals EINER Maschine (`lagebild.json` → `verbindung`,
+Vorgabe Leitstand-Maschine), auch für unterwegs (Sprachmodus der Claude-App über Claude Docs).
+- **Skript auf der Maschine** (`scripts/lagebild.py`, nur Standardlib): das Dashboard legt Skript +
+  `~/lagebild/.auftrag.json` per SFTP hin und startet `nohup setsid … lauf` (ein Deploy bricht nichts ab);
+  Fortschritt `~/lagebild/.status.json`, Ergebnis `.stand.json`, `.vorschlaege.json`, `unterwegs.jsonl`
+  (append-only), Seiten `<projekt>.md`, `vorhaben/<slug>.md`, `uebersicht.md`, `eingang.md`, eigenes Git.
+  flock auf `.lock` gegen Doppelläufe; „läuft“ älter als 2 h gilt als abgestürzt.
+- **Spoiler-Schutz per Bauart:** das Modell läuft OHNE Werkzeuge (`--tools "" --strict-mcp-config
+  --setting-sources ""`, eigene `--system-prompt`) und bekommt nur, was das Skript sammelt: Git-Log,
+  `*.md` DIREKT im Projektordner (minus `sperre`-Muster), Gedächtnis `~/<konto>/projects/<slug>/memory`.
+  Unterordner nie. Fingerabdruck (HEAD, status, Größe+mtime dieser Dateien, bestätigte Abhängigkeiten,
+  VERSION) → nur Geänderte bekommen einen Lauf. Kaputte Antwort (Abschnitt fehlt) → alte Seite bleibt.
+- **Docs-Weg, gemessen 20.12.2026 (Claude Code 2.1.353):** headless `claude --print --allowed-tools
+  mcp__claude_ai_Claude_Docs` legt Docs an, liest und ersetzt sie — in beiden Konten. **Fallen:**
+  `--strict-mcp-config` blendet die claude.ai-Connectoren aus; für konto1 KEIN `CLAUDE_CONFIG_DIR`
+  setzen (sonst sucht Claude Code `.claude.json` in `~/.claude/`). Die App schreibt im Sprachmodus in
+  das Doc, das sie gerade offen hat, und in eigenen Worten → EIN Doc je Konto mit Abschnitt „Von
+  unterwegs“; der Lauf holt VOR dem Neuschreiben alles ab, was nicht aus der zuletzt geschriebenen Fassung
+  (`.docs/<konto>.md`) stammt. Scheitert das Abholen, wird das Doc NICHT überschrieben.
+- **Dashboard** (`app/lagebild.py`, Routen `/api/lagebild…`, Dialog `components/Lagebild.jsx`, 📋 in der
+  TopBar, `?zeige=lagebild`): Einstellungen ganz-oder-gar-nicht geprüft; nicht mitgeschickte Teile
+  (`projekte`, `vorhaben`) bleiben. Abhängigkeiten bestätigen/streichen/Status; Schlüssel- und Slug-Regel
+  doppelt (Skript + Modul, Test prüft Gleichheit). Planer `_lagebild_schleife` (60 s): einmal am Tag ab
+  `uhrzeit`, danach neue Einträge von unterwegs als `message` von `lagebild` an den Orchestrator
+  (→ Leitstand-Post), Fehler als Ereignis `lagebild` bei der Maschine.
+Nicht gebaut: Sprachfunktion im Dashboard, mehrere Maschinen, Schreiben in die Projekt-Repos.
 
 ## Bug-Hunt 22.10.2026 (Stand 268e28e)
 

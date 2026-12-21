@@ -73,6 +73,8 @@ ARTEN = frozenset({
     # Frische Sitzung im Handbetrieb (Issue #81): ausgeloest/ausgefuehrt/
     # zurueckgestellt/kein_tmux/gescheitert
     "frisch",
+    # Lagebild (20.12.2026): ein nächtlicher Lauf mit Fehlern
+    "lagebild",
 })
 # Routine (Issue #71): Einträge, die nichts über die Arbeit sagen. Das Panel
 # blendet sie aus, solange „Routine zeigen" nicht gewählt ist.

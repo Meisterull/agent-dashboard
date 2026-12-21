@@ -733,3 +733,15 @@ export async function streamChat(message, sessionId, { onStart, onTool, files, m
     ),
   );
 }
+
+// Lagebild (20.12.2026): Einstellungen + Stand, Lauf, Seiten, Abhängigkeiten
+export const getLagebild = () => jget("/api/lagebild");
+export const setLagebild = (einstellungen) => jsend("/api/lagebild", "PUT", einstellungen);
+export const lagebildLauf = (nur = null, erzwingen = false) =>
+  jsend("/api/lagebild/lauf", "POST", { nur, erzwingen });
+export const getLagebildSeite = (name) =>
+  jget(`/api/lagebild/seite?name=${encodeURIComponent(name)}`);
+export const lagebildAbhaengigkeit = (aktion, daten) =>
+  jsend("/api/lagebild/abhaengigkeit", "POST", { ...daten, aktion });
+export const lagebildUnterwegs = (id, erledigt = true) =>
+  jsend(`/api/lagebild/unterwegs/${encodeURIComponent(id)}`, "POST", { erledigt });

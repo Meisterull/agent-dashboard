@@ -40,6 +40,7 @@ import FensterMenue from "./components/FensterAuswahl";
 import ContainerPanel from "./components/ContainerPanel";
 import ConnectionsModal from "./components/ConnectionsModal";
 import Chat from "./components/Chat";
+import { LagebildKnopf } from "./components/Lagebild";
 import Terminal from "./components/Terminal";
 import { WachhaltenKnopf, WachhaltenEinstellung } from "./components/Wachhalten";
 import { starteWachhalten } from "./wachhalten";
@@ -1454,6 +1455,74 @@ if (welches === "terminal") {
       <WachhaltenKnopf />
       <WachhaltenEinstellung />
     </div>,
+  );
+} else if (welches === "lagebild") {
+  // Lagebild (20.12.2026): fetch-Doppel mit Stand von der Maschine. Merkt
+  // sich jeden Aufruf (window.__lb); ein Lauf „läuft“ für genau eine Abfrage.
+  const st = {
+    einstellungen: { an: false, verbindung: "server", uhrzeit: "03:00", konto: "konto2", modell: "haiku",
+      vorhaben: [{ name: "Mein Vorhaben", ziel: "", mitglieder: ["app-eins", "podcast"], unterwegs: "konto1" }],
+      abhaengigkeiten: [{ id: "d1", von: "app-eins", braucht_von: "firma", was: "Gewerbe angemeldet", status: "offen" }] },
+    verbindungen: ["server", "werkstatt"],
+    konten: [{ id: "konto1", name: "Firma", farbe: "gelb" }, { id: "konto2", name: "Privat", farbe: "lila" }],
+    modelle: ["haiku", "sonnet"],
+    stand: {
+      lauf: { laeuft: false, start: "2026-12-21T03:00:00", ende: "2026-12-21T03:04:00", schritt: "fertig",
+        erneuert: ["app-eins"], fehler: [{ wo: "podcast", text: "Zeit überschritten" }], kosten: 0.0123 },
+      projekte: [
+        { name: "firma", kurz: "Gewerbe ist angemeldet.", zeit: "2026-12-21T03:01:00", fehler: "", unterwegs: "", sperre: [] },
+        { name: "podcast", kurz: "Folge 5 wartet auf die Abnahme.", zeit: "2026-12-20T03:01:00", fehler: "Zeit überschritten", unterwegs: "", sperre: ["folgen/*.yaml"] },
+        { name: "app-eins", kurz: "Die App ist im Store-Test.", zeit: "2026-12-21T03:02:00", fehler: "", unterwegs: "konto1", sperre: [] },
+      ],
+      vorhaben: [{ name: "Mein Vorhaben", kurz: "Engpass ist die Steuernummer.", zeit: "2026-12-21T03:03:00", fehler: "", datei: "vorhaben/mein-vorhaben" }],
+      vorschlaege: [{ von: "podcast", braucht_von: "app-eins", was: "Link zur App", quelle: "podcast" }],
+      unterwegs: [{ id: "aaaaaaaaaaaa", zeit: "2026-12-20T21:07:00", konto: "konto1", text: "Nachtmodus für die App", projekt: "app-eins" }],
+      docs: { konto1: { link: "https://claude.ai/artifact/ABCdef1234567890", geschrieben: "2026-12-21T03:04:00" } },
+    },
+  };
+  let laeuftNoch = 0;
+  window.__lb = [];
+  window.fetch = (url, opt = {}) => {
+    const json = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => data });
+    const methode = opt.method || "GET";
+    const body = opt.body ? JSON.parse(opt.body) : null;
+    const pfad = String(url).split("?")[0];
+    window.__lb.push({ url: String(url), methode, body });
+    if (pfad === "/api/lagebild" && methode === "GET") {
+      const kopie = structuredClone(st);
+      if (laeuftNoch > 0) { laeuftNoch--; kopie.stand.lauf = { ...kopie.stand.lauf, laeuft: true, schritt: "Projekt app-eins" }; }
+      return json(kopie);
+    }
+    if (pfad === "/api/lagebild" && methode === "PUT") {
+      Object.assign(st.einstellungen, { an: body.an, uhrzeit: body.uhrzeit, konto: body.konto, modell: body.modell, vorhaben: body.vorhaben });
+      if (body.projekte) for (const p of st.stand.projekte) {
+        const e = body.projekte[p.name] || {};
+        p.unterwegs = e.unterwegs || "";
+        p.sperre = String(e.sperre || "").split(",").map((x) => x.trim()).filter(Boolean);
+      }
+      return json(structuredClone(st));
+    }
+    if (pfad === "/api/lagebild/lauf") { laeuftNoch = 1; return json({ gestartet: "jetzt" }); }
+    if (pfad === "/api/lagebild/seite") {
+      const name = new URL(url, location.href).searchParams.get("name");
+      return json({ name, text: `# ${name}\nKurz: Seite von ${name}.\n\n## Stand\nAlles gut.` });
+    }
+    if (pfad === "/api/lagebild/abhaengigkeit") {
+      if (body.aktion === "bestaetigen" || body.aktion === "streichen") {
+        st.stand.vorschlaege = st.stand.vorschlaege.filter((v) => v.was !== body.was);
+        if (body.aktion === "bestaetigen") st.einstellungen.abhaengigkeiten.push({ id: "d2", von: body.von, braucht_von: body.braucht_von, was: body.was, status: "offen" });
+      }
+      if (body.aktion === "status") st.einstellungen.abhaengigkeiten.find((d) => d.id === body.id).status = body.status;
+      return json({ ok: true });
+    }
+    if (pfad.startsWith("/api/lagebild/unterwegs/")) {
+      st.stand.unterwegs = st.stand.unterwegs.filter((e) => !pfad.endsWith(e.id));
+      return json({ ok: true });
+    }
+    return json({ detail: "unbekannt" }, 404);
+  };
+  createRoot(document.getElementById("root")).render(
+    <div className="p-4"><LagebildKnopf /></div>,
   );
 } else {
   createRoot(document.getElementById("root")).render(

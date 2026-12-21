@@ -105,7 +105,7 @@ import httpx
 import mimetypes
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import Body, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -142,6 +142,7 @@ from app import gesundheit
 from app import telemetrie
 from app import einrichtung
 from app import leitstand
+from app import lagebild
 from app import upload
 from app.austausch import AustauschError
 from app.integrations import list_integrations
@@ -376,6 +377,28 @@ async def _leitstand_post_schleife() -> None:
 async def _leitstand_post_start() -> None:
     global _leitstand_post_task
     _leitstand_post_task = asyncio.create_task(_leitstand_post_schleife())
+
+
+# --- Lagebild (20.12.2026): Planer jede Minute -------------------------------
+LAGEBILD_TAKT = float(os.environ.get("LAGEBILD_TAKT", "60"))
+_lagebild_task: asyncio.Task | None = None
+
+
+async def _lagebild_schleife() -> None:
+    while True:
+        try:
+            ergebnis = await lagebild.runde(MAILBOXES)
+            if ergebnis not in ("nichts", "laeuft"):
+                print(f"{_log_zeit()} [lagebild] {ergebnis}", flush=True)
+        except Exception as exc:  # noqa: BLE001 — die Schleife darf nie sterben
+            print(f"{_log_zeit()} [lagebild] {exc}", flush=True)
+        await asyncio.sleep(LAGEBILD_TAKT)
+
+
+@app.on_event("startup")
+async def _lagebild_start() -> None:
+    global _lagebild_task
+    _lagebild_task = asyncio.create_task(_lagebild_schleife())
 
 
 @app.on_event("startup")
@@ -3369,6 +3392,78 @@ async def konten_setzen(body: KontenIn) -> dict:
     except konten.KontoFehler as exc:
         raise HTTPException(400, str(exc)) from exc
     return await konten_liste()
+
+
+# --- Lagebild ------------------------------------------------------------------
+
+def _lagebild_400(exc: Exception) -> HTTPException:
+    return HTTPException(400, str(exc))
+
+
+@app.get("/api/lagebild")
+async def lagebild_holen() -> dict:
+    """Einstellungen + Stand von der Maschine (der Stand darf fehlen: dann
+    steht der Grund in `stand_fehler`)."""
+    cfg = await asyncio.to_thread(lagebild.lade)
+    aus: dict = {"einstellungen": {k: cfg[k] for k in ("an", "verbindung", "uhrzeit", "konto",
+                                                        "modell", "vorhaben", "abhaengigkeiten")},
+                 "verbindungen": list((await asyncio.to_thread(projekte.lade_alle)).keys()),
+                 "konten": [{"id": k["id"], "name": k["name"], "farbe": k["farbe"]}
+                            for k in await asyncio.to_thread(konten.lade)],
+                 "modelle": list(lagebild.MODELLE)}
+    try:
+        aus["stand"] = await lagebild.stand()
+    except Exception as exc:  # noqa: BLE001
+        aus["stand_fehler"] = str(exc) or type(exc).__name__
+    return aus
+
+
+@app.put("/api/lagebild")
+async def lagebild_speichern(body: dict = Body(...)) -> dict:
+    try:
+        await asyncio.to_thread(lagebild.speichere, body)
+    except lagebild.LagebildFehler as exc:
+        raise _lagebild_400(exc) from exc
+    return await lagebild_holen()
+
+
+class LagebildLaufIn(BaseModel):
+    nur: list[str] | None = None
+    erzwingen: bool = False
+
+
+@app.post("/api/lagebild/lauf")
+async def lagebild_lauf(body: LagebildLaufIn) -> dict:
+    try:
+        return await lagebild.starte(body.nur, body.erzwingen)
+    except lagebild.LagebildFehler as exc:
+        raise _lagebild_400(exc) from exc
+
+
+@app.get("/api/lagebild/seite")
+async def lagebild_seite(name: str) -> dict:
+    try:
+        return {"name": name, "text": await lagebild.seite(name)}
+    except lagebild.LagebildFehler as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/lagebild/abhaengigkeit")
+async def lagebild_abhaengigkeit(body: dict = Body(...)) -> dict:
+    try:
+        await asyncio.to_thread(lagebild.abhaengigkeit, str(body.get("aktion") or ""), body)
+    except lagebild.LagebildFehler as exc:
+        raise _lagebild_400(exc) from exc
+    return {"ok": True}
+
+
+@app.post("/api/lagebild/unterwegs/{eid}")
+async def lagebild_unterwegs(eid: str, body: dict = Body(default={})) -> dict:
+    try:
+        await asyncio.to_thread(lagebild.unterwegs_erledigt, eid, body.get("erledigt", True) is not False)
+    except lagebild.LagebildFehler as exc:
+        raise _lagebild_400(exc) from exc
+    return {"ok": True}
 
 
 def _projekt_oder_404(verbindung: str, name: str) -> dict:

@@ -1,6 +1,7 @@
 import { t } from "../sprache";
 import FensterMenue from "./FensterAuswahl";
 import { WachhaltenKnopf } from "./Wachhalten";
+import { LagebildKnopf } from "./Lagebild";
 
 export default function TopBar({
   sessionId,
@@ -56,6 +57,7 @@ export default function TopBar({
         {fenster.length > 1 && (
           <FensterMenue fenster={fenster} versteckt={versteckt} onUmschalten={onFensterUmschalten} />
         )}
+        <LagebildKnopf />
         <WachhaltenKnopf />
         <button
           onClick={onToggleTheme}

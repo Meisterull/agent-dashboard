@@ -22,6 +22,7 @@ du sie findest.
 10. [Sicherheit, Freigaben und Geheimnisse](#10-sicherheit-freigaben-und-geheimnisse)
 11. [Rechner anbinden und einrichten](#11-rechner-anbinden-und-einrichten)
 12. [Claude-Konten](#12-claude-konten)
+12a. [Lagebild: Stand aller Projekte, auch unterwegs](#12a-lagebild-stand-aller-projekte-auch-unterwegs)
 13. [Arbeitsfläche und Bedienung](#13-arbeitsfläche-und-bedienung)
 14. [MCP-Tools der Agenten](#14-mcp-tools-der-agenten)
 
@@ -258,6 +259,25 @@ Für Rechner mit Haken im Verbindungen-Dialog: Docker-Container und Proxmox-LXC/
   Anmeldung machst du einmal selbst im Anmelde-Terminal.
 - Abzeichen in Panel, Terminal und Ergebnis zeigen das Konto; der Verbrauch wird je Konto getrennt gezählt.
 - **Kein automatischer Wechsel**, wenn ein Konto an seine Grenze kommt. Das ist bewusst so.
+
+## 12a. Lagebild: Stand aller Projekte, auch unterwegs
+
+- 📋 in der Kopfleiste. Je Projekt-Terminal entsteht eine kurze, vorlesbare Seite (Worum es geht, Stand,
+  Offen, Entscheidungen, Braucht von / liefert an, Nächster Schritt) in `~/lagebild/` auf der Maschine,
+  mit eigenem Git-Verlauf. Die Übersicht und die Seiten lassen sich im Dialog aufklappen und kopieren.
+- **Vorhaben** fassen Projekte zusammen, die voneinander abhängen. Ihre Seite nennt, wer auf wen wartet,
+  den Engpass und das eine Wichtigste als Nächstes.
+- **Abhängigkeiten** schlägt der Lauf vor; du bestätigst oder streichst sie. Gestrichene kommen nicht
+  wieder, unbestätigte stehen auf den Seiten als „(vermutet)“.
+- Erzeugt wird nachts (Uhrzeit wählbar) oder per Knopf, mit einem günstigen Modell und einem wählbaren
+  Konto. Nur Projekte, die sich geändert haben, kosten einen Lauf. Das Modell bekommt nur Git-Log, die
+  `*.md` im Projektordner und das Gedächtnis der Claude-Sitzungen — ohne Werkzeuge. Dateimuster unter
+  „Nie lesen“ (Spoiler) sieht es nie.
+- **Unterwegs:** je Projekt bzw. Vorhaben ein claude.ai-Konto wählen. Dann steht es im Doc „Lagebild“
+  dieses Kontos, das die Claude-App im Sprachmodus vorliest. Was du der App diktierst, holt der nächste
+  Lauf ab, ordnet es dem Projekt zu („Neu von unterwegs“) und meldet es dem Leitstand. Ohne Wahl bleibt
+  alles auf der Maschine.
+- Claude-Code-Sitzungen finden das Lagebild über einen Hinweis in der globalen `CLAUDE.md` des Kontos.
 
 ## 13. Arbeitsfläche und Bedienung
 
