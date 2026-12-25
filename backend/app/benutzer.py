@@ -91,7 +91,8 @@ def pruefe_passwort(name: str, passwort: str) -> dict[str, Any] | None:
 def oeffentlich(b: dict[str, Any]) -> dict[str, Any]:
     """Für den Admin-Dialog — nie Hash oder Salz."""
     return {"name": b["name"], "an": bool(b.get("an", True)), "verbindung": b.get("verbindung") or "",
-            "projekte": list(b.get("projekte") or []), "hat_passwort": bool(b.get("hash")),
+            "projekte": list(b.get("projekte") or []), "eigene": list(b.get("eigene") or []),
+            "hat_passwort": bool(b.get("hash")),
             "quelle": b.get("quelle") or "", "konto": b.get("konto") or "", "linux": b.get("linux") or ""}
 
 
@@ -188,6 +189,7 @@ _REMOTE_RE = re.compile(
 # eingang/ der VERBINDUNG — bei einer Gast-Verbindung ist das das Home des
 # Gastes selbst, also ohne Pfadprüfung zulässig.
 _SSH_RE = re.compile(r"^/api/ssh/([^/]+)/(buffer|session)$")
+_EIGENE_RE = re.compile(r"^/api/ich/projekte(/[^/]+)?$")
 GAST_FREI = {("GET", "/api/auth/check"), ("POST", "/api/auth/logout"), ("POST", "/api/auth/login"),
              ("GET", "/api/ich"), ("GET", "/api/ssh/sessions"), ("GET", "/api/projekte"),
              ("GET", "/api/health")}
@@ -198,6 +200,9 @@ def erlaubt(b: dict[str, Any], methode: str, pfad: str) -> bool:
     Verbindung muss seine sein; Projekt-sid und Pfad prüfen die Routen."""
     if (methode, pfad) in GAST_FREI:
         return True
+    m = _EIGENE_RE.match(pfad)
+    if m:   # eigene Projekte: anlegen (POST) / aus der Liste nehmen (DELETE)
+        return methode == ("DELETE" if m.group(1) else "POST")
     m = _REMOTE_RE.match(pfad) or _SSH_RE.match(pfad)
     return bool(m and b.get("verbindung") and m.group(1) == b["verbindung"])
 
@@ -207,14 +212,19 @@ def darf_sid(b: dict[str, Any], verbindung: str, sid: str) -> bool:
     keine freie Shell, keine Konto-Anmeldung, keine Container."""
     if verbindung != b.get("verbindung") or not sid.startswith("p:"):
         return False
-    return sid[2:] in (b.get("projekte") or [])
+    return sid[2:] in alle_projekte(b)
+
+
+def alle_projekte(b: dict[str, Any]) -> list[str]:
+    """Freigegebene + selbst angelegte Projekte."""
+    return list(b.get("projekte") or []) + list(b.get("eigene") or [])
 
 
 def projekt_wurzeln(b: dict[str, Any]) -> list[str]:
     from app import projekte
     aus = []
     for p in projekte.lade(b.get("verbindung") or ""):
-        if p["name"] in (b.get("projekte") or []):
+        if p["name"] in alle_projekte(b):
             aus.append(posixpath.normpath(p["pfad"]))
     return aus
 
@@ -308,6 +318,14 @@ def projekte_spiegeln(b: dict[str, Any]) -> list[dict[str, str]]:
         if b.get("konto"):
             eintrag["konto"] = b["konto"]
         liste.append(eintrag)
+    vergeben = {p["name"].lower() for p in liste}
+    for name in b.get("eigene") or []:
+        if name.lower() in vergeben:   # freigegebenes Projekt gleichen Namens gewinnt
+            continue
+        eintrag = {"name": name, "pfad": eigener_pfad(b, name), "befehl": EIGENER_BEFEHL}
+        if b.get("konto"):
+            eintrag["konto"] = b["konto"]
+        liste.append(eintrag)
     if b.get("verbindung"):
         projekte.speichere(b["verbindung"], liste)
     return liste
@@ -327,3 +345,53 @@ def einrichte_befehl(b: dict[str, Any], public_key: str) -> str:
         return ""
     teile = [b.get("linux") or b["name"], ordner, public_key, *pfade]
     return "sudo bash ~/.agent-dashboard/gast_einrichten.sh " + " ".join(shlex.quote(t) for t in teile)
+
+
+# --- Eigene Projekte des Gastes (25.12.2026) -------------------------------------
+# Der Gast legt sie selbst an („+ Projekt“): Ordner /home/<linux>/<name>,
+# angelegt über SEINE Verbindung — Linux begrenzt ihn ohnehin auf sein Home.
+# Entfernen nimmt das Projekt nur aus der Liste; der Ordner bleibt.
+
+EIGENER_BEFEHL = "claude"   # neu angelegt: es gibt noch keine Sitzung zum Fortsetzen
+MAX_EIGENE = 20
+
+
+def eigener_pfad(b: dict[str, Any], name: str) -> str:
+    return posixpath.join("/home", b.get("linux") or b["name"], name)
+
+
+def pruefe_eigenes(b: dict[str, Any], name: str) -> str:
+    """Name eines neuen eigenen Projekts prüfen (ohne anzulegen)."""
+    name = str(name or "").strip()
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}", name):
+        raise BenutzerFehler("Projektname: Buchstaben, Ziffern, _ und -, höchstens 32 Zeichen")
+    if len(b.get("eigene") or []) >= MAX_EIGENE:
+        raise BenutzerFehler(f"höchstens {MAX_EIGENE} eigene Projekte")
+    belegt = {n.lower() for n in alle_projekte(b)}
+    # Ordnernamen der freigegebenen Projekte (Bind-Mounts im Home des Gastes)
+    try:
+        belegt |= {posixpath.basename(gast_pfad(b, p["pfad"])).lower() for p in _quell_projekte(b)}
+    except BenutzerFehler:
+        pass
+    if name.lower() in belegt:
+        raise BenutzerFehler(f"„{name}“ gibt es schon")
+    return name
+
+
+def eigenes_merken(name: str, projekt: str, weg: bool = False) -> dict[str, Any]:
+    with _SPERRE:
+        liste = lade()
+        b = next((x for x in liste if x["name"] == name), None)
+        if b is None:
+            raise BenutzerFehler(f"Benutzer „{name}“ gibt es nicht")
+        eigene = list(b.get("eigene") or [])
+        if weg:
+            if projekt not in eigene:
+                raise BenutzerFehler(f"„{projekt}“ ist kein eigenes Projekt")
+            eigene.remove(projekt)
+        elif projekt not in eigene:
+            eigene.append(projekt)
+        b["eigene"] = eigene
+        _schreibe(liste)
+    projekte_spiegeln(b)
+    return b

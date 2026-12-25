@@ -1531,6 +1531,7 @@ if (welches === "terminal") {
   // WebSocket, merkt sich jede URL in window.__wsUrls) und Dateien ab dem
   // Projektordner. window.__gast merkt jeden fetch.
   const wurzel = { fotobuch: "/home/ich/fotobuch", karten: "/home/ich/karten" };
+  const eigene = [];
   window.__gast = [];
   window.__wsUrls = [];
   window.fetch = (url, opt = {}) => {
@@ -1539,10 +1540,24 @@ if (welches === "terminal") {
     window.__gast.push({ url: u.pathname + u.search, methode: opt.method || "GET" });
     if (u.pathname === "/api/ich")
       return json({ rolle: "gast", name: "erika", verbindung: "gast-erika",
-        projekte: Object.entries(wurzel).map(([name, pfad]) => ({ name, pfad })) });
+        projekte: [...Object.entries(wurzel).map(([name, pfad]) => ({ name, pfad, eigen: false })),
+          ...eigene.map((name) => ({ name, pfad: "/home/erika/" + name, eigen: true }))] });
+    if (u.pathname === "/api/ich/projekte" && opt.method === "POST") {
+      const name = JSON.parse(opt.body).name;
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/.test(name) || eigene.includes(name) || wurzel[name])
+        return json({ detail: `„${name}“ gibt es schon` }, 400);
+      eigene.push(name);
+      return json({ name, pfad: "/home/erika/" + name });
+    }
+    if (u.pathname.startsWith("/api/ich/projekte/") && opt.method === "DELETE") {
+      const name = decodeURIComponent(u.pathname.split("/").pop());
+      eigene.splice(eigene.indexOf(name), 1);
+      return json({ entfernt: name });
+    }
     if (u.pathname === "/api/remote/gast-erika/files") {
       const p = u.searchParams.get("path");
-      const projekt = Object.values(wurzel).find((w) => p === w || p.startsWith(w + "/"));
+      const projekt = [...Object.values(wurzel), ...eigene.map((n) => "/home/erika/" + n)]
+        .find((w) => p === w || p.startsWith(w + "/"));
       if (!projekt) return json({ detail: "Pfad liegt außerhalb des freigegebenen Projekts" }, 403);
       const unten = p !== projekt;
       return json({ path: p, parent: p.split("/").slice(0, -1).join("/") || "/",

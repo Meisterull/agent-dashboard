@@ -162,6 +162,56 @@ class TestBenutzer(unittest.TestCase):
             benutzer.projekte_spiegeln(benutzer.hole("erika"))
 
 
+class TestEigeneProjekte(unittest.TestCase):
+    def setUp(self):
+        benutzer.DATEI.unlink(missing_ok=True)
+        _grund()
+        benutzer.setze("erika", passwort="lang-genug-1", verbindung=GAST, neu=True,
+                       quelle="server", konto="konto2", linux="erika")
+        benutzer.setze("erika", projekte=["fotobuch"])
+        projekte.speichere("server", [{"name": "fotobuch", "pfad": "/srv/fotobuch", "befehl": "claude"},
+                                      {"name": "geheim", "pfad": "/srv/geheim"}])
+        benutzer.projekte_spiegeln(benutzer.hole("erika"))
+
+    def test_anlegen_spiegeln_entfernen(self):
+        b = benutzer.hole("erika")
+        self.assertEqual(benutzer.pruefe_eigenes(b, " rezepte "), "rezepte")
+        benutzer.eigenes_merken("erika", "rezepte")
+        namen = {p["name"]: p for p in projekte.lade(GAST)}
+        self.assertEqual(namen["rezepte"], {"name": "rezepte", "pfad": "/home/erika/rezepte",
+                                            "befehl": "claude", "konto": "konto2"})
+        self.assertEqual(namen["fotobuch"]["pfad"], "/home/erika/fotobuch")
+        b = benutzer.hole("erika")
+        self.assertTrue(benutzer.darf_sid(b, GAST, "p:rezepte"))
+        self.assertIn("/home/erika/rezepte", benutzer.projekt_wurzeln(b))
+        # Admin ändert Freigaben → eigene Projekte bleiben
+        benutzer.setze("erika", projekte=[])
+        benutzer.projekte_spiegeln(benutzer.hole("erika"))
+        self.assertEqual([p["name"] for p in projekte.lade(GAST)], ["rezepte"])
+        benutzer.eigenes_merken("erika", "rezepte", weg=True)
+        self.assertEqual(projekte.lade(GAST), [])
+        self.assertFalse(benutzer.darf_sid(benutzer.hole("erika"), GAST, "p:rezepte"))
+        with self.assertRaises(benutzer.BenutzerFehler):
+            benutzer.eigenes_merken("erika", "fotobuch", weg=True)   # freigegeben, nicht eigen
+
+    def test_namen(self):
+        b = benutzer.hole("erika")
+        for name in ("", ".ssh", "../x", "a/b", "fotobuch", "FOTOBUCH", "-x", "a" * 33, "mit leer"):
+            with self.assertRaises(benutzer.BenutzerFehler, msg=name):
+                benutzer.pruefe_eigenes(b, name)
+        benutzer.eigenes_merken("erika", "rezepte")
+        with self.assertRaises(benutzer.BenutzerFehler):
+            benutzer.pruefe_eigenes(benutzer.hole("erika"), "Rezepte")
+
+    def test_routen_nur_fuer_gaeste(self):
+        b = benutzer.hole("erika")
+        self.assertTrue(benutzer.erlaubt(b, "POST", "/api/ich/projekte"))
+        self.assertTrue(benutzer.erlaubt(b, "DELETE", "/api/ich/projekte/rezepte"))
+        self.assertFalse(benutzer.erlaubt(b, "DELETE", "/api/ich/projekte"))
+        self.assertFalse(benutzer.erlaubt(b, "POST", "/api/ich/projekte/x"))
+        self.assertFalse(benutzer.erlaubt(b, "GET", "/api/ich/projekte/x/y"))
+
+
 class TestVerbindungen(unittest.TestCase):
     def setUp(self):
         _grund()
@@ -251,7 +301,7 @@ class TestApp(unittest.TestCase):
     ERWARTET = {
         ("GET", "/api/auth/check"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout"),
         ("GET", "/api/ich"), ("GET", "/api/ssh/sessions"), ("GET", "/api/projekte"),
-        ("GET", "/api/health"),
+        ("GET", "/api/health"), ("POST", "/api/ich/projekte"), ("DELETE", "/api/ich/projekte/{name}"),
         ("GET", "/api/remote/{name}/files"), ("DELETE", "/api/remote/{name}/files"),
         ("GET", "/api/remote/{name}/suche"), ("GET", "/api/remote/{name}/file"),
         ("PUT", "/api/remote/{name}/file"), ("GET", "/api/remote/{name}/download"),
@@ -308,7 +358,7 @@ class TestApp(unittest.TestCase):
         benutzer.DATEI.unlink(missing_ok=True)
         _grund()
         benutzer.setze("erika", passwort="lang-genug-1", verbindung=GAST, neu=True,
-                       projekte=["fotobuch"])
+                       projekte=["fotobuch"], quelle="server", linux="erika")
         projekte.speichere(GAST, [{"name": "fotobuch", "pfad": "/srv/wd"}])
         c = TestClient(self.main.app, base_url="https://testserver")
         self.assertEqual(c.post("/api/auth/login", json={"name": "erika", "password": "x"}).status_code, 401)
@@ -316,7 +366,7 @@ class TestApp(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(c.get("/api/auth/check").json()["rolle"], "gast")
         ich = c.get("/api/ich").json()
-        self.assertEqual(ich["projekte"], [{"name": "fotobuch", "pfad": "/srv/wd"}])
+        self.assertEqual(ich["projekte"], [{"name": "fotobuch", "pfad": "/srv/wd", "eigen": False}])
         self.assertEqual(c.get("/api/projekte").json()["projekte"], {GAST: projekte.lade(GAST)})
         for pfad in ("/api/settings", "/api/connections", "/api/benutzer", "/api/agents",
                      "/api/auth/verify", "/api/files"):
@@ -330,6 +380,40 @@ class TestApp(unittest.TestCase):
                 with self.assertRaises(WebSocketDisconnect) as fang:
                     ws.receive_text()
                 self.assertEqual(fang.exception.code, 4403, (name, sid))
+        # eigenes Projekt über SEINE Verbindung anlegen (SFTP nachgebaut)
+        angelegt = []
+
+        class Sftp:
+            async def mkdir(self, pfad):
+                if pfad in angelegt:
+                    raise OSError("exists")
+                angelegt.append(pfad)
+
+        class Ctx:
+            def __init__(self, name):
+                self.name = name
+
+            async def __aenter__(self):
+                angelegt.append("verbindung:" + self.name)
+                return Sftp()
+
+            async def __aexit__(self, *a):
+                return False
+
+        alt = self.main.remote_files.sftp_client
+        self.main.remote_files.sftp_client = Ctx
+        try:
+            r = c.post("/api/ich/projekte", json={"name": "rezepte"})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(angelegt, [f"verbindung:{GAST}", "/home/erika/rezepte"])
+            self.assertEqual(c.post("/api/ich/projekte", json={"name": "rezepte"}).status_code, 400)
+            self.assertEqual(c.post("/api/ich/projekte", json={"name": "../x"}).status_code, 400)
+            ich = c.get("/api/ich").json()["projekte"]
+            self.assertIn({"name": "rezepte", "pfad": "/home/erika/rezepte", "eigen": True}, ich)
+            self.assertEqual(c.delete("/api/ich/projekte/rezepte").status_code, 200)
+            self.assertEqual(c.delete("/api/ich/projekte/fotobuch").status_code, 400)
+        finally:
+            self.main.remote_files.sftp_client = alt
         # gelöscht → sofort draußen
         benutzer.entferne("erika")
         self.assertEqual(c.get("/api/ich").status_code, 401)

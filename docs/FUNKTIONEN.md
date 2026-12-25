@@ -294,6 +294,9 @@ Für Rechner mit Haken im Verbindungen-Dialog: Docker-Container und Proxmox-LXC/
   sie legt den Benutzer an, gibt ihm Lese-/Schreibrechte (ACL) auf den Projektordner und hängt ihn als
   `/home/<gast>/<ordner>` ein. Auf dein Home bekommt der Gast kein Recht. Dateien, die er anlegt, bleiben
   für dich bearbeitbar. Nach neuen Freigaben die Zeile noch einmal ausführen.
+- **Eigene Projekte:** mit „+ Projekt“ legt der Gast selbst ein Projekt an — einen Ordner in seinem Home mit
+  eigenem Terminal. ✕ nimmt es wieder aus der Liste, der Ordner bleibt. Du erreichst diese Projekte über die
+  Verbindung `gast-<name>` (Dateien, Terminal).
 - „Claude anmelden“ öffnet für den Gast einmal das Anmelde-Terminal seines Kontos.
 - Abschalten, neues Passwort oder Löschen wirken sofort: offene Anmeldungen und Terminals fliegen raus.
   Löschen entfernt die Gast-Verbindung samt Schlüssel; der Linux-Benutzer bleibt (ohne Schlüssel kommt

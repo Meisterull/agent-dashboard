@@ -36,6 +36,9 @@ export async function login(password, name = "") {
 
 export const logout = () => jsend("/api/auth/logout", "POST");
 export const getIch = () => jget("/api/ich");
+export const gastProjektNeu = (name) => jsend("/api/ich/projekte", "POST", { name });
+export const gastProjektWeg = (name) =>
+  jsend(`/api/ich/projekte/${encodeURIComponent(name)}`, "DELETE");
 
 // Gast-Benutzer (nur Admin)
 export const getBenutzer = () => jget("/api/benutzer");

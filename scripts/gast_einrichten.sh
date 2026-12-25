@@ -27,6 +27,11 @@
 # Freigabe zurücknehmen (von Hand): umount ~<gast>/<ordner>, Zeile in
 # /etc/fstab entfernen, setfacl -R -x u:<gast> <projektordner>.
 set -euo pipefail
+# Fehler mit Zeile melden, statt still zu enden
+trap 'echo "Abgebrochen in Zeile $LINENO: $BASH_COMMAND" >&2' ERR
+# sudo -u <gast> … läuft im aktuellen Ordner — steht der in deinem Home,
+# darf der Gast nicht hinein und git bricht ab (nachgestellt 25.12.2026)
+cd /
 
 if [ "$(id -u)" != 0 ]; then
   echo "Bitte mit sudo ausführen." >&2

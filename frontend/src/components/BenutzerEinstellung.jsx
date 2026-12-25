@@ -49,14 +49,32 @@ export default function BenutzerEinstellung() {
       document.querySelectorAll("[data-benutzer-neu] input").forEach((i) => (i.value = ""));
     });
 
+  // writeText scheitert am Handy gern (Berechtigung, Fokus im Dialog) — dann
+  // über ein unsichtbares Textfeld (wie copyFallback in Terminal.jsx).
   const kopieren = async (text, name) => {
+    let ok = false;
     try {
       await navigator.clipboard.writeText(text);
-      setKopiert(name);
-      setTimeout(() => setKopiert(null), 1500);
+      ok = true;
     } catch {
-      /* ohne Zwischenablage: Zeile steht markierbar da */
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      try {
+        ok = document.execCommand("copy");
+      } catch {
+        ok = false;
+      }
+      ta.remove();
     }
+    setKopiert(ok ? name : `!${name}`);
+    setTimeout(() => setKopiert(null), 2500);
   };
 
   return (
@@ -125,6 +143,11 @@ export default function BenutzerEinstellung() {
                 </label>
               ))}
             </div>
+            {b.eigene?.length > 0 && (
+              <div data-eigene={b.name} className="mt-1 text-slate-400">
+                {t("Eigene Projekte (in ihrem Home):")} {b.eigene.join(", ")}
+              </div>
+            )}
             <div className="mt-1 flex gap-1">
               <input
                 type="password"
@@ -169,7 +192,7 @@ export default function BenutzerEinstellung() {
                 <div className="flex items-center gap-1 text-slate-400">
                   {t("Auf {0} einmal ausführen:", b.quelle)}
                   <button type="button" onClick={() => kopieren(b.befehl, b.name)} className="rounded px-1 hover:bg-slate-100 dark:hover:bg-slate-800">
-                    {kopiert === b.name ? "✓" : "⧉"}
+                    {kopiert === b.name ? "✓" : kopiert === `!${b.name}` ? t("bitte lange drücken und markieren") : "⧉"}
                   </button>
                 </div>
                 <code data-befehl={b.name} className="block select-all break-all rounded bg-slate-100 p-1 font-mono text-[10px] dark:bg-slate-800">

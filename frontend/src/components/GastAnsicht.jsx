@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { getIch } from "../api";
+import { gastProjektNeu, gastProjektWeg, getIch } from "../api";
 import { t } from "../sprache";
 import Terminal from "./Terminal";
 import FilesPanel from "./FilesPanel";
-import { DialogHost } from "./Dialog";
+import { bestaetigen, DialogHost, melden, nachfragen } from "./Dialog";
 
 const EditorModal = lazy(() => import("./EditorModal"));
 
@@ -20,14 +20,56 @@ export default function GastAnsicht({ onLogout, theme, onToggleTheme }) {
   const [ansicht, setAnsicht] = useState("terminal");
   const [offen, setOffen] = useState(null); // Datei im Editor
 
-  useEffect(() => {
+  const laden = (waehle) =>
     getIch()
       .then((d) => {
         setIch(d);
-        setProjekt((p) => p || d.projekte?.[0]?.name || null);
+        setProjekt((p) => {
+          const namen = (d.projekte || []).map((x) => x.name);
+          if (waehle && namen.includes(waehle)) return waehle;
+          return namen.includes(p) ? p : namen[0] || null;
+        });
       })
       .catch((e) => setFehler(String(e.message || e)));
+  useEffect(() => {
+    laden();
   }, []);
+
+  // Eigenes Projekt: Ordner in ihrem Home, danach gleich dorthin
+  const neuesProjekt = async () => {
+    const name = await nachfragen({
+      title: t("Neues Projekt"),
+      text: t("Name des Projekts — daraus wird ein Ordner in deinem Home und ein eigenes Terminal."),
+      label: t("Name"),
+      ok: t("Anlegen"),
+    });
+    if (!name || !name.trim()) return;
+    try {
+      const erg = await gastProjektNeu(name.trim());
+      await laden(erg.name);
+      setAnsicht("terminal");
+    } catch (e) {
+      melden({ title: t("Projekt nicht angelegt"), text: String(e.message || e) });
+    }
+  };
+
+  const entfernen = async (p) => {
+    if (
+      !(await bestaetigen({
+        title: t("Projekt entfernen"),
+        text: t("„{0}“ verschwindet aus der Liste, das Terminal wird beendet. Der Ordner {1} mit allen Dateien bleibt.", p.name, p.pfad),
+        ok: t("Entfernen"),
+        danger: true,
+      }))
+    )
+      return;
+    try {
+      await gastProjektWeg(p.name);
+      await laden();
+    } catch (e) {
+      melden({ title: t("Nicht entfernt"), text: String(e.message || e) });
+    }
+  };
 
   // Nach dem Umschalten neu fitten (Terminal.jsx hört auf resize)
   useEffect(() => {
@@ -49,15 +91,36 @@ export default function GastAnsicht({ onLogout, theme, onToggleTheme }) {
     >
       <div className="flex items-center gap-1 overflow-x-auto border-b bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-900">
         {(ich?.projekte || []).map((p) => (
-          <button
-            key={p.name}
-            data-projekt={p.name}
-            onClick={() => setProjekt(p.name)}
-            className={knopf(projekt === p.name)}
-          >
-            {p.name}
-          </button>
+          <span key={p.name} className="flex shrink-0 items-center">
+            <button
+              data-projekt={p.name}
+              onClick={() => setProjekt(p.name)}
+              className={knopf(projekt === p.name)}
+            >
+              {p.name}
+            </button>
+            {p.eigen && projekt === p.name && (
+              <button
+                data-projekt-weg={p.name}
+                onClick={() => entfernen(p)}
+                title={t("Projekt aus der Liste nehmen (Ordner bleibt)")}
+                className="ml-0.5 rounded px-1 py-1 text-xs text-slate-400 hover:bg-slate-100 hover:text-red-600 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            )}
+          </span>
         ))}
+        {ich && (
+          <button
+            data-projekt-neu
+            onClick={neuesProjekt}
+            title={t("Eigenes Projekt anlegen")}
+            className="shrink-0 rounded border border-dashed border-slate-300 px-2 py-1 text-xs text-slate-500 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-400 dark:hover:bg-slate-800"
+          >
+            + {t("Projekt")}
+          </button>
+        )}
         <span className="flex-1" />
         <button
           data-ansicht="terminal"
@@ -95,7 +158,7 @@ export default function GastAnsicht({ onLogout, theme, onToggleTheme }) {
       {fehler && <p className="p-4 text-sm text-red-600 dark:text-red-400">{fehler}</p>}
       {ich && !ich.projekte?.length && (
         <p data-keine-projekte className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">
-          {t("Für dich ist noch kein Projekt freigegeben.")}
+          {t("Für dich ist noch kein Projekt freigegeben. Mit „+ Projekt“ legst du ein eigenes an.")}
         </p>
       )}
 

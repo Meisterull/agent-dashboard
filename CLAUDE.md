@@ -1059,6 +1059,13 @@ Andere Menschen bekommen einzelne Projekte (Terminal + Dateien), sonst nichts. A
   `setfacl -R -P u:<gast>:rwX` + Default-ACL für Gast UND Eigentümer, **Bind-Mount** via /etc/fstab.
   **Kein Durchgangsrecht auf das Home des Admins** — nachgestellt: mit `x` dort liest der Gast jeden
   755-Ordner, dessen Namen er kennt. Echt geprüft im Wegwerf-Container (Debian, privileged): 20 Proben.
+- **Eigene Projekte** („+ Projekt“ in der Gast-Ansicht): `POST /api/ich/projekte` legt `/home/<linux>/<name>`
+  über die GAST-Verbindung an (SFTP `mkdir`, exklusiv), Liste `eigene` im Benutzer; `projekte_spiegeln`
+  hängt sie an (Befehl `claude`, freigegebenes Projekt gleichen Namens gewinnt), Admin-Änderungen lassen
+  sie stehen. `DELETE /api/ich/projekte/<name>` nimmt nur aus der Liste + beendet die tmux-Sitzung, der
+  Ordner bleibt. Der Admin erreicht sie über die Verbindung `gast-<name>` (Dateien/Terminal).
+- **Claude Code beim Gast:** eigene Installation in seinem Home (offizieller Installer über seine
+  Verbindung) — die des Admins liegt in dessen Home und ist bewusst unerreichbar.
 Nicht gebaut: Rücknahme auf der Maschine (umount/ACL von Hand), Gäste auf Token-Maschinen, Push/Chat für Gäste.
 Offen nach dem Deploy: Einrichtung auf dem echten Server, Claude-Anmeldung des Gastes, Datei-ACL bei
 Dateien, die ein Projekt-Container neu anlegt.

@@ -518,9 +518,55 @@ async def ich(request: Request) -> dict:
     if b is None:
         return {"rolle": "admin"}
     return {"rolle": "gast", "name": b["name"], "verbindung": b.get("verbindung") or "",
-            "projekte": [{"name": p["name"], "pfad": p["pfad"]}
+            "projekte": [{"name": p["name"], "pfad": p["pfad"],
+                          "eigen": p["name"] in (b.get("eigene") or [])
+                          and p["name"] not in (b.get("projekte") or [])}
                          for p in projekte.lade(b.get("verbindung") or "")
-                         if p["name"] in (b.get("projekte") or [])]}
+                         if p["name"] in benutzer.alle_projekte(b)]}
+
+
+class EigenesIn(BaseModel):
+    name: str
+
+
+@app.post("/api/ich/projekte")
+async def eigenes_projekt_neu(request: Request, body: EigenesIn) -> dict:
+    """Gast legt ein eigenes Projekt an: Ordner in SEINEM Home (über seine
+    Verbindung, mkdir legt exklusiv an) + Projekt-Terminal."""
+    b = _gast(request)
+    if b is None:
+        raise HTTPException(400, "nur für Gäste — Projekte des Admins: + → Projekte")
+    try:
+        name = benutzer.pruefe_eigenes(b, body.name)
+    except benutzer.BenutzerFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+    pfad = benutzer.eigener_pfad(b, name)
+    try:
+        async with remote_files.sftp_client(b["verbindung"]) as sftp:
+            await sftp.mkdir(pfad)
+    except RemoteFilesError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 — gibt es schon o. ä.
+        raise HTTPException(409, f"Ordner {pfad} lässt sich nicht anlegen ({exc})") from exc
+    try:
+        await asyncio.to_thread(benutzer.eigenes_merken, b["name"], name)
+    except (benutzer.BenutzerFehler, projekte.ProjektFehler) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"name": name, "pfad": pfad}
+
+
+@app.delete("/api/ich/projekte/{name}")
+async def eigenes_projekt_weg(request: Request, name: str) -> dict:
+    """Eigenes Projekt aus der Liste nehmen — der Ordner bleibt."""
+    b = _gast(request)
+    if b is None:
+        raise HTTPException(400, "nur für Gäste")
+    try:
+        await asyncio.to_thread(benutzer.eigenes_merken, b["name"], name, True)
+    except (benutzer.BenutzerFehler, projekte.ProjektFehler) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    await kill_session(b["verbindung"], f"p:{name}")
+    return {"entfernt": name, "ordner_bleibt": benutzer.eigener_pfad(b, name)}
 
 
 @app.post("/api/auth/login")
@@ -3426,7 +3472,7 @@ async def projekte_alle(request: Request) -> dict:
     b = _gast(request)
     if b is not None:   # Gäste: nur die eigene Verbindung, nur Freigegebenes
         v = b.get("verbindung") or ""
-        alle = {v: [p for p in alle.get(v, []) if p["name"] in (b.get("projekte") or [])]} if v else {}
+        alle = {v: [p for p in alle.get(v, []) if p["name"] in benutzer.alle_projekte(b)]} if v else {}
     return {"projekte": alle}
 
 

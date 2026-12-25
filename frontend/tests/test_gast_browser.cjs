@@ -81,12 +81,52 @@ const hochGesperrt = (page) =>
   await warte(400);
   text = await sichtbar(page);
   pruefe("Projektwechsel: Dateien von karten", text.includes("/home/ich/karten"), text.slice(0, 120));
+  console.log("Eigene Projekte:");
+  pruefe("freigegebene Projekte ohne ✕", !(await page.$("[data-projekt-weg]")));
+  const dialogOk = async (wert) => {
+    await page.waitForSelector("dialog[open] input, [role=dialog] input, form input", { timeout: 2000 }).catch(() => {});
+    await page.evaluate((w) => {
+      const feld = [...document.querySelectorAll("input")].find((i) => i.offsetParent && !i.closest("[data-gast-ansicht] .absolute"));
+      const setze = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      if (feld && w !== null) { setze.call(feld, w); feld.dispatchEvent(new Event("input", { bubbles: true })); }
+    }, wert);
+    await warte(100);
+  };
+  const klickeText = (txt) => page.evaluate((x) => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === x && b.offsetParent)?.click(), txt);
+  await tippe("[data-projekt-neu]");
+  await dialogOk("fotobuch");
+  await klickeText("Anlegen");
+  await warte(300);
+  const fehlerText = await page.evaluate(() => document.body.innerText);
+  pruefe("vorhandener Name wird abgelehnt", fehlerText.includes("gibt es schon"));
+  await klickeText("OK");
+  await warte(200);
+  await tippe("[data-projekt-neu]");
+  await dialogOk("rezepte");
+  await klickeText("Anlegen");
+  await warte(600);
+  const knoepfe2 = await page.$$eval("[data-projekt]", (b) => b.map((x) => x.textContent));
+  pruefe("neues Projekt als Knopf", knoepfe2.includes("rezepte"), JSON.stringify(knoepfe2));
+  urls = await page.evaluate(() => window.__wsUrls);
+  pruefe("gleich im Terminal des neuen Projekts", urls.some((u) => /sid=p(%3A|:)rezepte$/.test(u)) && (await sichtbar(page)).includes("Willkommen in p:rezepte"), JSON.stringify(urls));
+  pruefe("✕ am eigenen Projekt", !!(await page.$('[data-projekt-weg="rezepte"]')));
+  await tippe('[data-ansicht="dateien"]');
+  await warte(300);
+  pruefe("Dateien des eigenen Projekts", (await sichtbar(page)).includes("/home/erika/rezepte"));
+  await tippe('[data-projekt-weg="rezepte"]');
+  const warnText = await page.evaluate(() => document.body.innerText);
+  pruefe("Rückfrage nennt: Ordner bleibt", warnText.includes("/home/erika/rezepte") && warnText.includes("bleibt"));
+  await klickeText("Entfernen");
+  await warte(400);
+  const knoepfe3 = await page.$$eval("[data-projekt]", (b) => b.map((x) => x.textContent));
+  pruefe("entfernt, zurück auf ein anderes Projekt", !knoepfe3.includes("rezepte") && (await sichtbar(page)).length > 0, JSON.stringify(knoepfe3));
+
   const aufrufe = await page.evaluate(() => window.__gast.map((a) => a.url));
   const fremd = aufrufe.filter((u) => !u.startsWith("/api/ich") && !u.startsWith("/api/remote/gast-erika/files"));
   pruefe("keine Admin-Aufrufe (connections, austausch, settings, events)", fremd.length === 0, JSON.stringify(fremd));
   const drinnen = aufrufe
     .filter((u) => u.startsWith("/api/remote/"))
-    .every((u) => /path=%2Fhome%2Fich%2F(fotobuch|karten)/.test(u));
+    .every((u) => /path=%2Fhome%2F(ich%2F(fotobuch|karten)|erika%2Frezepte)/.test(u));
   pruefe("Dateiabrufe nur in den Projektordnern", drinnen, JSON.stringify(aufrufe));
   await tippe("[data-abmelden]");
   pruefe("Abmelden", await page.evaluate(() => window.__abgemeldet === true));
