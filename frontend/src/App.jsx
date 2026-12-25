@@ -23,6 +23,7 @@ import ExternalFrame from "./components/ExternalFrame";
 import ContainerPanel from "./components/ContainerPanel";
 import Settings from "./components/Settings";
 import Login from "./components/Login";
+import GastAnsicht from "./components/GastAnsicht";
 import { DialogHost } from "./components/Dialog";
 import Fehlergrenze from "./components/Fehlergrenze";
 import { starteLiveEvents } from "./live";
@@ -75,7 +76,16 @@ export default function App() {
     if (gewuenscht?.startsWith("ext:")) return gewuenscht;
     return TABS.some(([id]) => id === gewuenscht) ? gewuenscht : "chat";
   });
-  const [authed, setAuthed] = useState(null); // null = prüft noch
+  // null = prüft noch, false = Login, "admin" | "gast" (app/benutzer.py).
+  // `authed` bleibt der Schalter für alles Admin-Seitige (Settings, SSE,
+  // Wachhalten …) — ein Gast bekommt davon nichts, nur GastAnsicht.
+  const [rolle, setRolle] = useState(null);
+  const authed = rolle === null ? null : rolle === "admin";
+  const setAuthed = (an) => setRolle(an ? "admin" : false);
+  const pruefeAnmeldung = () =>
+    authCheck()
+      .then((d) => setRolle(d.authed ? d.rolle || "admin" : false))
+      .catch(() => setRolle("admin")); // API nicht erreichbar → Panels zeigen Fehler
   // Externe Fenster (z. B. noVNC) aus den Settings; Settings-Dialog feuert
   // nach dem Speichern "settings:changed".
   const [extWindows, setExtWindows] = useState([]);
@@ -130,10 +140,8 @@ export default function App() {
 
   // Login-Gate: initiale Prüfung + globales 401-Event aus api.js
   useEffect(() => {
-    authCheck()
-      .then((d) => setAuthed(d.authed))
-      .catch(() => setAuthed(true)); // API nicht erreichbar → Panels zeigen Fehler
-    const onRequired = () => setAuthed(false);
+    pruefeAnmeldung();
+    const onRequired = () => setRolle(false);
     window.addEventListener("auth:required", onRequired);
     return () => window.removeEventListener("auth:required", onRequired);
   }, []);
@@ -307,7 +315,15 @@ export default function App() {
     return () => window.removeEventListener("terminal:oeffnen", on);
   }, []);
 
-  if (authed === false) return <Login onSuccess={() => setAuthed(true)} />;
+  if (rolle === false) return <Login onSuccess={pruefeAnmeldung} />;
+  if (rolle === "gast")
+    return (
+      <GastAnsicht
+        onLogout={abmelden}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+      />
+    );
   if (authed === null)
     return (
       <div className="flex h-[var(--app-h,100dvh)] items-center justify-center bg-slate-100 text-sm text-slate-400 dark:bg-slate-950 dark:text-slate-500">

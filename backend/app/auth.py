@@ -79,3 +79,24 @@ def check_token(token: str | None) -> bool:
         return int(ts) + SESSION_TTL > time.time()
     except ValueError:
         return False
+
+
+# --- Gäste (25.12.2026, app/benutzer.py) ---------------------------------------
+
+def make_gast_token(benutzer: dict) -> str:
+    from app import benutzer as _b
+    return _b.token_fuer(benutzer, int(time.time()), _secret())
+
+
+def sitzung(token: str | None) -> dict | None:
+    """Wer ist angemeldet? {"rolle": "admin"} | {"rolle": "gast", "benutzer": …}
+    | None. Ohne Passwort (Dev-Betrieb) ist jeder Admin."""
+    if not enabled():
+        return {"rolle": "admin"}
+    if not token:
+        return None
+    if token.startswith("g1:"):
+        from app import benutzer as _b
+        b = _b.gast_aus_token(token, _secret(), SESSION_TTL, time.time())
+        return {"rolle": "gast", "benutzer": b} if b else None
+    return {"rolle": "admin"} if check_token(token) else None

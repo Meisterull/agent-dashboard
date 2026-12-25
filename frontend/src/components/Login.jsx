@@ -8,8 +8,9 @@ import { t } from "../sprache";
 // Passwortmanager (KeePass/KeePassDX, Bitwarden, Browser-Autofill) brauchen
 // ein echtes Formular mit Benutzer- UND Passwortfeld samt autocomplete-Hints,
 // sonst bieten sie kein Ausfüllen an. Das Benutzerfeld ist sichtbar und mit
-// "admin" vorbelegt (der Server prüft nur das Passwort), damit der Manager
-// einen Eintrag zuordnen kann.
+// "admin" vorbelegt, damit der Manager einen Eintrag zuordnen kann.
+// Seit 25.12.2026 zählt der Name: "admin" (oder leer) = Admin-Passwort,
+// jeder andere Name = Gast-Benutzer (app/benutzer.py).
 export default function Login({ onSuccess }) {
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
@@ -22,7 +23,7 @@ export default function Login({ onSuccess }) {
     setBusy(true);
     setError(null);
     try {
-      await login(password);
+      await login(password, username.trim());
       onSuccess();
     } catch (err) {
       setError(String(err.message || err));

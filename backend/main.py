@@ -143,6 +143,7 @@ from app import telemetrie
 from app import einrichtung
 from app import leitstand
 from app import lagebild
+from app import benutzer
 from app import upload
 from app.austausch import AustauschError
 from app.integrations import list_integrations
@@ -150,7 +151,7 @@ from app.mailbox import AGENT_NAME_RE, ORCHESTRATOR, Mailbox, normalize_envelope
 from app.mailbox import pflege as mailbox_pflege
 from app.orchestrator_core import mcp_session, run_turn
 from app import projekte
-from app.ssh_bridge import bridge as ssh_bridge, hole_verlauf, kill_session, list_sessions
+from app.ssh_bridge import bridge as ssh_bridge, hole_verlauf, kill_session, list_sessions, trenne_clients
 
 WORKSPACE = Path(os.environ.get("WORKSPACE_DIR", "/workspace"))
 MAILBOXES = WORKSPACE / "mailboxes"
@@ -440,18 +441,45 @@ _PUBLIC_PATHS = {"/api/health", "/api/auth/login", "/api/auth/check"}
 @app.middleware("http")
 async def _require_session(request: Request, call_next):
     path = request.url.path
-    if (
-        path.startswith("/api")
-        and path not in _PUBLIC_PATHS
-        and auth.enabled()
-        and not auth.check_token(request.cookies.get(auth.COOKIE_NAME))
-    ):
-        return JSONResponse({"detail": "nicht angemeldet"}, status_code=401)
+    request.state.sitzung = None
+    if path.startswith("/api") and path not in _PUBLIC_PATHS:
+        sitz = await asyncio.to_thread(auth.sitzung, request.cookies.get(auth.COOKIE_NAME))
+        if sitz is None:
+            return JSONResponse({"detail": "nicht angemeldet"}, status_code=401)
+        # Gäste (app/benutzer.py): alles verboten außer der Allowlist —
+        # die Routen prüfen dazu Verbindung, Projekt-sid und Pfad.
+        if sitz["rolle"] == "gast" and not benutzer.erlaubt(sitz["benutzer"], request.method, path):
+            return JSONResponse({"detail": "für Gäste nicht freigegeben"}, status_code=403)
+        request.state.sitzung = sitz
     return await call_next(request)
+
+
+def _gast(request: Request) -> dict | None:
+    """Der angemeldete Gast oder None (Admin)."""
+    sitz = getattr(request.state, "sitzung", None)
+    return sitz["benutzer"] if sitz and sitz.get("rolle") == "gast" else None
+
+
+async def _gast_pfad(request: Request, name: str, *pfade: str, wurzel_ok: bool = True) -> None:
+    """Datei-Routen: für Gäste muss jeder Pfad unterhalb eines freigegebenen
+    Projektordners liegen (aufgelöst auf der Maschine)."""
+    b = _gast(request)
+    if b is None:
+        return
+    try:
+        async with remote_files.sftp_client(name) as sftp:
+            for p in pfade:
+                if not await benutzer.pfad_ok(b, p, sftp, wurzel_ok=wurzel_ok):
+                    raise HTTPException(403, "Pfad liegt außerhalb des freigegebenen Projekts")
+    except HTTPException:
+        raise
+    except RemoteFilesError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 class LoginIn(BaseModel):
     password: str
+    name: str = ""
 
 
 @app.get("/api/auth/verify")
@@ -475,23 +503,45 @@ async def auth_verify(request: Request) -> Response:
 
 @app.get("/api/auth/check")
 async def auth_check(request: Request) -> dict:
+    sitz = await asyncio.to_thread(auth.sitzung, request.cookies.get(auth.COOKIE_NAME))
     return {
         "required": auth.enabled(),
-        "authed": (not auth.enabled())
-        or auth.check_token(request.cookies.get(auth.COOKIE_NAME)),
+        "authed": sitz is not None,
+        "rolle": sitz["rolle"] if sitz else None,
     }
+
+
+@app.get("/api/ich")
+async def ich(request: Request) -> dict:
+    """Wer bin ich — die Gast-Ansicht baut sich daraus."""
+    b = _gast(request)
+    if b is None:
+        return {"rolle": "admin"}
+    return {"rolle": "gast", "name": b["name"], "verbindung": b.get("verbindung") or "",
+            "projekte": [{"name": p["name"], "pfad": p["pfad"]}
+                         for p in projekte.lade(b.get("verbindung") or "")
+                         if p["name"] in (b.get("projekte") or [])]}
 
 
 @app.post("/api/auth/login")
 async def auth_login(body: LoginIn, response: Response) -> dict:
     if not auth.enabled():
         return {"ok": True}
-    if not auth.verify_password(body.password):
+    name = body.name.strip().lower()
+    if name and name != "admin":
+        gast = await asyncio.to_thread(benutzer.pruefe_passwort, name, body.password)
+        if gast is None:
+            await asyncio.sleep(0.8)
+            raise HTTPException(401, "falscher Name oder falsches Passwort")
+        token = auth.make_gast_token(gast)
+    elif auth.verify_password(body.password):
+        token = auth.make_token()
+    else:
         await asyncio.sleep(0.8)  # simple Brute-Force-Bremse
         raise HTTPException(401, "falsches Passwort")
     response.set_cookie(
         auth.COOKIE_NAME,
-        auth.make_token(),
+        token,
         max_age=auth.SESSION_TTL,
         httponly=True,
         samesite="lax",
@@ -2108,7 +2158,8 @@ async def file_delete(path: str) -> dict:
 # --- Dateien auf den Agenten-PCs (SFTP) -------------------------------------
 
 @app.get("/api/remote/{name}/files")
-async def remote_list(name: str, path: str = "") -> dict:
+async def remote_list(request: Request, name: str, path: str = "") -> dict:
+    await _gast_pfad(request, name, path)
     try:
         return await remote_files.list_dir(name, path)
     except RemoteFilesError as exc:
@@ -2119,6 +2170,7 @@ async def remote_list(name: str, path: str = "") -> dict:
 async def remote_suche(request: Request, name: str, path: str = "", q: str = "",
                        inhalt: bool = False) -> dict:
     """Rekursive Suche auf der Maschine (find/grep über SSH, Issue #45)."""
+    await _gast_pfad(request, name, path)
     try:
         return await _bis_browser_weg(request, remote_files.suche(name, path, q, inhalt))
     except FilesError as exc:
@@ -2128,7 +2180,8 @@ async def remote_suche(request: Request, name: str, path: str = "", q: str = "",
 
 
 @app.get("/api/remote/{name}/file")
-async def remote_read(name: str, path: str) -> dict:
+async def remote_read(request: Request, name: str, path: str) -> dict:
+    await _gast_pfad(request, name, path)
     try:
         return await remote_files.read_file(name, path)
     except RemoteFilesError as exc:
@@ -2136,7 +2189,8 @@ async def remote_read(name: str, path: str) -> dict:
 
 
 @app.put("/api/remote/{name}/file")
-async def remote_write(name: str, body: FileWriteIn) -> dict:
+async def remote_write(request: Request, name: str, body: FileWriteIn) -> dict:
+    await _gast_pfad(request, name, body.path)
     try:
         return await remote_files.write_file(name, body.path, body.content, body.encoding,
                                              neu=body.neu)
@@ -2164,9 +2218,10 @@ async def _remote_strom(name: str, path: str):
 
 
 @app.get("/api/remote/{name}/download")
-async def remote_download(name: str, path: str) -> StreamingResponse:
+async def remote_download(request: Request, name: str, path: str) -> StreamingResponse:
     import posixpath
 
+    await _gast_pfad(request, name, path)
     filename = posixpath.basename(path) or "download"
     try:
         strom = await _remote_strom(name, path)
@@ -2180,11 +2235,12 @@ async def remote_download(name: str, path: str) -> StreamingResponse:
 
 
 @app.get("/api/remote/{name}/download-ordner")
-async def remote_download_ordner(name: str, path: str) -> StreamingResponse:
+async def remote_download_ordner(request: Request, name: str, path: str) -> StreamingResponse:
     """Ordner einer Maschine als ZIP, gestreamt über SFTP (app/zipstrom.py).
     Die SFTP-Sitzung bleibt in Gebrauch, solange der Strom läuft."""
     from app import zipstrom
 
+    await _gast_pfad(request, name, path)
     # Erst prüfen, dann streamen: ein Fehler davor ist noch ein echter
     # HTTP-Status statt eines abgebrochenen Downloads.
     try:
@@ -2209,7 +2265,7 @@ async def remote_download_ordner(name: str, path: str) -> StreamingResponse:
 
 
 @app.get("/api/remote/{name}/raw")
-async def remote_raw(name: str, path: str) -> StreamingResponse:
+async def remote_raw(request: Request, name: str, path: str) -> StreamingResponse:
     """Inline-Fassung für entfernte Quellen.
 
     Einschränkung gegenüber dem lokalen Weg: Ein Stream kann keine
@@ -2219,6 +2275,7 @@ async def remote_raw(name: str, path: str) -> StreamingResponse:
     """
     import posixpath
 
+    await _gast_pfad(request, name, path)
     filename = posixpath.basename(path) or "download"
     typ = _medientyp(filename)
     try:
@@ -2233,7 +2290,8 @@ async def remote_raw(name: str, path: str) -> StreamingResponse:
 
 
 @app.post("/api/remote/{name}/mkdir")
-async def remote_mkdir(name: str, body: MkdirIn) -> dict:
+async def remote_mkdir(request: Request, name: str, body: MkdirIn) -> dict:
+    await _gast_pfad(request, name, body.path)
     try:
         return await remote_files.make_dir(name, body.path)
     except RemoteFilesError as exc:
@@ -2241,7 +2299,8 @@ async def remote_mkdir(name: str, body: MkdirIn) -> dict:
 
 
 @app.post("/api/remote/{name}/rename")
-async def remote_rename(name: str, body: RenameIn) -> dict:
+async def remote_rename(request: Request, name: str, body: RenameIn) -> dict:
+    await _gast_pfad(request, name, body.path, body.new_path, wurzel_ok=False)
     try:
         return await remote_files.rename(name, body.path, body.new_path)
     except RemoteFilesError as exc:
@@ -2249,7 +2308,8 @@ async def remote_rename(name: str, body: RenameIn) -> dict:
 
 
 @app.delete("/api/remote/{name}/files")
-async def remote_delete(name: str, path: str) -> dict:
+async def remote_delete(request: Request, name: str, path: str) -> dict:
+    await _gast_pfad(request, name, path, wurzel_ok=False)
     try:
         return await remote_files.delete(name, path)
     except RemoteFilesError as exc:
@@ -2263,6 +2323,7 @@ async def remote_upload(request: Request, name: str, path: str,
     # `name` ist hier die Maschine — der Dateiname des Roh-Uploads heißt
     # deshalb `datei` (bei /api/files/upload: `name`). relpath/vorhanden wie
     # bei /api/files/upload (#84).
+    await _gast_pfad(request, name, path)
     try:
         modus = upload.pruefe_vorhanden(vorhanden)
     except FilesError as exc:
@@ -2282,7 +2343,8 @@ async def remote_upload(request: Request, name: str, path: str,
 
 
 @app.post("/api/remote/{name}/vorhanden")
-async def remote_vorhanden(name: str, body: VorhandenIn) -> dict:
+async def remote_vorhanden(request: Request, name: str, body: VorhandenIn) -> dict:
+    await _gast_pfad(request, name, body.path)
     try:
         return {"vorhanden": await remote_files.vorhanden(name, body.path, body.namen)}
     except RemoteFilesError as exc:
@@ -3316,25 +3378,37 @@ async def geheimnis_env_datei(agent: str, body: GeheimnisEnvIn) -> dict:
 # --- SSH-Terminal ----------------------------------------------------------
 
 @app.get("/api/ssh/sessions")
-async def ssh_sessions() -> dict:
+async def ssh_sessions(request: Request) -> dict:
     """Laufende Terminal-Sessions — fürs UI (Badge an den Tabs, Auto-Reopen)."""
-    return {"sessions": list_sessions()}
+    liste = list_sessions()
+    b = _gast(request)
+    if b is not None:   # Gäste sehen nur ihre eigenen
+        liste = [x for x in liste if benutzer.darf_sid(b, str(x.get("name")), str(x.get("sid")))]
+    return {"sessions": liste}
+
+
+def _gast_sid(request: Request, name: str, sid: str) -> None:
+    b = _gast(request)
+    if b is not None and not benutzer.darf_sid(b, name, sid):
+        raise HTTPException(403, "für Gäste nicht freigegeben")
 
 
 @app.delete("/api/ssh/{name}/session")
-async def ssh_session_kill(name: str, sid: str) -> dict:
+async def ssh_session_kill(request: Request, name: str, sid: str) -> dict:
     """Persistente Terminal-Session explizit beenden (Beenden-Button im UI)."""
+    _gast_sid(request, name, sid)
     return {"killed": await kill_session(name, sid)}
 
 
 @app.get("/api/ssh/{name}/buffer")
-async def ssh_session_buffer(name: str, sid: str) -> dict:
+async def ssh_session_buffer(request: Request, name: str, sid: str) -> dict:
     """Klartext-Verlauf einer laufenden Terminal-Session (Kopier-Modus).
 
     Liefert den serverseitigen Replay-Puffer ANSI-bereinigt — im Gegensatz
     zum xterm-Puffer enthält er auch, was eine Alt-Screen-TUI (Claude Code)
     nur neu gezeichnet statt gescrollt hat.
     """
+    _gast_sid(request, name, sid)
     text = await hole_verlauf(name, sid)
     if text is None:
         raise HTTPException(404, f"Keine laufende Terminal-Session '{sid}' für '{name}'.")
@@ -3346,9 +3420,14 @@ async def ssh_session_buffer(name: str, sid: str) -> dict:
 # --- Projekt-Terminals (11.10.2026, app/projekte.py) -------------------------
 
 @app.get("/api/projekte")
-async def projekte_alle() -> dict:
+async def projekte_alle(request: Request) -> dict:
     """{verbindung: [{name, pfad, befehl}]} — fürs Terminal-Panel und den Dialog."""
-    return {"projekte": await asyncio.to_thread(projekte.lade_alle)}
+    alle = await asyncio.to_thread(projekte.lade_alle)
+    b = _gast(request)
+    if b is not None:   # Gäste: nur die eigene Verbindung, nur Freigegebenes
+        v = b.get("verbindung") or ""
+        alle = {v: [p for p in alle.get(v, []) if p["name"] in (b.get("projekte") or [])]} if v else {}
+    return {"projekte": alle}
 
 
 class ProjekteIn(BaseModel):
@@ -3392,6 +3471,151 @@ async def konten_setzen(body: KontenIn) -> dict:
     except konten.KontoFehler as exc:
         raise HTTPException(400, str(exc)) from exc
     return await konten_liste()
+
+
+# --- Gast-Benutzer (25.12.2026, app/benutzer.py) --------------------------------
+# Nur für den Admin — die Middleware lässt Gäste hier nie durch.
+
+def _gast_schluessel(verbindung: str) -> str:
+    try:
+        return (KEYS_DIR / f"{verbindung}_key.pub").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+async def _gast_skript_hinlegen(quelle: str) -> None:
+    """scripts/gast_einrichten.sh nach ~/.agent-dashboard/ der Quell-Maschine."""
+    pfad = next((w / "scripts" / "gast_einrichten.sh" for w in (Path(__file__).resolve().parents[1], Path("/app"))
+                 if (w / "scripts" / "gast_einrichten.sh").is_file()), None)
+    if pfad is None:
+        raise HTTPException(500, "scripts/gast_einrichten.sh fehlt im Dashboard")
+    try:
+        async with remote_files.sftp_client(quelle) as sftp:
+            try:
+                await sftp.mkdir(".agent-dashboard")
+            except Exception:  # noqa: BLE001 — gibt es schon
+                pass
+            async with sftp.open(".agent-dashboard/gast_einrichten.sh", "wb") as f:
+                await f.write(pfad.read_bytes())
+    except RemoteFilesError as exc:
+        raise HTTPException(502, f"Skript nicht auf „{quelle}“ abgelegt: {exc}") from exc
+
+
+def _benutzer_aus(b: dict) -> dict:
+    aus = benutzer.oeffentlich(b) if "hash" in b or "salz" in b else dict(b)
+    schluessel = _gast_schluessel(aus.get("verbindung") or "")
+    voll = benutzer.hole(aus["name"]) or {}
+    aus["befehl"] = benutzer.einrichte_befehl(voll, schluessel) if schluessel and voll.get("verbindung") else ""
+    return aus
+
+
+@app.get("/api/benutzer")
+async def benutzer_liste() -> dict:
+    def lies():
+        alle_projekte = projekte.lade_alle()
+        quellen = [{"name": a["name"], "projekte": [p["name"] for p in alle_projekte.get(a["name"], [])]}
+                   for a in load_agents_full()
+                   if (a.get("connection") or {}).get("type", "ssh") == "ssh" and alle_projekte.get(a["name"])]
+        return {"benutzer": [_benutzer_aus(b) for b in benutzer.lade()], "quellen": quellen,
+                "konten": [{"id": k["id"], "name": k["name"]} for k in konten.lade()]}
+    return await asyncio.to_thread(lies)
+
+
+class BenutzerNeuIn(BaseModel):
+    name: str
+    passwort: str
+    quelle: str
+    konto: str = ""
+    linux: str = ""
+
+
+@app.post("/api/benutzer")
+async def benutzer_neu(body: BenutzerNeuIn) -> dict:
+    """Gast anlegen: Benutzer + eigene Gast-Verbindung (neuer Schlüssel) auf
+    die Quell-Maschine als Linux-Benutzer `linux` (Vorgabe: der Name)."""
+    import asyncssh
+
+    name = body.name.strip().lower()
+    linux = (body.linux or name).strip().lower()
+    if not benutzer.NAME_RE.match(linux) or linux in benutzer.VERBOTEN:
+        raise HTTPException(400, "Linux-Name: Kleinbuchstaben, Ziffern, _ und -")
+    quelle = next((a for a in load_agents_full() if a.get("name") == body.quelle), None)
+    qconn = (quelle or {}).get("connection") or {}
+    if not qconn.get("host"):
+        raise HTTPException(400, f"„{body.quelle}“ ist keine SSH-Verbindung")
+    if linux == str(qconn.get("user") or "").lower():
+        raise HTTPException(400, f"„{linux}“ ist der Benutzer der Verbindung {body.quelle} selbst")
+    if body.konto and konten.hole(body.konto) is None:
+        raise HTTPException(400, f"Konto {body.konto!r} ist unbekannt")
+    gname = benutzer.gast_verbindung_name(name)
+    if any(a.get("name") == gname for a in _config.load_agents_mit_gaesten()):
+        raise HTTPException(400, f"Verbindung „{gname}“ gibt es schon")
+    if benutzer.hole(name):
+        raise HTTPException(400, f"Benutzer „{name}“ gibt es schon")
+    try:
+        aus = benutzer.setze(name, passwort=body.passwort, verbindung=gname, neu=True,
+                             quelle=body.quelle, konto=body.konto, linux=linux)
+    except benutzer.BenutzerFehler as exc:
+        raise HTTPException(400, str(exc)) from exc
+    key = asyncssh.generate_private_key("ssh-ed25519", comment=f"agent-dashboard:{gname}")
+    KEYS_DIR.mkdir(parents=True, exist_ok=True)
+    key_path = KEYS_DIR / f"{gname}_key"
+    key_path.write_bytes(key.export_private_key())
+    key_path.chmod(0o600)
+    (KEYS_DIR / f"{gname}_key.pub").write_text(key.export_public_key().decode().strip() + "\n", encoding="utf-8")
+    add_ui_connection(gname, qconn["host"], int(qconn.get("port") or 22), linux, str(key_path),
+                      description=f"Gast {name}", gast=True)
+    await _gast_skript_hinlegen(body.quelle)
+    return await asyncio.to_thread(_benutzer_aus, aus)
+
+
+class BenutzerIn(BaseModel):
+    passwort: str | None = None
+    an: bool | None = None
+    projekte: list[str] | None = None
+    konto: str | None = None
+
+
+@app.put("/api/benutzer/{name}")
+async def benutzer_aendern(name: str, body: BenutzerIn) -> dict:
+    if body.konto and konten.hole(body.konto) is None:
+        raise HTTPException(400, f"Konto {body.konto!r} ist unbekannt")
+    extra = {"konto": body.konto} if body.konto is not None else {}
+    vorher = (benutzer.hole(name) or {}).get("version")
+    try:
+        aus = await asyncio.to_thread(benutzer.setze, name, passwort=body.passwort or None, an=body.an,
+                                      projekte=body.projekte, **extra)
+        if body.projekte is not None or body.konto is not None:
+            await asyncio.to_thread(benutzer.projekte_spiegeln, benutzer.hole(name))
+    except (benutzer.BenutzerFehler, projekte.ProjektFehler) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if (benutzer.hole(name) or {}).get("version") != vorher and aus.get("verbindung"):
+        await trenne_clients(aus["verbindung"])   # alte Sitzungen sofort raus
+    if body.projekte is not None and aus.get("quelle"):
+        await _gast_skript_hinlegen(aus["quelle"])
+    return await asyncio.to_thread(_benutzer_aus, aus)
+
+
+@app.delete("/api/benutzer/{name}")
+async def benutzer_loeschen(name: str) -> dict:
+    """Benutzer weg, seine Gast-Verbindung samt Schlüssel und Terminals auch.
+    Der Linux-Benutzer auf der Maschine bleibt (ohne Schlüssel kommt dort
+    niemand mehr herein — er hatte kein Passwort)."""
+    b = benutzer.hole(name)
+    if b is None:
+        raise HTTPException(404, f"Benutzer „{name}“ gibt es nicht")
+    await asyncio.to_thread(benutzer.entferne, name)
+    v = b.get("verbindung") or ""
+    if v:
+        for sess in list_sessions():
+            if sess.get("name") == v:
+                await kill_session(v, sess["sid"])
+        remove_ui_connection(v)
+        for suffix in ("_key", "_key.pub"):
+            (KEYS_DIR / f"{v}{suffix}").unlink(missing_ok=True)
+        projekte.entferne_verbindung(v)
+        remote_files.verwerfe(v)
+    return {"deleted": name, "linux": b.get("linux") or name}
 
 
 # --- Lagebild ------------------------------------------------------------------
@@ -3527,11 +3751,19 @@ async def projekt_neustart(verbindung: str, name: str) -> dict:
 
 @app.websocket("/ws/ssh/{name}")
 async def ws_ssh(websocket: WebSocket, name: str) -> None:
-    if auth.enabled() and not auth.check_token(websocket.cookies.get(auth.COOKIE_NAME)):
+    sitz = await asyncio.to_thread(auth.sitzung, websocket.cookies.get(auth.COOKIE_NAME))
+    if sitz is None:
         # erst accept, dann close: nur so kommt der Code 4401 beim Client an
         # (Reconnect-Logik unterscheidet "nicht angemeldet" von Netz-Abbruch)
         await websocket.accept()
         await websocket.close(code=4401)
+        return
+    # Gäste: nur die eigene Verbindung, nur freigegebene Projekte — keine
+    # freie Shell (sid "main"/"2"), keine Konto-Anmeldung, keine Container.
+    if sitz["rolle"] == "gast" and not benutzer.darf_sid(
+            sitz["benutzer"], name, websocket.query_params.get("sid") or "main"):
+        await websocket.accept()
+        await websocket.close(code=4403)
         return
     await ssh_bridge(websocket, name)
 

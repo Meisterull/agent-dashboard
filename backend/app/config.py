@@ -247,6 +247,14 @@ def lade_agenten_overlay() -> dict[str, dict[str, Any]]:
 
 
 def load_agents_full(mit_overlay: bool = True) -> list[dict[str, Any]]:
+    """Alle Agenten OHNE Gast-Verbindungen (25.12.2026, app/benutzer.py):
+    eine Gast-Verbindung ist kein Agent — kein MCP-Kanal, kein Tunnel, keine
+    Automatik, keine Gesundheit, kein Empfänger für send_task. Wer sie
+    braucht (SSH/SFTP, Verbindungsliste), nimmt load_agents_mit_gaesten."""
+    return [a for a in load_agents_mit_gaesten(mit_overlay) if not a.get("gast")]
+
+
+def load_agents_mit_gaesten(mit_overlay: bool = True) -> list[dict[str, Any]]:
     """Alle Agenten (agents.yaml + agents_ui.yaml) inkl. Verbindungsdaten.
 
     Nur serverseitig verwenden — enthält key_file-Pfade. agents.yaml gewinnt
@@ -283,17 +291,22 @@ def load_agents_full(mit_overlay: bool = True) -> list[dict[str, Any]]:
 
 
 def agent_connection(name: str) -> dict[str, Any] | None:
-    """Vollständige Verbindungsdaten (inkl. Key-Datei) für einen Agenten."""
+    """Vollständige Verbindungsdaten (inkl. Key-Datei) für einen Agenten —
+    auch für Gast-Verbindungen (Terminal + SFTP brauchen sie)."""
     for a in load_agents_full():
         if a.get("name") == name:
+            return a.get("connection", {}) or {}
+    for a in load_agents_mit_gaesten():
+        if a.get("name") == name and a.get("gast"):
             return a.get("connection", {}) or {}
     return None
 
 
 def load_connections() -> list[dict[str, Any]]:
-    """SSH-Verbindungen fürs Frontend — ohne Credentials."""
+    """SSH-Verbindungen fürs Frontend — ohne Credentials. Gast-Verbindungen
+    stehen mit `gast: true` dabei (der Admin richtet dort das Konto ein)."""
     out = []
-    for agent in load_agents_full():
+    for agent in load_agents_mit_gaesten():
         conn = agent.get("connection", {}) or {}
         out.append(
             {
@@ -307,6 +320,7 @@ def load_connections() -> list[dict[str, Any]]:
                 # ssh | token — der Verbindungen-Dialog zeigt Token-Maschinen
                 # ohne Host/Benutzer (Issue #79)
                 "typ": conn.get("type"),
+                "gast": bool(agent.get("gast")),
             }
         )
     return out
@@ -314,7 +328,7 @@ def load_connections() -> list[dict[str, Any]]:
 
 def add_ui_connection(
     name: str, host: str, port: int, user: str, key_file: str, description: str = "",
-    hostkey_bestaetigen: bool = False,
+    hostkey_bestaetigen: bool = False, gast: bool = False,
 ) -> None:
     """Verbindung in agents_ui.yaml eintragen (maschinenverwaltete Datei).
 
@@ -342,6 +356,8 @@ def add_ui_connection(
             "role": "worker",
             "mode": "mailbox",
             "connection": verbindung,
+            # Gast-Verbindung (25.12.2026): nur Terminal/SFTP, kein Agent
+            **({"gast": True} if gast else {}),
         }
     )
     DATA_CONFIG_DIR.mkdir(parents=True, exist_ok=True)

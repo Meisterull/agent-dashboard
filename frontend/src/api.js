@@ -19,11 +19,12 @@ async function jget(url) {
 
 export const authCheck = () => jget("/api/auth/check");
 
-export async function login(password) {
+// name: leer oder "admin" = Admin-Passwort aus .env, sonst ein Gast (app/benutzer.py)
+export async function login(password, name = "") {
   const res = await fetch("/api/auth/login", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ password, name }),
   });
   if (!res.ok) {
     notifyUnauthorized(res);
@@ -34,6 +35,15 @@ export async function login(password) {
 }
 
 export const logout = () => jsend("/api/auth/logout", "POST");
+export const getIch = () => jget("/api/ich");
+
+// Gast-Benutzer (nur Admin)
+export const getBenutzer = () => jget("/api/benutzer");
+export const benutzerNeu = (daten) => jsend("/api/benutzer", "POST", daten);
+export const benutzerAendern = (name, daten) =>
+  jsend(`/api/benutzer/${encodeURIComponent(name)}`, "PUT", daten);
+export const benutzerLoeschen = (name) =>
+  jsend(`/api/benutzer/${encodeURIComponent(name)}`, "DELETE");
 
 export const getAgents = () => jget("/api/agents");
 export const getTasks = (name) =>

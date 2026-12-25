@@ -507,6 +507,12 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
           onEndedRef.current?.();
           return;
         }
+        if (ev.code === 4403) {
+          // Gast ohne Freigabe für dieses Terminal (app/benutzer.py) — kein Reconnect
+          gone = true;
+          term.write("\r\n" + t("[Dieses Terminal ist für dich nicht freigegeben]") + "\r\n");
+          return;
+        }
         if (ev.code === 4000) {
           term.write("\r\n" + t("[Sitzung in anderem Fenster übernommen]") + "\r\n");
           stolen = true;

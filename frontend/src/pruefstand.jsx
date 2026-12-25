@@ -21,6 +21,8 @@
 import { createRoot } from "react-dom/client";
 import AgentsPanel from "./components/AgentsPanel";
 import FilesPanel from "./components/FilesPanel";
+import GastAnsicht from "./components/GastAnsicht";
+import BenutzerEinstellung from "./components/BenutzerEinstellung";
 import KeyBar from "./components/KeyBar";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -1523,6 +1525,86 @@ if (welches === "terminal") {
   };
   createRoot(document.getElementById("root")).render(
     <div className="p-4"><LagebildKnopf /></div>,
+  );
+} else if (welches === "gast") {
+  // Gast-Ansicht (25.12.2026): zwei freigegebene Projekte, Terminal (nachgebauter
+  // WebSocket, merkt sich jede URL in window.__wsUrls) und Dateien ab dem
+  // Projektordner. window.__gast merkt jeden fetch.
+  const wurzel = { fotobuch: "/home/ich/fotobuch", karten: "/home/ich/karten" };
+  window.__gast = [];
+  window.__wsUrls = [];
+  window.fetch = (url, opt = {}) => {
+    const json = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => data });
+    const u = new URL(url, location.href);
+    window.__gast.push({ url: u.pathname + u.search, methode: opt.method || "GET" });
+    if (u.pathname === "/api/ich")
+      return json({ rolle: "gast", name: "erika", verbindung: "gast-erika",
+        projekte: Object.entries(wurzel).map(([name, pfad]) => ({ name, pfad })) });
+    if (u.pathname === "/api/remote/gast-erika/files") {
+      const p = u.searchParams.get("path");
+      const projekt = Object.values(wurzel).find((w) => p === w || p.startsWith(w + "/"));
+      if (!projekt) return json({ detail: "Pfad liegt außerhalb des freigegebenen Projekts" }, 403);
+      const unten = p !== projekt;
+      return json({ path: p, parent: p.split("/").slice(0, -1).join("/") || "/",
+        entries: unten ? [{ name: "notiz.txt", path: p + "/notiz.txt", type: "file", size: 3 }]
+          : [{ name: "arbeit", path: p + "/arbeit", type: "dir" }, { name: "README.md", path: p + "/README.md", type: "file", size: 10 }] });
+    }
+    return json({ detail: "für Gäste nicht freigegeben" }, 403);
+  };
+  class GastWS {
+    constructor(url) {
+      this.readyState = 0;
+      window.__wsUrls.push(String(url));
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.();
+        this.onmessage?.({ data: `Willkommen in ${new URL(url).searchParams.get("sid")}\r\n> ` });
+      }, 30);
+    }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  GastWS.OPEN = 1;
+  window.WebSocket = GastWS;
+  createRoot(document.getElementById("root")).render(
+    <GastAnsicht onLogout={() => (window.__abgemeldet = true)} theme="light" onToggleTheme={() => {}} />,
+  );
+} else if (welches === "benutzer") {
+  // Benutzer-Verwaltung (25.12.2026): fetch-Doppel mit einer Quelle, Gast
+  // anlegen → Projekte anhaken → Einrichtungs-Zeile erscheint.
+  const st = { benutzer: [], quellen: [{ name: "server", projekte: ["fotobuch", "karten"] }],
+    konten: [{ id: "konto1", name: "Firma" }, { id: "konto2", name: "Privat" }] };
+  window.__bn = [];
+  window.fetch = (url, opt = {}) => {
+    const json = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => data });
+    const methode = opt.method || "GET";
+    const body = opt.body ? JSON.parse(opt.body) : null;
+    const pfad = String(url).split("?")[0];
+    window.__bn.push({ pfad, methode, body });
+    const befehl = (b) => b.projekte.length ? `sudo bash ~/.agent-dashboard/gast_einrichten.sh ${b.linux} .claude-zweit 'ssh-ed25519 AAAA' ${b.projekte.map((p) => "/home/ich/" + p).join(" ")}` : "";
+    if (pfad === "/api/benutzer" && methode === "GET") return json(structuredClone(st));
+    if (pfad === "/api/benutzer" && methode === "POST") {
+      if (body.passwort.length < 8) return json({ detail: "Passwort: mindestens 8 Zeichen" }, 400);
+      const b = { name: body.name, an: true, verbindung: "gast-" + body.name, projekte: [], quelle: body.quelle,
+        konto: body.konto, linux: body.name, hat_passwort: true };
+      b.befehl = befehl(b);
+      st.benutzer.push(b);
+      return json(b);
+    }
+    const m = pfad.match(/^\/api\/benutzer\/(.+)$/);
+    if (m) {
+      const b = st.benutzer.find((x) => x.name === decodeURIComponent(m[1]));
+      if (methode === "DELETE") { st.benutzer = st.benutzer.filter((x) => x !== b); return json({ deleted: b.name }); }
+      if (body.projekte) b.projekte = body.projekte;
+      if (body.an !== undefined && body.an !== null) b.an = body.an;
+      b.befehl = befehl(b);
+      return json(b);
+    }
+    return json({ detail: "unbekannt" }, 404);
+  };
+  window.addEventListener("terminal:oeffnen", (e) => (window.__terminal = e.detail));
+  createRoot(document.getElementById("root")).render(
+    <div className="p-4 text-sm"><BenutzerEinstellung /><DialogHost /></div>,
   );
 } else {
   createRoot(document.getElementById("root")).render(

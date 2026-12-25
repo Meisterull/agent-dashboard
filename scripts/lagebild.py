@@ -57,7 +57,7 @@ PROJEKT_ABSCHNITTE = ["Worum es geht", "Stand", "Offen", "Entscheidungen",
 VORHABEN_ABSCHNITTE = ["Ziel", "Wer wartet auf wen", "Engpass",
                        "Das Wichtigste als Nächstes", "Stand der Projekte"]
 
-_GEMEINSAM = """Die Seite wird Sebastian unterwegs VORGELESEN (Sprachmodus der Claude-App).
+_GEMEINSAM = """Die Seite wird dem Menschen unterwegs VORGELESEN (Sprachmodus der Claude-App).
 Regeln:
 - Ganze, kurze Sätze. Keine Dateipfade, Befehle, Commit-Hashes, Versionsnummern-Listen.
 - Keine Geheimnisse: keine Passwörter, Tokens, Schlüssel, E-Mail-Adressen, IP-Adressen, Domains.
@@ -657,7 +657,7 @@ class Lauf:
             best = [d for d in self.a.get("abhaengigkeiten") or []
                     if d.get("von") in mitglieder or d.get("braucht_von") in mitglieder]
             text = "\n\n".join(
-                [f"# Vorhaben: {v['name']}", f"Ziel laut Sebastian: {v.get('ziel') or '(nicht angegeben)'}",
+                [f"# Vorhaben: {v['name']}", f"Ziel laut Mensch: {v.get('ziel') or '(nicht angegeben)'}",
                  "Mitglieder: " + ", ".join(mitglieder)]
                 + (["## Bestätigte Abhängigkeiten\n" + "\n".join(
                     f"- {d['von']} braucht von {d['braucht_von']}: {d['was']} ({d.get('status') or 'offen'})"

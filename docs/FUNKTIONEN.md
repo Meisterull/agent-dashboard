@@ -23,6 +23,7 @@ du sie findest.
 11. [Rechner anbinden und einrichten](#11-rechner-anbinden-und-einrichten)
 12. [Claude-Konten](#12-claude-konten)
 12a. [Lagebild: Stand aller Projekte, auch unterwegs](#12a-lagebild-stand-aller-projekte-auch-unterwegs)
+12b. [Gäste: einzelne Projekte für andere Menschen freigeben](#12b-gäste-einzelne-projekte-für-andere-menschen-freigeben)
 13. [Arbeitsfläche und Bedienung](#13-arbeitsfläche-und-bedienung)
 14. [MCP-Tools der Agenten](#14-mcp-tools-der-agenten)
 
@@ -278,6 +279,25 @@ Für Rechner mit Haken im Verbindungen-Dialog: Docker-Container und Proxmox-LXC/
   Lauf ab, ordnet es dem Projekt zu („Neu von unterwegs“) und meldet es dem Leitstand. Ohne Wahl bleibt
   alles auf der Maschine.
 - Claude-Code-Sitzungen finden das Lagebild über einen Hinweis in der globalen `CLAUDE.md` des Kontos.
+
+## 12b. Gäste: einzelne Projekte für andere Menschen freigeben
+
+- Einstellungen → **Benutzer**: Gast anlegen (Name, Passwort, Maschine, Claude-Konto), Projekte anhaken.
+  Der Gast meldet sich mit seinem Namen an (das Feld „Benutzer“ der Anmeldeseite; `admin` oder leer =
+  wie bisher) und sieht **nur** seine Projekte: je Projekt das Terminal (Claude Code) und die Dateien ab
+  dem Projektordner. Kein Chat, keine Agenten, keine Einstellungen, keine freie Shell.
+- Durchgesetzt wird das im Server, nicht in der Oberfläche: Gäste kommen nur an eine kurze Liste von
+  Routen, Dateizugriffe werden auf der Maschine aufgelöst und müssen im Projektordner liegen (`..` und
+  Symlinks helfen nicht), das Terminal öffnet nur die freigegebenen Projekte.
+- Auf der Maschine arbeitet jeder Gast als **eigener Linux-Benutzer** ohne Passwort, ohne sudo/docker.
+  Der Dialog zeigt die eine Zeile zum Einrichten (`sudo bash ~/.agent-dashboard/gast_einrichten.sh …`):
+  sie legt den Benutzer an, gibt ihm Lese-/Schreibrechte (ACL) auf den Projektordner und hängt ihn als
+  `/home/<gast>/<ordner>` ein. Auf dein Home bekommt der Gast kein Recht. Dateien, die er anlegt, bleiben
+  für dich bearbeitbar. Nach neuen Freigaben die Zeile noch einmal ausführen.
+- „Claude anmelden“ öffnet für den Gast einmal das Anmelde-Terminal seines Kontos.
+- Abschalten, neues Passwort oder Löschen wirken sofort: offene Anmeldungen und Terminals fliegen raus.
+  Löschen entfernt die Gast-Verbindung samt Schlüssel; der Linux-Benutzer bleibt (ohne Schlüssel kommt
+  niemand mehr hinein). Eine Freigabe auf der Maschine zurückzunehmen (Mount, ACL), geht von Hand.
 
 ## 13. Arbeitsfläche und Bedienung
 

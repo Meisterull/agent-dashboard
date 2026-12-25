@@ -127,10 +127,13 @@ function elternPfad(pfad) {
   return i === 0 ? "/" : pfad.slice(0, i);
 }
 
-export default function FilesPanel({ refreshKey, onOpenFile }) {
+// `fest` (Gast-Ansicht, app/benutzer.py): {source, wurzel} — eine Maschine,
+// ab einem Projektordner, ohne Quellenwahl, ohne Austausch-Ordner; über die
+// Wurzel hinaus geht es nicht (der Server prüft das ohnehin).
+export default function FilesPanel({ refreshKey, onOpenFile, fest = null }) {
   const [connections, setConnections] = useState([]);
-  const [source, setSource] = useState("ws");
-  const [path, setPath] = useState("");
+  const [source, setSource] = useState(fest ? fest.source : "ws");
+  const [path, setPath] = useState(fest ? fest.wurzel : "");
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -164,6 +167,7 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
       .catch(() => setAustausch({ maschinen: [] }));
 
   useEffect(() => {
+    if (fest) return;
     const load = () => {
       getConnections()
         .then((d) => setConnections(d.connections.map((c) => c.name)))
@@ -258,7 +262,10 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
         ? path.split("/").slice(0, -1).join("/")
         : null
       : (data && data.parent) ?? null;
-  const canUp = source === "ws" ? path !== "" : parent !== null && data;
+  const canUp = fest
+    ? !!data && parent !== null && data.path !== fest.wurzel &&
+      (parent === fest.wurzel || parent.startsWith(fest.wurzel.replace(/\/$/, "") + "/"))
+    : source === "ws" ? path !== "" : parent !== null && data;
 
   // aktuelles Verzeichnis (ws: relativ, remote: absolut aus der Antwort)
   const curDir = source === "ws" ? path : data?.path || "";
@@ -507,7 +514,7 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
           onClose={() => setMedien(null)}
         />
       )}
-      <div className="flex items-center gap-1 overflow-x-auto border-b bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-slate-900">
+      <div className={`${fest ? "hidden" : "flex"} items-center gap-1 overflow-x-auto border-b bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-slate-900`}>
         <button
           onClick={() => switchSource("ws")}
           className={`shrink-0 rounded px-2 py-0.5 text-xs ${
@@ -556,7 +563,7 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
         >
           ↻
         </button>
-        {source !== "ws" && (
+        {source !== "ws" && !fest && (
           <button
             onClick={() => setAustauschDlg(true)}
             title={
@@ -791,7 +798,7 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
               >
                 ⤓
               </a>
-              {e.type === "file" && source !== "ws" && (
+              {e.type === "file" && source !== "ws" && !fest && (
                 <button
                   onClick={() => setSenden({ path: e.path, name: e.name, size: e.size })}
                   title={t("an eine andere Maschine senden")}
@@ -853,7 +860,7 @@ export default function FilesPanel({ refreshKey, onOpenFile }) {
               >
                 ⤓
               </a>
-              {e.type === "file" && source !== "ws" && (
+              {e.type === "file" && source !== "ws" && !fest && (
                 <button
                   onClick={() => setSenden({ path: e.path, name: e.name, size: e.size })}
                   title={t("an eine andere Maschine senden")}

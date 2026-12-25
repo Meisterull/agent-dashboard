@@ -134,6 +134,8 @@ backend/
                            (posix_startkommando) statt der Shell; s. Gotchas
     mcp_tunnel.py          Reverse-SSH-Tunnel: MCP-Server auf die Agenten-PCs
                            (supervisord `mcp-tunnel`, Gate MCP_TUNNEL_ENABLED)
+    benutzer.py            Gast-Benutzer (25.12.2026): Name+Passwort (scrypt), Freigaben je Projekt,
+                           Gast-Token, Allowlist der Middleware, Pfadprüfung (s. Abschnitt „Gäste")
     lagebild.py            Lagebild (20.12.2026): Einstellungen, Lauf auf der Maschine anstoßen,
                            Stand per SFTP lesen, Planer (s. Abschnitt „Lagebild")
     auto_watcher.py        Automatikmodus (Issue #12): hält pro Agent einen
@@ -191,6 +193,8 @@ scripts/agent_watcher.py   Remote-Watcher, nur Standardlib. Transporte: --root
 scripts/setup_agent_pc.sh  auf dem Agenten-PC: Dashboard-MCP in Claude-Code
                            registrieren (http://127.0.0.1:<mcp_port>/mcp) und
                            die Skills aus skills/ nach ~/.claude/skills/ legen
+scripts/gast_einrichten.sh Gast auf der Maschine einrichten (sudo, idempotent): Linux-Benutzer,
+                           ACL auf den Projektordner, Bind-Mount nach /home/<gast>/<ordner>
 scripts/lagebild.py        Lagebild-Lauf auf der Maschine (nur Standardlib): Seiten je Projekt/Vorhaben
                            in ~/lagebild/, Docs-Abgleich mit claude.ai (Abholen vor Schreiben)
 scripts/inbox_wache.py     Inbox-Wache für interaktive Sitzungen (#79), nur Standardlib:
@@ -244,6 +248,7 @@ cd frontend && node tests/test_link.mjs            # Links im Terminal finden, a
 #   tests/test_langdruck_browser.cjs  Langer Druck → Zeile/Absatz, Tipp/Wisch lösen nicht aus (?panel=langdruck)
 #   tests/test_link_browser.cjs       Links im Terminal: Tipp → Menü (öffnen/kopieren), PC-Klick; echtes Terminal.jsx (?panel=link, &maus)
 #   tests/test_lagebild_browser.cjs   Lagebild-Dialog: Stand, unterwegs abhaken, Vorschläge, Freischalten, Vorhaben, Lauf (?panel=lagebild)
+#   tests/test_gast_browser.cjs       Gast-Ansicht + Benutzer-Verwaltung (?panel=gast, ?panel=benutzer)
 #   tests/test_fenster_browser.cjs    Fenster ein-/ausblenden (#50): Platz frei, kein Remount, Neuladen, Ansicht (?panel=fenster)
 #   tests/test_container_browser.cjs  Container-Fenster (#49): Karten, Knöpfe je Zustand, Shell-Ereignis, Logs, Dateien (?panel=container)
 #   tests/test_maus_browser.cjs       Maus für App/Markieren (#68) gegen echtes xterm, Hinweis-Stufen, Finger (?panel=maus)
@@ -283,6 +288,7 @@ cd backend && python -m tests.test_zipstrom        # Ordner als ZIP: Inhalt, Str
 cd backend && python -m tests.test_bughunt_runde2  # Bug-Hunt 22.10., Runde 2: M2–M29, N1–N11 (je Test der Name aus dem Bericht)
 cd backend && python -m tests.test_bughunt_2026_12_14  # Bug-Hunt 14.12. (Backend+Scripts seit 268e28e): je Fund ein Test
 cd backend && python -m tests.test_lagebild        # Lagebild: Skript gegen nachgebautes claude (Sperre, Konto, Abholen vor Schreiben) + Dashboard-Seite
+cd backend && python -m tests.test_gaeste          # Gäste: Token, Allowlist, sids, Pfade (echte Platte); im Container ALLE Routen + Middleware
 cd backend && python -m tests.test_f14_konten     # F14 Claude-Konten: Liste, Startzeilen (echtes tmux), Watcher, Leitstand, Verbrauch, Assistent
 
 # Ganzer Stack
@@ -1029,6 +1035,33 @@ Vorgabe Leitstand-Maschine), auch für unterwegs (Sprachmodus der Claude-App üb
   `uhrzeit`, danach neue Einträge von unterwegs als `message` von `lagebild` an den Orchestrator
   (→ Leitstand-Post), Fehler als Ereignis `lagebild` bei der Maschine.
 Nicht gebaut: Sprachfunktion im Dashboard, mehrere Maschinen, Schreiben in die Projekt-Repos.
+
+## Gäste (25.12.2026, per /ausfragen abgenommen) — Tests `tests/test_gaeste.py`, Browser `test_gast_browser.cjs`
+
+Andere Menschen bekommen einzelne Projekte (Terminal + Dateien), sonst nichts. Admin bleibt das
+`.env`-Passwort, alte Token (`ts.sig`) gelten weiter.
+- **Benutzer** (`app/benutzer.py`, `DATA_CONFIG_DIR/benutzer.json` 0600): scrypt-Hash, `version`
+  (Passwort/Abschalten/Verbindung ändern → +1 = alle Gast-Token tot; Token `g1:<name>:<version>:<ts>.<sig>`),
+  `quelle` (Maschine), `konto`, `linux`, `projekte`. `auth.sitzung(token)` → admin | gast | None — Middleware
+  UND `/ws/ssh` fragen das. Abschalten/Passwort trennt offene Terminals (`ssh_bridge.trenne_clients`, 4401).
+- **Deny by default:** `benutzer.erlaubt` (Middleware) = kurze Allowlist; `/api/auth/verify` (/ext) ist NICHT
+  drin. Zweite Stufe in den Routen: `_gast_pfad` (jede Remote-Datei-Route, Pfad auf der Maschine per
+  `realpath` aufgelöst, nicht vorhandene Ziele über den nächsten Vorfahren, Link ins Leere = nein, Löschen/
+  Umbenennen der Projektwurzel = nein), `_gast_sid` (buffer/session), `/ws/ssh` nur `p:<freigegeben>` der
+  eigenen Verbindung (4403). `test_alle_routen_gegen_die_allowlist` zählt JEDE Route der App — **eine neue
+  Route, die Gäste brauchen, muss dort UND in `erlaubt` eingetragen werden**, sonst ist sie für Gäste zu.
+- **Gast-Verbindung** `gast-<name>` (agents_ui.yaml, `gast: true`, eigener Schlüssel, User = Linux-Gast):
+  `load_agents_full` blendet sie aus (kein MCP-Kanal, Tunnel, Automatik, Gesundheit, kein Empfänger);
+  `agent_connection` und `load_connections` (Feld `gast`) kennen sie. Projekte der Gast-Verbindung spiegelt
+  `projekte_spiegeln` aus der Quelle, Pfad `/home/<linux>/<ordnername>`.
+- **Auf der Maschine** (`scripts/gast_einrichten.sh`, Zeile im Dialog, Skript legt das Dashboard per SFTP
+  nach `~/.agent-dashboard/`): Benutzer ohne Passwort/Gruppen, Schlüssel mit `no-port-forwarding,…`,
+  `setfacl -R -P u:<gast>:rwX` + Default-ACL für Gast UND Eigentümer, **Bind-Mount** via /etc/fstab.
+  **Kein Durchgangsrecht auf das Home des Admins** — nachgestellt: mit `x` dort liest der Gast jeden
+  755-Ordner, dessen Namen er kennt. Echt geprüft im Wegwerf-Container (Debian, privileged): 20 Proben.
+Nicht gebaut: Rücknahme auf der Maschine (umount/ACL von Hand), Gäste auf Token-Maschinen, Push/Chat für Gäste.
+Offen nach dem Deploy: Einrichtung auf dem echten Server, Claude-Anmeldung des Gastes, Datei-ACL bei
+Dateien, die ein Projekt-Container neu anlegt.
 
 ## Bug-Hunt 22.10.2026 (Stand 268e28e)
 

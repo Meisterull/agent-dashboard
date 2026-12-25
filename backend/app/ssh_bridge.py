@@ -256,6 +256,28 @@ async def _pump(sess: _Session) -> None:
         await _kill(sess)
 
 
+async def trenne_clients(agent_name: str) -> int:
+    """Alle Browser einer Verbindung abhängen (Code 4401 = neu anmelden),
+    die Sitzungen selbst laufen weiter — Gast abgeschaltet oder Passwort
+    geändert (app/benutzer.py): ein offener Socket prüft das Cookie nie
+    wieder, ohne das hier bliebe er offen."""
+    n = 0
+    for sess in list(_sessions.values()):
+        if sess.agent != agent_name or sess.closed or sess.ws is None:
+            continue
+        ws, sess.ws = sess.ws, None
+        sess.detached_at = time.time()
+        if sess.expire_task:
+            sess.expire_task.cancel()
+        sess.expire_task = asyncio.create_task(_expire_later(sess))
+        try:
+            await ws.close(code=4401)
+        except Exception:
+            pass
+        n += 1
+    return n
+
+
 async def kill_session(agent_name: str, sid: str) -> bool:
     """Explizites Beenden aus dem UI (DELETE /api/ssh/{name}/session)."""
     sess = _sessions.get(f"{agent_name}:{sid}")

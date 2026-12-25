@@ -16,6 +16,7 @@ import { WachhaltenEinstellung } from "./Wachhalten";
 import MeldungenEinstellungen from "./MeldungenEinstellungen";
 import LeitstandEinstellung from "./LeitstandEinstellung";
 import KontenEinstellung from "./KontenEinstellung";
+import BenutzerEinstellung from "./BenutzerEinstellung";
 
 // Das Orchestrator-Modell (`orch_model`) wird bewusst HIER umgeschaltet und
 // nicht im Chat-Kopf: der ist mobil schon voll (Titel + Verlauf-Auswahl +
@@ -212,6 +213,8 @@ export default function Settings({ onClose, fenster = [], versteckt, onFensterUm
           <LeitstandEinstellung />
 
           <KontenEinstellung />
+
+          <BenutzerEinstellung />
 
           <label className="block">
             <span className="mb-1 block font-medium text-slate-600 dark:text-slate-300">
