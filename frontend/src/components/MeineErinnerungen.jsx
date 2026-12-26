@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getMenschErinnerungen, loescheErinnerung, menschErinnerungAktion } from "../api";
 import { bestaetigen, melden, nachfragen } from "./Dialog";
 import Modal from "./Modal";
@@ -179,6 +179,42 @@ function Liste({ onClose, onAenderung }) {
   );
 }
 
+// Eingeklappt keine eigene Zeile mehr (26.12.2026): am Handy kosteten
+// Rückfrage- und Erinnerungszeile zusammen ~80 px über dem Terminal. Dann
+// steht nur ein Abzeichen „⏰ n“ in der Kopfleiste; ein Tipp klappt auf.
+// Banner und Abzeichen teilen sich diesen kleinen Stand.
+let stand = { anzahl: 0, zu: true, umschalten: () => {} };
+const hoerer = new Set();
+function setzeStand(neu) {
+  if (Object.keys(neu).every((k) => stand[k] === neu[k])) return;
+  stand = { ...stand, ...neu };
+  hoerer.forEach((f) => f());
+}
+const abonnieren = (f) => {
+  hoerer.add(f);
+  return () => hoerer.delete(f);
+};
+
+export function ErinnerungenAbzeichen() {
+  const s = useSyncExternalStore(abonnieren, () => stand);
+  if (!s.anzahl) return null;
+  return (
+    <button
+      onClick={s.umschalten}
+      aria-expanded={!s.zu}
+      data-erinnerungen-umschalten
+      title={s.zu ? t("Erinnerungen aufklappen") : t("Erinnerungen einklappen")}
+      className={`rounded border px-2 py-1 font-semibold ${
+        s.zu
+          ? "border-amber-400 bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-300"
+          : "border-amber-500 bg-amber-500 text-white dark:border-amber-600 dark:bg-amber-600"
+      }`}
+    >
+      ⏰ {s.anzahl}
+    </button>
+  );
+}
+
 export default function ErinnerungenBanner({ onNew }) {
   const [faellig, setFaellig] = useState([]);
   const [zu, umschalten] = useBannerKlappe("erinnerungen");
@@ -225,10 +261,15 @@ export default function ErinnerungenBanner({ onNew }) {
         laden();
       });
 
+  useEffect(() => {
+    setzeStand({ anzahl: faellig.length, zu, umschalten });
+  });
+  useEffect(() => () => setzeStand({ anzahl: 0 }), []);
+
   const knopf = "rounded px-3 py-1 text-sm font-medium";
   return (
     <>
-      {faellig.length > 0 && (
+      {faellig.length > 0 && !zu && (
         <div
           data-erinnerungen-banner={zu ? "zu" : "auf"}
           className="shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-1.5 dark:border-amber-800 dark:bg-amber-950"
@@ -238,7 +279,7 @@ export default function ErinnerungenBanner({ onNew }) {
               onClick={umschalten}
               aria-expanded={!zu}
               title={zu ? t("Erinnerungen aufklappen") : t("Erinnerungen einklappen")}
-              data-erinnerungen-umschalten
+              data-erinnerungen-einklappen
               className="flex min-h-[28px] min-w-0 flex-1 items-center gap-1.5 text-left"
             >
               <span className="shrink-0">{zu ? "▸" : "▾"}</span>

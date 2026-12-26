@@ -93,13 +93,18 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.setViewport({ width: 390, height: 780, hasTouch: true, isMobile: true });
   await page.evaluate(() => localStorage.clear());
   await page.goto(ZIEL + "&viele", { waitUntil: "networkidle0" });
-  await page.waitForSelector("[data-erinnerungen-banner]");
-  const banner = () => page.$eval("[data-erinnerungen-banner]", (b) => ({
-    zustand: b.dataset.erinnerungenBanner, h: Math.round(b.getBoundingClientRect().height), text: b.innerText }));
+  await page.waitForSelector("[data-erinnerungen-umschalten]");
+  // eingeklappt (26.12.2026): keine eigene Zeile, nur „⏰ n“ in der Kopfleiste
+  const banner = () => page.evaluate(() => {
+    const b = document.querySelector("[data-erinnerungen-banner]");
+    return b ? { zustand: b.dataset.erinnerungenBanner, h: Math.round(b.getBoundingClientRect().height), text: b.innerText }
+      : { zustand: "zu", h: 0, text: "" };
+  });
   let b = await banner();
   pruefe("am Handy ohne Eintrag eingeklappt", b.zustand === "zu", b.zustand);
-  pruefe("eingeklappt eine Zeile hoch (≤ 48 px)", b.h <= 48, b.h);
-  pruefe("…mit Zahl und Anfang der ersten", /Erinnerungen für dich \(8\)/.test(b.text) && b.text.includes("Zählerstand"), b.text);
+  pruefe("eingeklappt keine eigene Zeile", b.h === 0, b.h);
+  const abz = await page.$eval("[data-erinnerungen-umschalten]", (x) => x.textContent.trim());
+  pruefe("…Abzeichen mit Zahl (⏰ 8)", abz === "⏰ 8", abz);
   pruefe("…ohne Knöpfe", !(await page.$$eval("button", (bs) => bs.some((x) => x.textContent.includes("Erledigt")))));
   await page.tap("[data-erinnerungen-umschalten]");
   await warte(150);
@@ -110,10 +115,16 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   pruefe("…und scrollt in sich", scrollt);
   await page.reload({ waitUntil: "networkidle0" });
   await page.waitForSelector("[data-erinnerungen-banner]");
+  pruefe("aufgeklappt: Kopf mit Zahl", (await banner()).text.includes("Erinnerungen für dich (8)"));
   pruefe("Zustand je Gerät gemerkt (nach Neuladen auf)", (await banner()).zustand === "auf");
   await page.tap("[data-erinnerungen-umschalten]");
   await warte(100);
-  pruefe("wieder zu", (await banner()).zustand === "zu");
+  pruefe("wieder zu (Abzeichen)", (await banner()).zustand === "zu");
+  await page.tap("[data-erinnerungen-umschalten]");
+  await warte(100);
+  await page.tap("[data-erinnerungen-einklappen]");
+  await warte(100);
+  pruefe("Kopf im Banner klappt auch zu", (await banner()).zustand === "zu");
 
   pruefe("keine Fehler in der Konsole", fehlerImLog.length === 0, fehlerImLog.join(" | "));
   await browser.close();

@@ -29,13 +29,16 @@ const BANNER = ["rueckfragen", "freigaben", "erinnerungen"];
     const out = {};
     for (const n of namen) {
       const b = document.querySelector(`[data-${n}-banner]`);
-      out[n] = b ? { zustand: b.getAttribute(`data-${n}-banner`), h: Math.round(b.getBoundingClientRect().height) } : null;
+      out[n] = b ? { zustand: b.getAttribute(`data-${n}-banner`), h: Math.round(b.getBoundingClientRect().height) }
+        // Erinnerungen eingeklappt (26.12.2026): keine Zeile, nur „⏰ n“ in der Kopfleiste
+        : n === "erinnerungen" && document.querySelector("[data-erinnerungen-umschalten]") ? { zustand: "zu", h: 0 } : null;
     }
     out.chat = Math.round(document.querySelector("[data-arbeitsflaeche]").getBoundingClientRect().height);
     return out;
   }, BANNER);
   const bereit = async () => {
-    await page.waitForFunction((namen) => namen.every((n) => document.querySelector(`[data-${n}-banner]`)), { timeout: 8000 }, BANNER);
+    await page.waitForFunction((namen) => namen.every((n) => document.querySelector(`[data-${n}-banner]`)
+      || (n === "erinnerungen" && document.querySelector("[data-erinnerungen-umschalten]"))), { timeout: 8000 }, BANNER);
     await warte(100);
   };
 
@@ -49,6 +52,8 @@ const BANNER = ["rueckfragen", "freigaben", "erinnerungen"];
   pruefe("alle drei eingeklappt", BANNER.every((n) => l[n].zustand === "zu"), l);
   pruefe("je eine Zeile (≤ 48 px)", BANNER.every((n) => l[n].h <= 48), l);
   pruefe("Chat behält den größten Teil (≥ 60 %)", l.chat >= 780 * 0.6, l);
+  pruefe("Erinnerungen eingeklappt ohne eigene Zeile, Abzeichen ⏰ 4", l.erinnerungen.h === 0
+    && (await page.$eval("[data-erinnerungen-umschalten]", (b) => b.textContent.trim())) === "⏰ 4", l);
   pruefe("kein waagerechtes Scrollen", !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)));
 
   // Rückfragen aufklappen, Entwurf tippen, zu- und wieder aufklappen

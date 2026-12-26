@@ -2,6 +2,7 @@ import { t } from "../sprache";
 import FensterMenue from "./FensterAuswahl";
 import { WachhaltenKnopf } from "./Wachhalten";
 import { LagebildKnopf } from "./Lagebild";
+import { ErinnerungenAbzeichen } from "./MeineErinnerungen";
 
 export default function TopBar({
   sessionId,
@@ -20,10 +21,11 @@ export default function TopBar({
   // pt-[max(…)] hält sie unter Notch/Statusleiste (viewport-fit=cover).
   return (
     <header className="flex items-center justify-between border-b bg-white px-3 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] sm:px-4 dark:border-slate-700 dark:bg-slate-900">
-      <h1 className="font-semibold text-slate-800 dark:text-slate-100">
+      {/* Titel gibt nach, wenn die Knöpfe (⏰-Abzeichen dazu) den Platz brauchen */}
+      <h1 className="mr-2 min-w-0 truncate font-semibold text-slate-800 dark:text-slate-100">
         agent-dashboard
       </h1>
-      <div className="flex items-center gap-2 text-xs text-slate-500 sm:gap-3 dark:text-slate-400">
+      <div className="flex shrink-0 items-center gap-2 text-xs text-slate-500 sm:gap-3 dark:text-slate-400">
         <span className="hidden sm:inline">{sessionId ? t("Session {0}…", sessionId.slice(0, 8)) : t("neue Session")}</span>
         <button
           onClick={onToggleViewMode}
@@ -57,6 +59,7 @@ export default function TopBar({
         {fenster.length > 1 && (
           <FensterMenue fenster={fenster} versteckt={versteckt} onUmschalten={onFensterUmschalten} />
         )}
+        <ErinnerungenAbzeichen />
         <LagebildKnopf />
         <WachhaltenKnopf />
         <button

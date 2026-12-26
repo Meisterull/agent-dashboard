@@ -54,7 +54,7 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.reload({ waitUntil: "networkidle0" });
   await warte(200);
   let z = await zustand(page);
-  pruefe("Standard am Touch-Gerät: an (🔆)", z.knopf === "🔆" && z.gedrueckt === "true", JSON.stringify(z));
+  pruefe("Standard am Touch-Gerät: an (👁)", z.knopf === "👁" && z.gedrueckt === "true", JSON.stringify(z));
   pruefe("Sperre beim Start angefordert", z.angefordert === 1, `angefordert=${z.angefordert}`);
   pruefe("Haken in den Einstellungen gesetzt", z.haken === true);
 
@@ -74,12 +74,12 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.click("[data-einstellung-wachhalten] input[type=checkbox]");
   await warte(100);
   z = await zustand(page);
-  pruefe("Haken in den Einstellungen → an, Knopf folgt", z.knopf === "🔆" && z.angefordert === 1, JSON.stringify(z));
+  pruefe("Haken in den Einstellungen → an, Knopf folgt", z.knopf === "👁" && z.angefordert === 1, JSON.stringify(z));
 
   await page.evaluate(() => window.__sichtbar(false));
   await warte(100);
   z = await zustand(page);
-  pruefe("verborgen → Browser gibt frei, Wahl bleibt an", z.frei === 1 && z.knopf === "🔆" && z.gespeichert === "an", JSON.stringify(z));
+  pruefe("verborgen → Browser gibt frei, Wahl bleibt an", z.frei === 1 && z.knopf === "👁" && z.gespeichert === "an", JSON.stringify(z));
   await page.evaluate(() => window.__sichtbar(true));
   await warte(100);
   z = await zustand(page);
@@ -114,7 +114,7 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.tap("body");
   await warte(150);
   z = await zustand(page);
-  pruefe("nächster Tipp versucht es erneut → 🔆", z.knopf === "🔆" && z.angefordert === 1, JSON.stringify(z));
+  pruefe("nächster Tipp versucht es erneut → 👁", z.knopf === "👁" && z.angefordert === 1, JSON.stringify(z));
   await page.close();
 
   console.log("PC (ohne Touch):");

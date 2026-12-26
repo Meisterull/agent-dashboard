@@ -183,7 +183,10 @@ export default function QuestionsBanner({ refreshKey, onAnswered, onNew }) {
 
   const meine = questions.filter((q) => q.fuer_mensch);
   const fremde = questions.filter((q) => !q.fuer_mensch);
-  if (questions.length === 0) return null;
+  // Nur Fragen zwischen Agenten → keine eigene Zeile (26.12.2026): „Keine
+  // Rückfrage an dich" kostete am Handy eine ganze Zeile für nichts. Die
+  // fremden erscheinen weiter unter den eigenen, sobald es eine gibt.
+  if (meine.length === 0) return null;
 
   return (
     <div
@@ -199,7 +202,7 @@ export default function QuestionsBanner({ refreshKey, onAnswered, onNew }) {
       >
         <span className="shrink-0">{zu ? "▸" : "▾"}</span>
         <span className="shrink-0">
-          {meine.length > 0 ? t("Offene Rückfragen ({0})", meine.length) : t("Keine Rückfrage an dich")}
+          {t("Offene Rückfragen ({0})", meine.length)}
         </span>
         {offline && (
           <span

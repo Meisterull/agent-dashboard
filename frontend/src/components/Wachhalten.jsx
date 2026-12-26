@@ -19,7 +19,8 @@ function titel(z) {
   return t("Bildschirm bleibt an, solange das Dashboard offen ist — tippen zum Ausschalten");
 }
 
-// Knopf in der TopBar: 🔆 = wach, 💤 = darf ausgehen.
+// Knopf in der TopBar: 👁 = wach, 💤 = darf ausgehen (bis 26.12.2026 🔆 —
+// neben ☀️ für das Farbschema zum Verwechseln ähnlich).
 export function WachhaltenKnopf() {
   const z = useWachhalten();
   if (!unterstuetzt()) return null;
@@ -36,7 +37,7 @@ export function WachhaltenKnopf() {
           : "border-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800")
       }
     >
-      {z.an ? (z.fehler ? "⚠️" : "🔆") : "💤"}
+      {z.an ? (z.fehler ? "⚠️" : "👁") : "💤"}
     </button>
   );
 }

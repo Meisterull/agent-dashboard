@@ -430,7 +430,11 @@ export default function App() {
           <button
             key={id}
             onClick={() => switchTab(id)}
-            className={`-mt-px flex-1 border-t-2 py-2.5 text-sm ${
+            title={label}
+            // Eine Zeile je Knopf (26.12.2026): lange Fensternamen brachen am
+            // Handy auf drei Zeilen um und machten die ganze Leiste hoch —
+            // jetzt gekürzt mit „…“, die Leiste wischt bei Bedarf quer.
+            className={`-mt-px max-w-[11rem] flex-auto shrink-0 truncate whitespace-nowrap border-t-2 px-3 py-2.5 text-sm ${
               tab === id
                 ? "border-sky-500 font-semibold text-sky-600 dark:text-sky-400"
                 : "border-transparent text-slate-500 dark:text-slate-400"

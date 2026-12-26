@@ -1115,7 +1115,11 @@ einzeln (`_gzip_zeilen`); 18 ungeprüfte Verdachte mit Bewertung 3 stehen im Ber
 - **Banner + Tab-Leiste am Handy** (19.12.2026): Rückfragen/Freigaben/Erinnerungen über
   `bannerKlappe.js` einklappbar (je Banner + Gerät `ui.bannerZu.<name>`, am Handy ohne Eintrag
   zu), aufgeklappt `BANNER_LISTE` = höchstens 35vh. Eingeklappt mit `hidden`, nie aushängen —
-  das Rückfragen-Banner hält Antwort-Entwürfe in ungesteuerten Inputs. SSH-Tab-Leiste unter md
+  das Rückfragen-Banner hält Antwort-Entwürfe in ungesteuerten Inputs. Seit 26.12.2026: Rückfragen-Banner nur
+  bei Fragen AN den Menschen (Fragen zwischen Agenten erscheinen nur darunter); Erinnerungen
+  eingeklappt ohne eigene Zeile — Abzeichen `ErinnerungenAbzeichen` „⏰ n“ in der TopBar (gemeinsamer
+  Stand in MeineErinnerungen.jsx). Untere Tab-Leiste: ein Knopf = eine Zeile, lange Namen mit „…“.
+  Wachhalten-Knopf 👁/💤 (vorher 🔆, zu nah an ☀️). SSH-Tab-Leiste unter md
   eine wischbare Zeile, ⇄ × ⏻ nur am aktiven Tab; ⏻/⧉ als SVG (fehlen in Android-Schriften —
   die Leiste ist HTML ohne Terminal-Schrift). Das Konto-Abzeichen (F14) steht im Tab
   (`ProjektKonto` meldet per `onKonto`), über dem Terminal nur Fehler/Abweichung.

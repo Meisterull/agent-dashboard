@@ -61,7 +61,6 @@ export default {
   "Ohne Antwort schließen — der wartende Task scheitert mit Klartext":
     "Close without an answer — the waiting task fails with a plain-text reason",
   "Offene Rückfragen ({0})": "Open questions ({0})",
-  "Keine Rückfrage an dich": "No question for you",
   "Letzte Aktualisierung fehlgeschlagen — angezeigt wird der letzte bekannte Stand.":
     "Last update failed — showing the last known state.",
   "Verbindung gestört": "Connection disrupted",

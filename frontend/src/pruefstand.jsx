@@ -49,7 +49,7 @@ import { starteWachhalten } from "./wachhalten";
 import { ausDrop } from "./ordnerUpload";
 import { uploadEingang } from "./api";
 import { DialogHost } from "./components/Dialog";
-import ErinnerungenBanner from "./components/MeineErinnerungen";
+import ErinnerungenBanner, { ErinnerungenAbzeichen } from "./components/MeineErinnerungen";
 import QuestionsBanner from "./components/QuestionsBanner";
 import FreigabenBanner from "./components/FreigabenBanner";
 import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fensterSichtbar";
@@ -1077,6 +1077,7 @@ if (welches === "terminal") {
     <div className="flex h-dvh flex-col">
       <QuestionsBanner refreshKey={0} />
       <FreigabenBanner />
+      <div className="flex justify-end p-1 text-xs"><ErinnerungenAbzeichen /></div>
       <ErinnerungenBanner />
       <div data-arbeitsflaeche className="min-h-0 flex-1 p-4 text-sm text-slate-400">Chat</div>
       <DialogHost />
@@ -1119,6 +1120,7 @@ if (welches === "terminal") {
   };
   createRoot(document.getElementById("root")).render(
     <div className="flex h-dvh flex-col">
+      <div className="flex justify-end p-1 text-xs"><ErinnerungenAbzeichen /></div>
       <ErinnerungenBanner onNew={() => (window.__neu = (window.__neu || 0) + 1)} />
       <div className="flex-1 p-4 text-sm text-slate-400">Arbeitsfläche</div>
       <DialogHost />
