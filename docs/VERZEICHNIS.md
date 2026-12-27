@@ -116,6 +116,10 @@ backend/
                            (PUT /api/projekte/<verbindung>, Dialog „+" → Projekte);
                            sid "p:<name>" → ssh_bridge startet die tmux-Zeile
                            (posix_startkommando) statt der Shell; s. Gotchas
+    projektstatus.py       Status der Projekt-Terminals (27.12.2026): alle 10 s je Maschine ein
+                           SSH-Befehl (tmux capture-pane) → arbeitet/wartet/frei/aus; Push bei
+                           „wartet“ und „fertig“ (> 2 min), nicht für sichtbare Terminals;
+                           GET /api/projektstatus, POST …/sichtbar (s. CHRONIK)
     mcp_tunnel.py          Reverse-SSH-Tunnel: MCP-Server auf die Agenten-PCs
                            (supervisord `mcp-tunnel`, Gate MCP_TUNNEL_ENABLED)
     benutzer.py            Gast-Benutzer (25.12.2026): Name+Passwort (scrypt), Freigaben je Projekt,
@@ -129,6 +133,12 @@ backend/
   requirements.txt
 frontend/                  React 18 + Vite 6 + Tailwind v4 (komplettes Dashboard)
   src/App.jsx              Layout; src/api.js fetch-Helfer; src/components/*.jsx
+  src/projektStatus.js     Status-Abruf (5 s, ein Stand fürs ganze Dashboard), wartende(), Farben;
+                           components/ProjektWaehler.jsx = Liste „Wartet auf dich“ + Projekte (27.12.2026)
+  src/schnellbefehle.js    ⚡ Vorgabe + Tasten-Folgen; components/Schnellbefehle.jsx (Liste),
+                           SchnellbefehleEinstellung.jsx (Setting `schnellbefehle`, `projektstatus.push`)
+  src/teilen.js            Teilen aus anderen Apps: Cache „geteilt“ lesen/leeren, Text fürs Terminal
+                           vormerken; components/TeilenDialog.jsx (Ziel wählen); public/sw.js parkt
   src/sprache.js           Oberfläche zweisprachig (de/en), ohne i18n-Paket:
                            t("Deutscher Text") — Deutsch IST der Schlüssel,
                            Englisch aus sprache/woerter_*.js (fehlender Eintrag
@@ -192,4 +202,80 @@ skills/<name>/SKILL.md     Claude-Code-Skills FÜR DIE AGENTEN (im Image unter
                            MCP-Tool-Signaturen), den Skill mitziehen.
 agents/<name>.md           Subagenten-Bibliothek (#78), im Image unter /app/agents
 Dockerfile · docker-compose.yml · entrypoint.sh · supervisord.conf · nginx/
+```
+
+## Tests je Datei (aus CLAUDE.md verschoben am 27.12.2026)
+
+```bash
+cd frontend && npm run build                   # erzeugt dist/ (nginx liefert es aus)
+cd frontend && node tests/test_layout.mjs      # Fensteranordnung, rein rechnerisch (kein Browser)
+cd frontend && node tests/test_terminalfenster.mjs  # Terminal-Fenster verdoppeln: Tab-Zuordnung, Nebeneinander
+cd frontend && node tests/test_woerter.mjs     # Wörterbuch-Konsistenz (Duplikate, Platzhalter)
+cd frontend && node tests/test_verbindung.mjs  # Terminal: Herzschlag, Eingabe-Warteschlange, Zwergen-Maße
+cd frontend && node tests/test_eingabe.mjs     # Terminal: Textvergleich für Wortvorschläge der Bildschirmtastatur
+cd frontend && node tests/test_kopie.mjs       # Terminal: kopierte Auswahl aufräumen (Leerzeichen, umbrochene Links/Befehle)
+cd frontend && node tests/test_fassung.mjs     # Hinweis „Neue Fassung — neu laden" nach einem Deploy
+cd frontend && node tests/test_schrift.mjs     # Terminal-Schrift: Mindestspalten am Handy (rein rechnerisch)
+cd frontend && node tests/test_tastatur.mjs    # Tastatur ohne Größenänderung: Versatz-Rechnung
+cd frontend && node tests/test_absatz.mjs      # Langer Druck: Zeile/Absatz unter dem Finger
+cd frontend && node tests/test_fenstersichtbar.mjs  # Fenster ein-/ausblenden (#50): Sichtbarkeit, Ersatz-Tab, letztes bleibt
+cd frontend && node tests/test_maus.mjs            # Terminal-Maus (#68): Abfänger gegen ein nachgebautes xterm
+cd frontend && node tests/test_rollentext.mjs      # Rollen-Dialog (#72): effort-Zeile im Frontmatter lesen/setzen
+cd frontend && node tests/test_kennung.mjs         # „Was läuft" (#75): Kennung Modell · Stufe, soll/ist
+cd frontend && node tests/test_bughunt.mjs         # Bug-Hunt Runde 2: Strg+ß, Sprachabgleich im Privatmodus, fittenOhneSprung
+cd frontend && node tests/test_schwung.mjs         # Terminal: Schwung nach dem Wischen (Messen, Auslaufen, bildratenunabhängig)
+cd frontend && node tests/test_menuelage.mjs       # Projektliste (📁) bleibt am Handy im Bild, nach oben bei wenig Platz
+cd frontend && node tests/test_link.mjs            # Links im Terminal finden, auch über von Claude Code umbrochene Zeilen
+# Im echten Browser (Prüfstand ohne Backend/Login, ?panel=… wählt den Teil) —
+# Aufruf steht im Kopf der Testdatei; Handy-Format + Touch-Emulation:
+#   tests/test_workspace_browser.cjs  Fensteranordnung (#24)
+#   tests/test_terminalfenster_browser.cjs  Terminal verdoppeln (◫/⇄/✕, ?panel=terminalfenster; &viele = 19 Projekte
+#                                     im Projekt-Wähler am Handy, „Wartet auf dich“, Status-Punkte, Sichtbar-Meldung)
+#   tests/test_agents_browser.cjs     Agenten-Panel: Nachrichten (#33)
+#   tests/test_terminal_browser.cjs   Terminal wischen/Größenwechsel (#35), Wortvorschläge
+#   tests/test_keybar_browser.cjs     Tastenleiste: Hauptzeile passt aufs Handy, „⋯“-Zeile wischbar
+#   tests/test_leisten_browser.cjs    Kopfleiste ☰/⏳, Teilen-Dialog (?panel=leisten), ⚡ + Strg+Leertaste (?panel=link)
+#   tests/test_dateien_browser.cjs    Datei-Panel: Austausch-Ordner (📥/📤)
+#   tests/test_schrift_browser.cjs    Terminal-Schrift geladen, Unicode 11, ≥ 50 Spalten (?panel=schrift)
+#   tests/test_tastatur_browser.cjs   Tastatur auf/zu: Zeilen bleiben, Cursor sichtbar (?panel=tastatur, ?roh = Gegenprobe)
+#   tests/test_langdruck_browser.cjs  Langer Druck → Zeile/Absatz, Tipp/Wisch lösen nicht aus (?panel=langdruck)
+#   tests/test_link_browser.cjs       Links im Terminal: Tipp → Menü (öffnen/kopieren), PC-Klick; echtes Terminal.jsx (?panel=link, &maus)
+#   tests/test_lagebild_browser.cjs   Lagebild-Dialog: Stand, unterwegs abhaken, Vorschläge, Freischalten, Vorhaben, Lauf (?panel=lagebild)
+#   tests/test_gast_browser.cjs       Gast-Ansicht + Benutzer-Verwaltung (?panel=gast, ?panel=benutzer)
+#   tests/test_fenster_browser.cjs    Fenster ein-/ausblenden (#50): Platz frei, kein Remount, Neuladen, Ansicht (?panel=fenster)
+#   tests/test_container_browser.cjs  Container-Fenster (#49): Karten, Knöpfe je Zustand, Shell-Ereignis, Logs, Dateien (?panel=container)
+#   tests/test_maus_browser.cjs       Maus für App/Markieren (#68) gegen echtes xterm, Hinweis-Stufen, Finger (?panel=maus)
+#   tests/test_erinnerungen_browser.cjs  Erinnerungen an den Menschen (#70): Banner, Liste, Verschieben (?panel=erinnerungen; &viele = am Handy eingeklappt/gedeckelt)
+#   tests/test_banner_browser.cjs        Rückfragen/Freigaben/Erinnerungen: am Handy eingeklappt, gedeckelt, Entwurf bleibt (?panel=banner)
+#   tests/test_einstellungen_browser.cjs Agent bearbeiten (#73/#74/#75/#78): Felder, Herkunft, Verlauf (?panel=agenten)
+#   tests/test_gesundheit_browser.cjs    Gesundheits-Übersicht (#77): Ampeln, eine Abfrage, Update-Knopf (?panel=agenten)
+#   tests/test_einrichtung_browser.cjs   Einrichtungs-Assistent (#79): sechs Schritte, Token-Weg, geänderter Host-Key (?panel=einrichtung)
+#   tests/test_chat_browser.cjs          Chat (#80 A): Modell + Reasoning je Unterhaltung, Angabe an jeder Antwort (?panel=chat)
+#   tests/test_leitstand_browser.cjs     Leitstand im Chat (#80 B): Wer antwortet, Freigabe, Zustellung (?panel=chat&leitstand=1)
+#   tests/test_ordner_browser.cjs        Ordner hochladen (#84): Drop mit Ordnern, Konflikt-Rückfrage, Chat, Eingang, iOS (?panel=ordner)
+#   tests/test_wachhalten_browser.cjs    Bildschirm wachhalten: Standard je Gerät, Sichtbarkeit, Ablehnung (?panel=wachhalten)
+#   (test_gesundheit_browser.cjs prüft auch die Claude-Sitzungen + „Frische Sitzung“ (#82),
+#    test_einstellungen_browser.cjs den Abschnitt „Handbetrieb“ (#81))
+
+# Backend (braucht: pip install -r backend/requirements.txt + ANTHROPIC_API_KEY)
+cd backend && python -m mcp_server             # Tools, :9000
+cd backend && uvicorn main:app --host 127.0.0.1 --port 5000
+cd backend && python orchestrator.py           # CLI-Chat statt Web
+
+# Vertical Slice ohne LLM (nur Standardlib, läuft überall)
+python scripts/agent_watcher.py --agent frontend --root /tmp/mb/mailboxes --dry-run --once
+
+# Tests: alles Standardlib, läuft auf dem Host wie im Container
+cd backend && python -m tests.run_alle             # alle Module (je eigener Prozess)
+cd backend && python -m tests.test_mcp_tools       # einzelnes Modul
+cd backend && python -m tests.test_projekte        # Projekt-Terminals: YAML, tmux-Zeile, Brücke
+cd backend && python -m tests.test_projektstatus   # Status je Projekt: echte Bildschirme (daten_status/), Wächter-Regeln, echtes tmux
+cd backend && python -m tests.test_container       # Container-Fenster: Parser, Prüfungen, sudo-Rückfall, Shell-sid
+cd backend && python -m tests.test_issues_52_65    # Issues #52–#65 (Freigaben, Geheimnisse, Vorgänge, Kosten …)
+cd backend && python -m tests.test_issue_67        # Zustellung in die Terminal-Sitzung (echte Bildschirm-Aufnahmen)
+cd backend && python -m tests.test_issue_67_tmux   # dasselbe im Prüfstand: echtes tmux + nachgebautes Claude Code
+cd backend && python -m tests.test_issues_69_76    # Issues #69–#76 (Pflege, Tagesbilanz, Erinnerungen an den Menschen, Effort, Kostendeckel)
+cd backend && python -m tests.test_issues_73_80    # Issues #73–#80 (Einstellungen, Profil, Subagenten, Gesundheit, Verbrauchsmeldung, Assistent, Chat-Wahl)
+cd backend && python -m tests.test_leitstand       # Leitstand (#80 B): Kanal, Tunnel, Befehlszeile, Brücke, Post-Zustellung
+cd backend && python -m tests.test_issue_84        # Ordner hochladen: Pfadprüfung, Unterordner, behalten, Remote/Windows, Zustellen
 ```

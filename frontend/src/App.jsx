@@ -1,6 +1,7 @@
 import { lsGet, lsSet } from "./speicher";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import TopBar from "./components/TopBar";
+import TeilenDialog from "./components/TeilenDialog";
 import QuestionsBanner from "./components/QuestionsBanner";
 import FreigabenBanner from "./components/FreigabenBanner";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
@@ -296,6 +297,13 @@ export default function App() {
       navigator.serviceWorker.removeEventListener("message", onNachricht);
   }, []);
 
+  const [mehrUnten, setMehrUnten] = useState(false);
+  useEffect(() => {
+    if (!mehrUnten) return undefined;
+    const weg = (e) => !e.target.closest?.("[data-unten-mehr],[data-unten-mehr-liste]") && setMehrUnten(false);
+    document.addEventListener("pointerdown", weg, true);
+    return () => document.removeEventListener("pointerdown", weg, true);
+  }, [mehrUnten]);
   const switchTab = (t) => {
     // Sprung von außen (Push) auf ein ausgeblendetes Fenster: wieder zeigen,
     // sonst landete der Tipp auf der Benachrichtigung im Leeren.
@@ -312,7 +320,12 @@ export default function App() {
   useEffect(() => {
     const on = () => switchTabRef.current("terminal");
     window.addEventListener("terminal:oeffnen", on);
-    return () => window.removeEventListener("terminal:oeffnen", on);
+    // ⏳-Abzeichen (27.12.2026): Projekt-Wähler im Terminal-Fenster
+    window.addEventListener("projekte:waehler", on);
+    return () => {
+      window.removeEventListener("terminal:oeffnen", on);
+      window.removeEventListener("projekte:waehler", on);
+    };
   }, []);
 
   if (rolle === false) return <Login onSuccess={pruefeAnmeldung} />;
@@ -333,6 +346,7 @@ export default function App() {
 
   return (
     <div className="flex h-[var(--app-h,100dvh)] flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <TeilenDialog />
       <TopBar
         sessionId={sessionId}
         onOpenSettings={() => setShowSettings(true)}
@@ -422,27 +436,77 @@ export default function App() {
           pb-[env(…)] hält die Knöpfe aus der Gesten-Zone am unteren
           Geräterand (viewport-fit=cover zeichnet bis in die Rundungen). */}
       <nav
-        className={`flex shrink-0 overflow-x-auto border-t bg-white pb-[env(safe-area-inset-bottom)] dark:border-slate-700 dark:bg-slate-900 ${
+        className={`flex shrink-0 border-t bg-white pb-[env(safe-area-inset-bottom)] dark:border-slate-700 dark:bg-slate-900 ${
           viewMode === "windows" ? "md:hidden" : ""
         }`}
       >
-        {alleTabs.filter(([id]) => sichtbar.includes(id)).map(([id, label]) => (
-          <button
-            key={id}
-            onClick={() => switchTab(id)}
-            title={label}
-            // Eine Zeile je Knopf (26.12.2026): lange Fensternamen brachen am
-            // Handy auf drei Zeilen um und machten die ganze Leiste hoch —
-            // jetzt gekürzt mit „…“, die Leiste wischt bei Bedarf quer.
-            className={`-mt-px max-w-[11rem] flex-auto shrink-0 truncate whitespace-nowrap border-t-2 px-3 py-2.5 text-sm ${
-              tab === id
-                ? "border-sky-500 font-semibold text-sky-600 dark:text-sky-400"
-                : "border-transparent text-slate-500 dark:text-slate-400"
-            } ${attention[id] ? "attention-blink" : ""}`}
-          >
-            {label}
-          </button>
-        ))}
+        {(() => {
+          // Aufgeräumt (27.12.2026): die vier Hauptfenster als Knöpfe, alles
+          // andere (Container, externe Fenster, weitere Terminals) unter „⋯“.
+          const knopf = (id, label, extra = "") => (
+            <button
+              key={id}
+              onClick={() => switchTab(id)}
+              title={label}
+              data-unten={id}
+              // Eine Zeile je Knopf (26.12.2026), lange Namen mit „…“
+              className={`-mt-px min-w-0 flex-1 truncate whitespace-nowrap border-t-2 px-2 py-2.5 text-sm ${
+                tab === id
+                  ? "border-sky-500 font-semibold text-sky-600 dark:text-sky-400"
+                  : "border-transparent text-slate-500 dark:text-slate-400"
+              } ${attention[id] ? "attention-blink" : ""} ${extra}`}
+            >
+              {label}
+            </button>
+          );
+          const zeigbar = alleTabs.filter(([id]) => sichtbar.includes(id));
+          const haupt = zeigbar.filter(([id]) => TABS.some(([h]) => h === id));
+          const rest = zeigbar.filter(([id]) => !TABS.some(([h]) => h === id));
+          const restAktiv = rest.find(([id]) => id === tab);
+          return (
+            <>
+              {haupt.map(([id, label]) => knopf(id, label))}
+              {rest.length > 0 && (
+                <span className="relative flex min-w-0 flex-1">
+                  <button
+                    onClick={() => setMehrUnten((m) => !m)}
+                    data-unten-mehr
+                    aria-expanded={mehrUnten}
+                    className={`-mt-px min-w-0 flex-1 truncate whitespace-nowrap border-t-2 px-2 py-2.5 text-sm ${
+                      restAktiv
+                        ? "border-sky-500 font-semibold text-sky-600 dark:text-sky-400"
+                        : "border-transparent text-slate-500 dark:text-slate-400"
+                    } ${rest.some(([id]) => attention[id]) ? "attention-blink" : ""}`}
+                  >
+                    {restAktiv ? `⋯ ${restAktiv[1]}` : "⋯"}
+                  </button>
+                  {mehrUnten && (
+                    <div
+                      data-unten-mehr-liste
+                      className="absolute bottom-full right-0 z-50 mb-1 w-56 rounded-lg border border-slate-200 bg-white p-1 shadow-xl dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      {rest.map(([id, label]) => (
+                        <button
+                          key={id}
+                          data-unten={id}
+                          onClick={() => {
+                            setMehrUnten(false);
+                            switchTab(id);
+                          }}
+                          className={`block w-full truncate rounded px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-700 ${
+                            tab === id ? "font-semibold text-sky-600 dark:text-sky-400" : "text-slate-700 dark:text-slate-200"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </span>
+              )}
+            </>
+          );
+        })()}
       </nav>
 
       {showSettings && (

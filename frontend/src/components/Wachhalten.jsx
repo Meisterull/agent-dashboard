@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { t } from "../sprache";
 import { EREIGNIS, aktiv, istAn, letzterFehler, setzeAn, unterstuetzt } from "../wachhalten";
 
-function useWachhalten() {
+export function useWachhalten() {
   const lesen = () => ({ an: istAn(), aktiv: aktiv(), fehler: letzterFehler() });
   const [z, setZ] = useState(lesen);
   useEffect(() => {

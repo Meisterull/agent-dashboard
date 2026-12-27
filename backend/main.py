@@ -97,6 +97,7 @@ import os
 import posixpath
 import re
 import stat
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -133,7 +134,7 @@ from app.files import (
 from app.remote_files import RemoteFilesError
 from app import austausch, erinnerungen, freigaben, geheimnisse, liegezeit, zustellung, zwischenspeicher
 from app import pakete, tagesbericht, vorgaenge
-from app import konten
+from app import konten, projektstatus
 from app import config as _config
 from app import container
 from app import agent_einstellungen
@@ -400,6 +401,35 @@ async def _lagebild_schleife() -> None:
 async def _lagebild_start() -> None:
     global _lagebild_task
     _lagebild_task = asyncio.create_task(_lagebild_schleife())
+
+
+@app.on_event("startup")
+async def _projektstatus_start() -> None:
+    global _projektstatus_task
+    _projektstatus_task = asyncio.create_task(projektstatus.schleife())
+
+
+_projektstatus_task = None
+
+
+@app.get("/api/projektstatus")
+async def projektstatus_lesen() -> dict:
+    """Status aller Projekt-Terminals (arbeitet/wartet/frei/aus) aus dem
+    Speicher des Wächters — billig, das Frontend fragt alle paar Sekunden."""
+    return {"status": projektstatus.waechter.ausgabe(),
+            "maschinen": projektstatus.waechter.maschinen, "jetzt": time.time()}
+
+
+class SichtbarIn(BaseModel):
+    verbindung: str
+    projekt: str
+
+
+@app.post("/api/projektstatus/sichtbar")
+async def projektstatus_sichtbar(body: SichtbarIn) -> dict:
+    """Browser zeigt dieses Terminal gerade → keine Push-Meldung dafür."""
+    projektstatus.waechter.melde_sichtbar(body.verbindung[:64], body.projekt[:64])
+    return {"ok": True}
 
 
 @app.on_event("startup")

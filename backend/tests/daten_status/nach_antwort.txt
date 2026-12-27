@@ -1,0 +1,33 @@
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.358[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 · Claude Max[39m
+ [38;5;174m▝▝   ▝▝   [38;5;248m/…/probe[39m
+
+  [38;5;174m✉ [1m[39mYou've got mail [0m[38;5;248m· a letter from the Claude Code[39m
+  [38;5;248mteam ·[39m
+  [4m/letter[0m [38;5;248mto open[39m
+
+[38;5;248m[48;5;236m❯ [38;5;231mBenutze das Werkzeug AskUserQuestion und frag [39m
+  [38;5;231mmich, ob ich Tee oder Kaffee will. Sonst nichts.[39m
+
+[38;5;248m[49m● [39mAnswered Claude's questions:
+  [38;5;248m⎿  · Möchtest du Tee oder Kaffee? → Tee[39m
+
+[38;5;231m● [39mDu hast Tee gewählt.
+
+[38;5;248m✻ Cooked for 2s · done 13:47[39m
+
+[38;5;244m────────────────────────────────────────────────────
+[39m❯ [2mTee, bitte[0m
+[38;5;244m────────────────────────────────────────────────────
+  [33m● Konto 1 [2m[38;5;248m| [0m[32mprobe [2m[38;5;248m| [0m[38;5;248mHaiku 5.5 [2m| [0m[38;5;248mKontext …[39m
+  [38;5;220m⏵⏵ auto mode on [38;5;248m(shift+tab to cycle) · ← 2 agen…[39m
+
+
+
+
+
+
+
+
+
+

@@ -1,7 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { menueLage } from "../menueLage";
-import { getConnections, getProjekte, getSitzungen, getSshSessions, deleteSshSession } from "../api";
+import { getConnections, getProjekte, getSitzungen, getSshSessions, deleteSshSession, meldeSichtbar } from "../api";
+import ProjektWaehler, { StatusPunkt, tabZustand } from "./ProjektWaehler";
+import { useProjektStatus, wartende } from "../projektStatus";
 import { kennung, sitzungFuerProjekt } from "../sitzungKennung";
 import { bestaetigen, melden } from "./Dialog";
 import Terminal from "./Terminal";
@@ -428,6 +430,15 @@ export default function TerminalPanel({ n = 1 }) {
   const active = vorrat.active[n] ?? null;
   const setActive = (key) => aktiviere(n, key);
   const [showManage, setShowManage] = useState(false);
+  const [waehlerAuf, setWaehlerAuf] = useState(false);
+  const status = useProjektStatus();
+  // Abzeichen „n warten“ in der Kopfleiste öffnet den Wähler im ersten Fenster
+  useEffect(() => {
+    if (n !== 1) return;
+    const auf = () => setWaehlerAuf(true);
+    window.addEventListener("projekte:waehler", auf);
+    return () => window.removeEventListener("projekte:waehler", auf);
+  }, [n]);
   // Öffnet jemand ein Terminal von außen (z. B. die Konto-Anmeldung aus dem
   // Assistenten, F14), geht der Verbindungen-Dialog zu — sonst läge er davor
   useEffect(() => {
@@ -443,6 +454,7 @@ export default function TerminalPanel({ n = 1 }) {
   // Am Handy liegt die Leiste in einer wischbaren Zeile: der aktive Tab
   // (samt seinen Knöpfen) wird ins Bild gerollt.
   const leisteRef = useRef(null);
+  const wurzelRef = useRef(null);
   useEffect(() => {
     const tab = leisteRef.current?.querySelector("[data-tab-aktiv]");
     const leiste = leisteRef.current;
@@ -450,6 +462,29 @@ export default function TerminalPanel({ n = 1 }) {
     const l = tab.getBoundingClientRect(), r = leiste.getBoundingClientRect();
     if (l.left < r.left || l.right + 80 > r.right) leiste.scrollLeft += l.left - r.left - 40;
   }, [active, open.length]);
+
+  // Sichtbares Projekt-Terminal melden → dafür kommt kein Push (der Mensch
+  // sieht es ja). Alle 20 s, nur wenn Seite UND Panel wirklich zu sehen sind.
+  useEffect(() => {
+    const tab = open.find((x) => keyOf(x) === active);
+    if (!tab || !istProjektSid(tab.sid)) return;
+    const melde = () => {
+      if (document.hidden || !wurzelRef.current?.offsetParent) return;
+      meldeSichtbar(tab.name, String(tab.sid).slice(2)).catch(() => {});
+    };
+    melde();
+    const takt = setInterval(melde, 20000);
+    document.addEventListener("visibilitychange", melde);
+    return () => {
+      clearInterval(takt);
+      document.removeEventListener("visibilitychange", melde);
+    };
+  }, [active, open.length]);
+
+  const aktiverTab = open.find((x) => keyOf(x) === active) || null;
+  const wartenAnderswo = wartende(status).filter(
+    (w) => !(aktiverTab && aktiverTab.name === w.verbindung && aktiverTab.sid === `p:${w.projekt}`),
+  ).length;
 
   const runningDot = (
     <span
@@ -459,11 +494,60 @@ export default function TerminalPanel({ n = 1 }) {
   );
 
   return (
-    <div className="flex h-full flex-col">
+    <div ref={wurzelRef} className="flex h-full flex-col">
       {/* Am Handy (unter md) EINE Zeile, waagerecht wischbar — umbrochen
           nahm die Leiste mit sechs Tabs ein Viertel des Bildschirms ein
           (19.12.2026). Am PC bricht sie wie bisher um. */}
-      <div className="flex items-center gap-1 border-b bg-slate-50 px-2 py-1 dark:border-slate-700 dark:bg-slate-900">
+      {/* Handy (27.12.2026): statt der langen Tab-Reihe EIN Wähler — Name +
+          Status des offenen Terminals, ein Tipp öffnet die Liste mit allen
+          Projekten (oben, was auf dich wartet). */}
+      <div data-handy-leiste className="flex items-center gap-1 border-b bg-slate-50 px-2 py-1 md:hidden dark:border-slate-700 dark:bg-slate-900">
+        <button
+          onClick={() => setWaehlerAuf(true)}
+          data-waehler-knopf
+          className="flex min-w-0 flex-1 items-center gap-2 rounded bg-slate-200 px-2 py-1.5 text-left text-sm text-slate-800 dark:bg-slate-800 dark:text-slate-100"
+        >
+          {aktiverTab ? (
+            <>
+              <StatusPunkt zustand={tabZustand(status, aktiverTab) || (running.some((r) => keyOf(r) === active) ? "frei" : null)} />
+              <span className="min-w-0 flex-1 truncate">{tabLabel(aktiverTab.name, aktiverTab.sid)}</span>
+            </>
+          ) : (
+            <span className="flex-1 text-slate-500">{t("Terminal wählen …")}</span>
+          )}
+          {open.length > 1 && <span className="shrink-0 text-xs text-slate-400">{open.length}</span>}
+          <span className="shrink-0 text-slate-400">▾</span>
+        </button>
+        {wartenAnderswo > 0 && (
+          <button
+            onClick={() => setWaehlerAuf(true)}
+            data-wartet-zahl
+            title={t("Projekte, die auf dich warten")}
+            className="shrink-0 rounded bg-rose-100 px-2 py-1.5 text-xs font-semibold text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+          >
+            ⏳ {wartenAnderswo}
+          </button>
+        )}
+        {kontoJeTab[active] && <KontoAbzeichen konto={kontoJeTab[active]} kurz title={t("Claude-Konto dieser Sitzung")} />}
+      </div>
+      {waehlerAuf && (
+        <ProjektWaehler
+          open={open}
+          active={active}
+          connections={connections}
+          projekte={projekte}
+          running={running}
+          onAktiv={setActive}
+          onProjekt={(v, p) => openProjekt(v, p, n)}
+          onShell={(v) => activate(v, n)}
+          onExtra={(v) => openExtra(v, n)}
+          onClose={close}
+          onEnde={endSession}
+          onVerwalten={() => setShowManage(true)}
+          onZu={() => setWaehlerAuf(false)}
+        />
+      )}
+      <div className="flex items-center gap-1 border-b bg-slate-50 px-2 py-1 max-md:hidden dark:border-slate-700 dark:bg-slate-900">
         <div
           ref={leisteRef}
           data-tab-leiste
@@ -515,7 +599,11 @@ export default function TerminalPanel({ n = 1 }) {
                         : "bg-emerald-100 text-slate-700 dark:bg-emerald-900 dark:text-emerald-200"
                     }`}
                   >
-                    {running.some((r) => keyOf(r) === keyOf(tab)) && runningDot}
+                    {tabZustand(status, tab) ? (
+                      <StatusPunkt zustand={tabZustand(status, tab)} className="mr-1" />
+                    ) : (
+                      running.some((r) => keyOf(r) === keyOf(tab)) && runningDot
+                    )}
                     {tabLabel(c.name, tab.sid)}
                     {/* Was läuft (Issue #75): Modell·Stufe der gemeldeten Sitzung
                         dieses Projekts — nur wo Platz ist (nicht am Handy). */}

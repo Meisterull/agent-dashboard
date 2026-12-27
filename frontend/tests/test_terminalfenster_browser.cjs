@@ -210,84 +210,79 @@ const klick = (page, id, text) =>
     { eins: await tabs(page, "terminal"), zwei: await tabs(page, "terminal:2") });
   pruefe("Projektmenü ist nach der Wahl zu", !(await page.$("[data-projektliste]")));
 
-  // Handy hochkant, 19 Projekte, 📁 am rechten Rand (15.12.2026): die Liste
-  // lief rechts aus dem Bild und war unten abgeschnitten, nicht scrollbar —
-  // videolader (Nr. 12) war so gar nicht erreichbar.
-  console.log("Handy: lange Projektliste:");
+  // PC: Status-Punkte an den Projekt-Tabs (27.12.2026)
+  pruefe("PC: Projekt-Tab zeitalter trägt den Punkt „arbeitet“",
+    await page.$$eval('section[data-panel-id="terminal:2"] [data-tab-leiste] button, section[data-panel-id="terminal"] [data-tab-leiste] button',
+      (bs) => bs.some((b) => b.textContent.includes("zeitalter") && b.querySelector('[data-status="arbeitet"]'))));
+
+  // Handy (27.12.2026): statt der Tab-Reihe EIN Wähler. 19 Projekte — die
+  // Liste muss ganz im Bild liegen und mit dem Finger scrollen (früher lief
+  // das 📁-Menü rechts aus dem Bild, videolader war unerreichbar).
+  console.log("Handy: Projekt-Wähler:");
   await page.setViewport({ width: 390, height: 640, isMobile: true, hasTouch: true });
   await page.evaluate(() => localStorage.clear());
   await page.goto(ZIEL + "&viele", { waitUntil: "networkidle0" });
-  await page.waitForSelector('[data-test="projekte-werkstatt"]');
+  await page.waitForSelector("[data-waehler-knopf]");
   await warte(300);
-  await page.tap('[data-test="projekte-werkstatt"]');
-  await warte(150);
-  const liste = await page.$eval("[data-projektliste]", (l) => {
-    const r = l.getBoundingClientRect();
-    return { links: r.left, rechts: r.right, unten: r.bottom, oben: r.top, scrollH: l.scrollHeight, h: l.clientHeight, n: l.querySelectorAll("button").length };
+  pruefe("Tab-Reihe am Handy ausgeblendet",
+    await page.$eval("[data-tab-leiste]", (l) => !l.offsetParent));
+  const handyLeiste = await page.$eval("[data-handy-leiste]", (l) => Math.round(l.getBoundingClientRect().height));
+  pruefe("Handy-Leiste eine Zeile (≤ 44 px)", handyLeiste <= 44, handyLeiste);
+  pruefe("⏳ 1 neben dem Wähler (bot wartet)",
+    await page.$eval("[data-wartet-zahl]", (b) => b.textContent.includes("1")).catch(() => false));
+  await page.tap("[data-waehler-knopf]");
+  await warte(200);
+  const box = await page.$eval("[data-projektwaehler] > div", (d) => {
+    const r = d.getBoundingClientRect();
+    const sc = d.querySelector(".overflow-y-auto");
+    return { links: r.left, rechts: r.right, oben: r.top, unten: r.bottom, scrollH: sc.scrollHeight, h: sc.clientHeight,
+      n: d.querySelectorAll('[data-projekt-wahl^="werkstatt/"]').length };
   });
-  pruefe("19 Projekte in der Liste", liste.n === 19, liste.n);
-  pruefe("Liste ganz im Bild (links/rechts)", liste.links >= 0 && liste.rechts <= 390, JSON.stringify(liste));
-  pruefe("Liste endet über dem unteren Rand", liste.unten <= 640 && liste.oben >= 0, JSON.stringify(liste));
-  pruefe("…und scrollt (mehr Inhalt als Höhe)", liste.scrollH > liste.h, JSON.stringify(liste));
-  // mit dem Finger hinunterwischen bis videolader
-  const lr = await page.$eval("[data-projektliste]", (l) => { const r = l.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height - 20, r.top + 20]; });
+  pruefe("19 Projekte im Wähler", box.n === 19, box.n);
+  pruefe("Wähler ganz im Bild", box.links >= 0 && box.rechts <= 390 && box.oben >= 0 && box.unten <= 640, JSON.stringify(box));
+  pruefe("…und scrollt", box.scrollH > box.h, JSON.stringify(box));
+  const wartet = await page.$eval("[data-wartet]", (b) => ({ projekt: b.dataset.wartet, text: b.textContent })).catch(() => null);
+  pruefe("„Wartet auf dich“ zeigt bot mit der Frage", wartet?.projekt === "bot" && wartet.text.includes("Tee oder Kaffee"), JSON.stringify(wartet));
+  const lr = await page.$eval("[data-projektwaehler] .overflow-y-auto", (l) => { const r = l.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height - 20, r.top + 20]; });
   for (let k = 0; k < 3; k++) {
     await page.touchscreen.touchStart(lr[0], lr[1]);
     for (let i = 1; i <= 8; i++) await page.touchscreen.touchMove(lr[0], lr[1] - ((lr[1] - lr[2]) * i) / 8);
     await page.touchscreen.touchEnd();
     await warte(150);
   }
-  const gescrollt = await page.$eval("[data-projektliste]", (l) => l.scrollTop);
-  pruefe("Wischen scrollt die Liste", gescrollt > 0, gescrollt);
-  pruefe("Liste nach dem Wischen noch offen", !!(await page.$("[data-projektliste]")));
-  const sicht = await page.$eval("[data-projektliste]", (l) => {
-    const b = [...l.querySelectorAll("button")].find((x) => x.textContent.includes("videolader"));
-    b.scrollIntoView({ block: "nearest" });
-    const r = b.getBoundingClientRect(), lr = l.getBoundingClientRect();
-    return r.top >= lr.top && r.bottom <= lr.bottom;
-  });
-  pruefe("videolader erreichbar", sicht);
-  await projektKlick(page, "videolader");
-  await warte(250);
-  pruefe("Tipp öffnet „werkstatt · videolader“", JSON.stringify(await tabs(page, "terminal")).includes("werkstatt · videolader"), await tabs(page, "terminal"));
-
-  // Tab-Leiste am Handy (19.12.2026): mit sechs Tabs brach sie auf zwei
-  // Reihen um, Namen über drei Zeilen, ⇄ × ⏻ an jedem Tab, ⏻ als Kästchen.
-  console.log("Handy: Tab-Leiste:");
-  for (const p of ["zeitalter", "bot", "projekt-3", "projekt-4"]) {
-    await page.tap('[data-test="projekte-werkstatt"]');
-    await warte(120);
-    await projektKlick(page, p);
-    await warte(200);
-  }
-  const leiste = await page.$eval("[data-tab-leiste]", (l) => {
-    const r = l.getBoundingClientRect();
-    const tabsH = [...l.querySelectorAll("button")].filter((b) => b.textContent.includes("·")).map((b) => Math.round(b.getBoundingClientRect().height));
-    return { h: Math.round(r.height), scrollW: l.scrollWidth, w: l.clientWidth, tabsH };
-  });
-  pruefe("Leiste bleibt eine Zeile (≤ 40 px)", leiste.h <= 40, leiste);
-  pruefe("Tab-Namen brechen nicht um", leiste.tabsH.every((h) => h <= 32), leiste);
-  pruefe("…dafür waagerecht wischbar", leiste.scrollW > leiste.w, leiste);
-  const knoepfe = await page.$$eval('[data-test="session-beenden"]', (bs) => bs.filter((b) => b.offsetParent).length);
-  pruefe("⇄ × ⏻ nur am aktiven Tab", knoepfe === 1, knoepfe);
-  const aktivSichtbar = await page.$eval("[data-tab-leiste]", (l) => {
-    const t = l.querySelector("[data-tab-aktiv]").getBoundingClientRect(), r = l.getBoundingClientRect();
-    return t.left >= r.left - 1 && t.right <= r.right + 1;
-  });
-  pruefe("aktiver Tab ist ins Bild gerollt", aktivSichtbar);
-  pruefe("⏻ und ⧉ als SVG, keine Schriftzeichen",
-    await page.$eval('[data-test="session-beenden"]', (b) => !!b.querySelector("svg") && !/[⏻⧉]/.test(b.textContent))
-    && (await page.$$eval('[data-test="terminal-weiteres"]', (bs) => bs.every((b) => b.querySelector("svg")))));
-  // Konto (F14): im Tab, nicht mehr über dem Terminal
-  await page.$$eval("[data-tab-leiste] button", (bs) => bs.find((b) => b.textContent.includes("zeitalter")).click());
-  await warte(400);
+  const gescrollt = await page.$eval("[data-projektwaehler] .overflow-y-auto", (l) => l.scrollTop);
+  pruefe("Wischen scrollt den Wähler", gescrollt > 0, gescrollt);
+  pruefe("Wähler nach dem Wischen noch offen", !!(await page.$("[data-projektwaehler]")));
+  await page.$eval('[data-projekt-wahl="werkstatt/videolader"]', (b) => b.scrollIntoView({ block: "nearest" }));
+  await page.tap('[data-projekt-wahl="werkstatt/videolader"]');
+  await warte(300);
+  pruefe("Tipp öffnet „werkstatt · videolader“ und schließt den Wähler",
+    JSON.stringify(await tabs(page, "terminal")).includes("werkstatt · videolader") && !(await page.$("[data-projektwaehler]")),
+    await tabs(page, "terminal"));
+  pruefe("Wähler-Knopf zeigt das offene Projekt",
+    await page.$eval("[data-waehler-knopf]", (b) => b.textContent.includes("videolader")));
+  // Tipp auf ein wartendes Projekt öffnet es
+  await page.tap("[data-waehler-knopf]");
+  await warte(200);
+  await page.tap('[data-wartet="bot"]');
+  await warte(300);
+  pruefe("Tipp auf „wartet“ öffnet bot",
+    await page.$eval("[data-waehler-knopf]", (b) => b.textContent.includes("bot") && !!b.querySelector('[data-status="wartet"]')));
+  pruefe("⏳-Zahl verschwindet, solange bot offen ist", !(await page.$("[data-wartet-zahl]")));
+  // Sichtbar-Meldung für das offene Projekt (kein Push, solange man hinsieht)
+  await warte(300);
+  const gemeldet = await page.evaluate(() => (window.__sichtbar || []).length);
+  pruefe("offenes Projekt-Terminal meldet „sichtbar“", gemeldet > 0, gemeldet);
+  // Konto (F14): Abzeichen in der Handy-Leiste, nur als Punkt
+  await page.tap("[data-waehler-knopf]");
+  await warte(200);
+  await page.tap('[data-projekt-wahl="werkstatt/zeitalter"]');
+  await warte(500);
   const konto = await page.evaluate(() => ({
-    imTab: !!document.querySelector('[data-tab-leiste] [data-tab-aktiv] [data-konto="konto2"]'),
+    inLeiste: !!document.querySelector('[data-handy-leiste] [data-konto="konto2"]'),
     ueberTerminal: !!document.querySelector('[data-projekt-konto]'),
-    nameSichtbar: (() => { const s = document.querySelector('[data-tab-leiste] [data-konto="konto2"] span'); return s ? !!s.offsetParent : null; })(),
   }));
-  pruefe("Konto-Abzeichen im Tab, nicht über dem Terminal", konto.imTab && !konto.ueberTerminal, konto);
-  pruefe("…am Handy nur als Punkt", konto.nameSichtbar === false, konto);
+  pruefe("Konto-Abzeichen in der Handy-Leiste, nicht über dem Terminal", konto.inLeiste && !konto.ueberTerminal, konto);
 
   pruefe("keine Skriptfehler", skriptfehler.length === 0, skriptfehler.join(" | "));
   await browser.close();

@@ -24,6 +24,8 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   const browser = await puppeteer.launch({ args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const page = await browser.newPage();
+  // 🖱/✂ liegt seit 27.12.2026 hinter „⋯“ in der Tastenleiste — aufgeklappt starten
+  await page.evaluateOnNewDocument(() => localStorage.setItem("ui.tastenMehr", "1"));
   await page.setViewport({ width: 1000, height: 700 });
   const fehlerImLog = [];
   page.on("pageerror", (e) => fehlerImLog.push(String(e)));

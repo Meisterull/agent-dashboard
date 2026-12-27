@@ -7,6 +7,7 @@
 //   ?panel=erinnerungen          Erinnerungen an den Menschen (#70) -> tests/test_erinnerungen_browser.cjs
 //   ?panel=banner                Rückfragen/Freigaben/Erinnerungen eingeklappt -> tests/test_banner_browser.cjs
 //   ?panel=keybar                Tastenleiste      -> tests/test_keybar_browser.cjs
+//   ?panel=leisten               Kopfleiste ☰/⏳ + Teilen-Dialog (27.12.2026) -> tests/test_leisten_browser.cjs
 //   ?panel=terminal              xterm + Leiste    -> tests/test_terminal_browser.cjs
 //   ?panel=dateien               Datei-Panel       -> tests/test_dateien_browser.cjs
 //   ?panel=terminalfenster       Terminal verdoppeln -> tests/test_terminalfenster_browser.cjs
@@ -56,6 +57,9 @@ import { LS_VERSTECKT, umschalten, versteckteLesen, versteckteText } from "./fen
 import { useEffect as useEffectP, useRef as useRefP, useState as useStateP } from "react";
 import { mausSchalter, mausStandard, rechtsklickFuerBrowser } from "./termMaus";
 import MausHinweis, { TerminalMausEinstellung } from "./components/MausHinweis";
+import TopBar from "./components/TopBar";
+import TeilenDialog from "./components/TeilenDialog";
+import { abholen as teilenAbholen } from "./teilen";
 import "./index.css";
 
 const platzhalter = (name) => (
@@ -767,6 +771,9 @@ if (welches === "terminal") {
         onTextMode={() => {}}
         onSchrift={() => {}}
         onTastatur={() => {}}
+        onAnhang={() => {}}
+        onMaus={() => {}}
+        onSchnell={() => {}}
       />
     </div>,
   );
@@ -907,6 +914,16 @@ if (welches === "terminal") {
       const firma = { id: "konto2", name: "Firma", farbe: "lila" };
       return json({ soll: firma, ist: firma });
     }
+    // Projekt-Status (27.12.2026): bot wartet auf eine Antwort, zeitalter arbeitet
+    if (String(url).startsWith("/api/projektstatus/sichtbar")) {
+      (window.__sichtbar = window.__sichtbar || []).push(url);
+      return json({ ok: true });
+    }
+    if (String(url).startsWith("/api/projektstatus"))
+      return json({ status: { werkstatt: {
+        bot: { zustand: "wartet", text: "Tee oder Kaffee?\n❯ 1. Tee\n  2. Kaffee", seit: 1 },
+        zeitalter: { zustand: "arbeitet", text: "", seit: 2 },
+      } } });
     if (String(url).startsWith("/api/projekte"))
       return json({ projekte: { werkstatt: [
         { name: "zeitalter", pfad: "/home/u/zeitalter", befehl: "claude --continue" },
@@ -1623,6 +1640,65 @@ if (welches === "terminal") {
   createRoot(document.getElementById("root")).render(
     <div className="p-4 text-sm"><BenutzerEinstellung /><DialogHost /></div>,
   );
+} else if (welches === "leisten") {
+  // Aufgeräumte Kopfleiste (☰-Menü, ⏳ n warten) und der Teilen-Dialog
+  // (27.12.2026) gegen ein fetch-/XHR-Doppel. Ereignisse landen in
+  // window.__ereignisse, Uploads in window.__uploads; der Test legt das
+  // Geteilte selbst in den Cache „geteilt“ und öffnet dann ?teilen=<id>.
+  window.__ereignisse = [];
+  window.__uploads = [];
+  window.__abholen = teilenAbholen;
+  for (const ev of ["projekte:waehler", "terminal:oeffnen", "terminal:einfuegen", "dashboard:zeige", "workspace:reset"])
+    window.addEventListener(ev, (e) => window.__ereignisse.push({ typ: ev, detail: e.detail ?? null }));
+  window.fetch = (url) => {
+    const json = (data) => Promise.resolve({ ok: true, status: 200, json: async () => data });
+    const u = String(url);
+    if (u.startsWith("/api/projektstatus"))
+      return json({ status: { werkstatt: { bot: { zustand: "wartet", text: "Tee?", seit: 1 } }, server: { bot: { zustand: "wartet", text: "Tee?", seit: 1 }, wiki: { zustand: "wartet", text: "Freigabe?", seit: 2 } } } });
+    if (u.startsWith("/api/projekte"))
+      return json({ projekte: { werkstatt: [{ name: "bot", pfad: "/h/bot" }, { name: "zeitalter", pfad: "/h/z" }], server: [{ name: "wiki", pfad: "/h/w" }] } });
+    if (u.startsWith("/api/upload/grenze")) return json({ max_mb: 100 });
+    return json({});
+  };
+  class XhrDoppel {
+    constructor() { this.upload = {}; this.status = 0; this.responseText = ""; }
+    open(m, url) { this.url = url; }
+    setRequestHeader() {}
+    abort() { this.onabort?.(); }
+    send(datei) {
+      const q = new URL(this.url, location.origin).searchParams;
+      window.__uploads.push({ url: this.url, datei: q.get("datei"), size: datei.size });
+      setTimeout(() => {
+        this.status = 200;
+        this.responseText = JSON.stringify({ saved: [{ path: `/home/u/eingang/heute/${q.get("datei")}`, size: datei.size, name: q.get("datei") }], uebersprungen: [] });
+        this.onload?.();
+      }, 5);
+    }
+  }
+  window.XMLHttpRequest = XhrDoppel;
+  function Stand() {
+    const [theme, setTheme] = useStateP("light");
+    const [versteckt, setVersteckt] = useStateP(new Set());
+    return (
+      <div className="flex h-dvh flex-col">
+        <TeilenDialog />
+        <TopBar
+          sessionId="abcdef123456"
+          onOpenSettings={() => window.__ereignisse.push({ typ: "einstellungen" })}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          viewMode="tabs"
+          onToggleViewMode={() => window.__ereignisse.push({ typ: "ansicht" })}
+          onLogout={() => window.__ereignisse.push({ typ: "abmelden" })}
+          fenster={[{ id: "chat", title: "Chat" }, { id: "terminal", title: "Terminal" }]}
+          versteckt={versteckt}
+          onFensterUmschalten={(id) => setVersteckt((v) => { const n = new Set(v); n.has(id) ? n.delete(id) : n.add(id); return n; })}
+        />
+        <div data-theme={theme} className="flex-1" />
+      </div>
+    );
+  }
+  createRoot(document.getElementById("root")).render(<Stand />);
 } else {
   createRoot(document.getElementById("root")).render(
     <div className="flex h-dvh flex-col">

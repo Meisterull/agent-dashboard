@@ -17,6 +17,7 @@ import MeldungenEinstellungen from "./MeldungenEinstellungen";
 import LeitstandEinstellung from "./LeitstandEinstellung";
 import KontenEinstellung from "./KontenEinstellung";
 import BenutzerEinstellung from "./BenutzerEinstellung";
+import SchnellbefehleEinstellung from "./SchnellbefehleEinstellung";
 
 // Das Orchestrator-Modell (`orch_model`) wird bewusst HIER umgeschaltet und
 // nicht im Chat-Kopf: der ist mobil schon voll (Titel + Verlauf-Auswahl +
@@ -61,6 +62,9 @@ export default function Settings({ onClose, fenster = [], versteckt, onFensterUm
         external_windows: (settings.external_windows || []).filter(
           (w) => w.name?.trim() && w.url?.trim(),
         ),
+        ...(Array.isArray(settings.schnellbefehle)
+          ? { schnellbefehle: settings.schnellbefehle.filter((e) => e.text?.trim()) }
+          : {}),
       };
       const result = await putSettings(cleaned);
       setSettings(result);
@@ -327,6 +331,8 @@ export default function Settings({ onClose, fenster = [], versteckt, onFensterUm
               </div>
             )}
           </div>
+
+          <SchnellbefehleEinstellung settings={settings} update={update} />
 
           <TerminalMausEinstellung />
 

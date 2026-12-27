@@ -107,6 +107,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # post}. Gepflegt über /api/leitstand (prüft die Maschine und schaltet
     # die Freigaben des Orchestrators ein), nicht über das Settings-Formular.
     "leitstand": {},
+    # Status der Projekt-Terminals (27.12.2026, app/projektstatus.py): Push,
+    # wenn Claude auf den Menschen wartet oder nach langer Arbeit fertig ist.
+    # {push: bool} — Default AN.
+    "projektstatus": {},
+    # Schnellbefehle (⚡ in der Tastenleiste, 27.12.2026): [{text, senden}].
+    # Leer = Vorgabe aus dem Frontend (schnellbefehle.js).
+    "schnellbefehle": [],
 }
 
 # Editierbare Felder (Whitelist) — verhindert, dass das UI beliebige Keys setzt.

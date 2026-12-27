@@ -451,3 +451,566 @@ liest (effort, rollen_effort, max_kosten fehlten); `gesundheit.pruef_befehl(None
 Tunnel-Probe — SSH-Aufrufer geben `mcp_port or 9000`; alles, was als `--…` an den Watcher geht,
 gehört in `_ssh_cfg` (sonst kein Neustart bei Änderung); Monatsarchiv liest gzip-Mitglieder
 einzeln (`_gzip_zeilen`); 18 ungeprüfte Verdachte mit Bewertung 3 stehen im Bericht.
+
+## Architektur, Status und Fallen im Detail (aus CLAUDE.md verschoben am 27.12.2026, Wortlaut unverändert)
+
+CLAUDE.md behält davon nur die Regeln und Fallen in Kurzform. Hier steht die volle Begründung samt Issue-Nummern.
+
+### Architektur-Kernpunkte
+
+- **Tools laufen über MCP, nicht hartcodiert.** `orchestrator_core.run_turn` öffnet pro
+  Runde eine MCP-Session (`mcp_session()`), übersetzt die Tools ins Anthropic-Format
+  und führt Tool-Calls über `session.call_tool` aus. CLI und FastAPI teilen diesen Kern.
+- **Mailbox ist die riskanteste Primitive** → `app/mailbox.py` schreibt atomar
+  (`tmp` + `fsync` + `os.replace`) und beansprucht Tasks exklusiv über `.processing/`.
+  Nie naiv `open(...).write()` für Mailbox-JSON. Dazu drei Regeln aus dem
+  Review vom 16.08.2026:
+  - **Read-Modify-Write nur unter `self._lock()`** (flock auf `<agent>/.lock`).
+    Atomares Schreiben verhindert halbe Dateien, nicht verlorene Updates —
+    API-Prozess und MCP-Server sind getrennte Prozesse und fassen dieselben
+    Envelopes an. Der Lock ist pro Thread re-entrant, aber NIEMALS über zwei
+    Mailboxen verschachteln (Deadlock-Gefahr).
+  - **`claim_task` ist exklusiv, nicht idempotent**: ein schon beanspruchter
+    Task wirft `AlreadyClaimed` (der zweite Watcher überspringt ihn); nur
+    `erneut=True` liefert ihn dem eigenen Bearbeiter noch einmal aus.
+    `complete_task` ist dagegen absichtlich wiederholbar (`already: true`) —
+    der Watcher liefert bei Verbindungsabriss erneut ab.
+  - **Wartung läuft im API-Prozess** (`mailbox.pflege`, alle
+    `MAILBOX_PFLEGE_INTERVALL` s): Tasks, die länger als
+    `MAILBOX_STALE_ALTER` (Default 3 h) in `.processing` liegen, gelten als
+    verwaist und gehen zurück in die Inbox; `MAILBOX_ARCHIV_TAGE` rotiert
+    Archiv/Fehlschläge/Outbox. Der Wert MUSS über dem `CLAUDE_TIMEOUT` des
+    Watchers (1800 s) bleiben, sonst wird ein laufender Task doppelt gestartet.
+    `MAILBOX_INBOX_TAGE` (Default 14, 0 = aus) nimmt zusätzlich alte
+    `response`/`answer` aus der **Inbox** ins Archiv (Issue #21) — sonst wächst
+    sie bei jedem, der nie `mark_read` ruft, unbegrenzt. Tasks und Fragen sind
+    dabei tabu (Arbeitsvorrat, kein Protokoll); von Hand räumt der Knopf
+    „✓ alles gelesen" im Agenten-Panel (`POST /api/agents/{name}/inbox/read-all`
+    → `Mailbox.alle_gelesen`, lässt offene Tasks und Rückfragen liegen).
+- **Multi-Provider (`app/llm.py`):** `ORCH_PROVIDER=anthropic|ollama`. Neutrale
+  History (`user`/`assistant`+`tool_calls`/`tool`), erst beim Aufruf ins Provider-
+  Format übersetzt. Ollama über Standardlib-HTTP (kein pip), Anthropic lazy via SDK
+  (`claude-opus-4-8`, adaptives Thinking, `effort: high`, Prompt-Caching auf
+  System+Tools). Agentic-Loop gegen Ollama real getestet. **Beim Erweitern
+  provider-neutral bleiben** — nichts Anthropic-Spezifisches in
+  orchestrator_core/main. Zwei History-Regeln:
+  Assistant-Nachrichten führen auf dem Anthropic-Pfad die rohen Content-Blöcke
+  in `_anthropic` mit und geben sie unverändert zurück — **Thinking-Blöcke
+  tragen eine Signatur**, ein Neubau aus Text+tool_calls verliert sie und die
+  API weist die Fortsetzung ab. Und jeder `tool_call` braucht ein `tool_result`:
+  bricht ein Turn ab, trägt `llm.repariere_history` die fehlenden nach, statt
+  die Runde (und das Wissen um bereits ausgeführte Tools) wegzuwerfen.
+- **MCP-Rollen:** (1) Werkzeugkasten des Orchestrators. (2) Transport zu Agenten =
+  Reverse-SSH-Tunnel (`app/mcp_tunnel.py`): pro SSH-Agent aus agents.yaml lauscht auf
+  dem Agenten-PC 127.0.0.1:<mcp_port> (Default 9000) auf den Container-MCP. Claude-Code
+  dort einmalig via `scripts/setup_agent_pc.sh` registrieren — dann können Agenten
+  selbst inbox/ask/answer/send_message nutzen. Alle MCP-Ports bleiben
+  unveröffentlicht (nur Loopback + Key-Auth-Tunnel). Einträge ohne existierende
+  key_file werden übersprungen; agents.yaml wird alle 60 s neu eingelesen.
+  Aufgaben-Transport an die Watcher bleibt die Datei-Mailbox.
+  `list_agents` liefert Mailbox-Ordner **plus** konfigurierte Agenten — und genau
+  diese Menge akzeptieren `send_task`/`send_message`/`ask` als Empfänger. Ein
+  Tippfehler legt damit keine Geister-Mailbox mehr an (die sich sonst über
+  `list_agents` selbst bestätigt hätte).
+- **Kanal-Identität + Tool-Scoping (Issue #13, `app/mcp_scope.py`):** Pro SSH-Agent
+  lauscht im Container ein EIGENER, an den Agentennamen gebundener MCP-Port (auto ab
+  :9100, explizit `mcp_local_port`); der Tunnel forwardet dorthin statt auf :9000.
+  Auf gebundenen Kanälen leitet der Server agent/sender aus der Bindung ab und lehnt
+  fremde Werte ab; `tools:` am Agenten (agents.yaml) blendet nicht erlaubte Tools
+  komplett aus. Server schreibt die aktive Port-Map nach mcp_ports.json, der Tunnel
+  liest sie. **Kein Fallback auf :9000**: fehlt der gebundene Kanal, bleibt der
+  Tunnel für den Agenten ausgesetzt (Logzeile) — auf dem freien Kanal wären
+  agent/sender frei wählbar. Auto-Ports sind stabil (bestehende Zuordnungen
+  aus mcp_ports.json werden wiederverwendet), sonst rutschte beim Einfügen
+  eines Agenten die Bindung eines anderen weiter und ein Tunnel zeigte
+  kurzzeitig auf eine FREMDE Identität. Der freie Kanal :9000
+  (Orchestrator) verhält sich unverändert. Tool-Registrierung läuft über
+  `register_tools(mcp, identity, allowed)` in mcp_server.py — beim Tool-Ergänzen dort
+  registrieren UND den Namen in mcp_scope.KNOWN_TOOLS aufnehmen. Seit Issue #73
+  braucht es nach Änderungen an tools/mcp_local_port KEINEN Neustart mehr: gebundene
+  Kanäle sind `KanalMCP` (alle Tools registriert, gefiltert wird bei jedem
+  Auflisten/Aufruf gegen `tools_erlaubt` — die aktuelle Allowlist, 10 s gemerkt), und
+  `_serve` gleicht die Kanäle alle `MCP_ABGLEICH_S` (20 s) mit der Konfiguration ab
+  (neuer Agent → Kanal auf, entfernter → zu, anderer Port → umgezogen; Port-Map wird
+  mitgeschrieben). Signale behandelt der Prozess selbst, nicht uvicorn je Kanal.
+- **Automatikmodus (Issue #12, `app/auto_watcher.py` + Toggle im Agenten-Panel):**
+  Pro Agent schaltbar; der Manager (API-Prozess, Start via FastAPI-startup) hält per
+  SSH einen `agent_watcher.py --mcp-url http://127.0.0.1:<mcp_port>/mcp` auf dem
+  Agenten-PC — Script wird bei jedem Start per SFTP nach ~/.agent-dashboard/
+  gelegt (immer aktuell, kein Install-Schritt), MCP läuft über den gebundenen
+  Kanal (#13). GEWÜNSCHT lebt in settings.json (`automatik`, `automatik_notaus`),
+  IST = echter Prozess (stirbt er → "fehler" + Reconnect, nie falsches "an").
+  Aus = sanft ("stop" auf stdin, laufender claude-Lauf darf fertig werden, Deckel
+  AUTO_STOP_GRACE 1860 s, läuft im Hintergrund — der HTTP-Request wartet NICHT
+  darauf); Not-Aus = hart: **"kill" auf stdin** beendet die claude-Prozessgruppe
+  (POSIX killpg, Windows `taskkill /F /T`), erst danach wird die Verbindung
+  geschlossen. Verbindung-schließen allein reicht NICHT — ohne PTY schickt sshd
+  kein SIGHUP, der Lauf liefe verwaist weiter und änderte Dateien, während der
+  Task schon als Fehler gemeldet wäre. Ein Instanz-Lock
+  (`~/.agent-dashboard/<agent>.lock`) verhindert zwei Watcher für denselben
+  Agenten; ein Watcher, der wegen Preflight/Fehlerserie mit rc=1 endet, wird
+  NICHT automatisch neu gestartet (Status "gesperrt", erst der Toggle löst ihn). Optional je Agent in agents.yaml: `workdir`,
+  `python` (Default python3), `claude_bin` (Pfad/Name des Claude-Binaries).
+  Robustheit (Issue #14): Preflight VOR dem ersten Claim (workdir + Binary via
+  `finde_claude` — sucht nach `which` auch ~/.local/bin & Co., weil die
+  nicht-interaktive SSH-Shell den Login-PATH nicht hat); bei kaputter Umgebung
+  Exit statt Warteschlange fressen, ebenso nach 3 sofortigen Fehlschlägen in
+  Folge (`fehlerserie`); leeres result bei status=error wird mit der
+  Fehlerursache gefüllt. Rückfragen (Issue #17): stellt der Agent während
+  eines Tasks ein ask(), parkt complete_task(done) den Task (needs_confirm in
+  .processing) statt Erfolg zu melden; die Antwort (Dashboard oder answer-Tool)
+  stößt ihn mit Kontext neu an. Projekt + Berechtigungen (Issue #19): das
+  `project` eines Tasks wählt ein Unterverzeichnis unter `workdir`
+  (`projekt_workdir` — Ausbruch/fehlendes Verzeichnis → Task scheitert mit
+  Klartext); `permission_mode`/`allowed_tools` je Agent in agents.yaml werden
+  an `claude --permission-mode`/`--allowed-tools` durchgereicht (allowed_tools
+  als EIN Komma-Argument; **die instruction geht über STDIN des claude-Kinds**
+  — seit Review 02.09. (P1-3): auf Windows parst cmd.exe die Argumentzeile des
+  claude.cmd-Shims erneut, ein `&` im Task-Text konnte Kommandos ausführen;
+  stdin löst zugleich Issue #20 (variadisches --allowed-tools) und ARG_MAX.
+  Der Watcher-stdin bleibt der Stopp-Kanal (Issue #16). Kommandozeile baut
+  `baue_claude_cmd`, dafür gibt es Tests);
+  verweigerte Werkzeuge landen als „Berechtigung verweigert: …"
+  im log der Antwort (permission_denials aus dem result-Event + tool_result-
+  Heuristik). Headless beantwortet niemand Freigabe-Fragen — was die Automatik
+  dürfen soll, MUSS als Flag mitkommen.
+  **Sitzung fortsetzen (21.09.2026, Default AN):** bis dahin war jeder Task ein
+  frischer `claude --print` ohne Gedächtnis (Startkontext + Projekt-Orientierung
+  je Task neu, nach einer Rückfrage der ganze Lauf doppelt). `run_claude_sitzung`
+  führt jetzt je **Arbeitsverzeichnis + Rolle** eine Sitzung per `--resume`
+  weiter — wie im Handbetrieb EINE offene Claude-Code-Sitzung je Box alles
+  abarbeitet. Ein optionaler `thread` im Task (send_task, Issue #37) spaltet
+  bewusst einen eigenen Faden je Vorgang ab (darf 7 Tage ruhen). Das
+  Sitzungsbuch liegt auf dem Agenten-PC
+  (`~/.agent-dashboard/<agent>.sitzungen.json`: session_id, zuletzt, kontext,
+  tasks + task_id→Sitzung). Neue Sitzung bei Pause > 12 h, Kontext > 150k Tokens
+  oder 25 Tasks; **dieselbe task_id (geparkt nach Rückfrage, #17, oder erneut
+  angestoßen nach Timeout) setzt IMMER ihre eigene Sitzung fort**. Behalten
+  wird die Sitzung nach Erfolg UND nach Timeout (der Lauf hat gearbeitet, sein
+  Stand steht im Transkript); nach jedem anderen Fehler und nach Not-Aus wird
+  sie vergessen. Scheitert `--resume` sofort und ohne Assistant-Nachricht
+  (Transkript weg — das Binary echot dann die unbekannte ID im result-Event,
+  die nie ins Buch darf), läuft der Task EINMAL frisch — nie nach echter
+  Arbeit (kein Doppellauf). Fortgesetzte Läufe bekommen `mcp_hint_kurz` (ohne
+  die Inbox-Pflichtrunde). Je Agent in agents.yaml: `resume: false`,
+  `resume_max_pause` (s), `resume_max_kontext` (Tokens) →
+  `--no-resume`/`--resume-max-*` (Zahlen werden im Manager zu int gemacht,
+  nichts Freies in die Remote-Shell). **Kontextgrenze (Issue #44):** Default
+  `RESUME_MAX_KONTEXT = 0` = 85 % des Modellfensters (`kontext_fenster()` aus
+  dem `model` des init-Events, im Buch als `modell`); unbekanntes Modell =
+  keine Grenze; positiver Wert = harte Grenze. Der Grund („neue Sitzung (…)")
+  steht als `lauf.sitzung_grund` in der Antwort und im Panel.
+  **Eigenabschluss (Issue #43):** schließt das Kind seinen Task selbst ab,
+  trägt `Mailbox.response_ergaenzen` beim zweiten `complete_task` (Watcher)
+  fehlende `lauf`/`verbrauch`/`log` nach; `eigener_task_hinweis()` im
+  mcp_hint sagt dem Lauf, claim/complete für SEINEN Task nicht zu rufen.
+- **Datei-Suche (Issue #45):** `files.suche` (os.walk, `_safe`, GESPERRT +
+  Punkt-Ordner/node_modules ausgelassen, Inhalt ≤ 5 MB via `decode_text`) und
+  `remote_files.suche` (find `-printf` mit BSD-Rückfall bzw. grep `-m 1` über
+  `conn.create_process`; OS je Verbindung via `uname` gemerkt in
+  `_betriebssystem`; Windows `dir /s /b` mit `_WINDOWS_ERLAUBT`). Routen
+  `/api/files/suche`, `/api/remote/{name}/suche` laufen über `_bis_browser_weg`
+  (Abbruch bei Verbindungsabbruch → Prozess wird getötet). UI: Suchzeile im
+  FilesPanel — tippen filtert live, Enter sucht rekursiv (eigene Ansicht,
+  „← Ordner"), Knopf „Inhalt", 📂 springt zum Ordner; Inhaltstreffer öffnen
+  den Editor an der Zeile (`onOpenFile({line})`, EditorModal `line`-Prop).
+  Tests: `tests/test_suche.py`, Browser `test_dateien_browser.cjs`. Der
+  Test-Agent `lokal` (restrict-Key, kein Exec) kann NICHT remote suchen.
+- **Ereignis-Log / Beobachtbarkeit (26.09.2026, per /ausfragen abgenommen):**
+  `app/ereignisse.py` — JSONL je Agent (`mailboxes/<agent>/ereignisse.jsonl`),
+  NUR der Server schreibt (API + MCP-Prozess; O_APPEND-Zeilen < 4 KiB, kein
+  Lock nötig). Anschluss: `Mailbox._write_response` (Lauf/Sitzung/Verweigert/
+  Timeout via `ereignisse.lauf_ereignisse`, nur beim ERSTEN Abschluss),
+  `response_ergaenzen` (nachgetragen), `auto_watcher` (watcher_start,
+  fehlserie rc=1, watcher_abriss, weckruf), `mcp_server` (send_file,
+  integration). Route `/api/agents/{name}/ereignisse`, MCP `agent_events`
+  (lesend, in KNOWN_TOOLS, nicht in TOKEN_GRUNDTOOLS). Push-Bündler
+  `events.EreignisPush` liest die Datei ab Byte-Offset (`lies_ab`; Falle:
+  Ereignisse aus dem MCP-Prozess erreichen keinen In-Process-Hook → deshalb
+  Datei-Wächter; mtime-Fallback beobachtet die Datei mit), Baseline beim
+  Start, Sperre 10 min je Agent, `STETS_PUSHEN` = fehlserie/watcher_abriss.
+  Rotation in der Pflege-Schleife (`rotiere_alle`, ARCHIV_TAGE + 5000
+  Zeilen). UI `components/Ereignisse.jsx` im AgentsPanel über dem
+  Verbrauchszähler; Roh-Log heißt jetzt „Roh-Log (n)". Tests:
+  `test_ereignisse.py`, `test_events_push.TestEreignisPush`,
+  `test_mcp_tools.test_ereignisse_beim_abschluss_und_agent_events`, Browser
+  `test_agents_browser.cjs` (Abschnitt „Ereignisse").
+  **Lauf-Daten (`lauf` in der Antwort, Issues #37–#39):** `complete_task(lauf=…)`
+  bzw. `antwort["lauf"]` beim Dateitransport — `sitzung` (neu/fortgesetzt),
+  `session_id` (Mensch übernimmt mit `claude --resume <id>`), `kontext`,
+  `thread`, `timeout` + `fortsetzbar`, `verweigert: [{tool, eingabe}]`. Das
+  Panel macht daraus Abzeichen („abgebrochen · fortsetzbar", „mit
+  Einschränkungen", ↻) und die aufgeklappten Einzelheiten. `verbrauch` bleibt
+  rein Token/Kosten. Ein älterer Server ignoriert das unbekannte Argument
+  (mcp-SDK: kein extra=forbid — nachgeprüft mit 1.29.1).
+  **Zeitgrenzen (Issue #38):** statt des festen 1800-s-Deckels zwei Riegel in
+  `run_claude`: Leerlauf (`CLAUDE_LEERLAUF` 900 s ohne stream-json-Event — ein
+  hängender Lauf verrät sich durch Stille, nicht durch Dauer) und Wanduhr
+  (`CLAUDE_TIMEOUT` 7200 s). Je Agent `automatik_timeout`/`automatik_leerlauf`
+  (agents.yaml → `--timeout`/`--leerlauf`), ein Task darf per `timeout` nur
+  SENKEN (`wirksamer_timeout`). Der Hinweis nennt dem Lauf seine Frist
+  (`frist_hinweis`). Timeout-Abbruch: Grund + `claude --resume` im log, Response
+  trägt `hinweis` (Push-Zeile), bei Agent-Absendern zusätzlich eine Nachricht
+  an den Orchestrator. `STOP_GRACE` des Managers richtet sich je Agent nach
+  dem Deckel (+60 s), sonst kappte „Aus" einen Lauf, den der Watcher noch ließe.
+  **Verweigerungen (Issue #39):** Log nennt den BEFEHL (`tool_eingabe`:
+  command vor description) und einen Hinweis passend zur Lage (pauschal
+  freigegeben und trotzdem abgelehnt / nur Muster freigegeben / nicht
+  freigegeben) — `verweigerungs_log`.
+  **Weckruf (Issue #36, `app/weckruf.py`):** der Watcher führt nur Tasks aus;
+  damit Nachrichten/Ergebnisse/Rückfragen einen Automatik-Agenten wecken,
+  bündelt der SERVER (Manager-Reconcile, alle 15 s, nur bei eingeschalteter
+  Automatik) ungelesene Post je Absender zu EINEM normalen Task (`weckruf:
+  true`, Absender = ursprünglicher Absender → das Ergebnis geht als response
+  zurück). Kein Sonderweg im Watcher: Sitzung, Timeout, Verbrauch, Panel
+  greifen von selbst. agents.yaml `automatik_weckt: [task, message, response,
+  question]`, Default nur task. Jeder Eintrag weckt höchstens einmal
+  (`<mailbox>/.weckruf.json`); Schleifenschutz zweistufig: das Ergebnis eines
+  Weckrufs trägt `weckt: false`, und höchstens `WECK_MAX_JE_STUNDE` (6) je
+  Absender/Stunde — darüber EINE Meldung in die Orchestrator-Inbox. System-
+  Notizen (Pflege, Timeout, Schleifenschutz) tragen ebenfalls `weckt: false`.
+  `/api/automatik` liefert je Agent `weckt` + `ungeweckt` (Panel-Hinweis).
+  **Lebenszeichen (Issue #42):** verwaist = 3 h OHNE Lebenszeichen, nicht 3 h
+  seit dem Claim. Zwei Quellen: der Watcher ruft alle 10 min
+  `claim_task(erneut=True)` (stempelt `zuletzt_aktiv`), und jede echte
+  MCP-Aktivität eines gebundenen Kanals frischt `<mailbox>/.aktiv` auf
+  (`_im_thread` → `Mailbox.lebenszeichen`). Der leere Watcher-Poll
+  `inbox(kind="task")` zählt NICHT — sonst hielte ein neu gestarteter Watcher
+  den Task seines abgestürzten Vorgängers ewig am Leben. Rückreihen schickt
+  dem Agenten eine Notiz.
+  **Wer hat beansprucht (Issue #46):** der Envelope trägt `claim_von`
+  (`watcher` | `sitzung`). Der Watcher kennzeichnet seinen Anspruch
+  (`claim_task(…, watcher=True)`, Datei-Transport schreibt das Feld selbst),
+  alles andere ist eine interaktive Sitzung. NUR Watcher-Ansprüche zählen
+  (`requeues`) und werden nach 3 verstummten Läufen aufgegeben — dort heißt
+  „wieder beansprucht und wieder verstummt" giftiger Task. Sitzungs-Ansprüche
+  gelten erst nach `MAILBOX_STALE_ALTER_SITZUNG` (24 h) als verwaist, werden
+  nur zurückgereiht und nie aufgegeben; ein frischer Sitzungs-Anspruch setzt
+  den Zähler zurück (`erneut=True` ändert die Zuordnung nicht). Beim Aufgeben
+  bekommt auch der Bearbeiter eine Notiz, die Response trägt `aufgegeben:
+  true`, und ein späteres echtes `complete_task` ersetzt sie
+  (`Mailbox.nach_aufgabe_oeffnen`: Envelope aus `.failed/` zurück, normaler
+  Abschluss, neue response mit `hinweis` an den Auftraggeber — statt
+  `already: true`). Ereignis-Log dazu (Issue #47): `rueckreihung` (warnung,
+  EIN Eintrag je Runde, `details.tasks` mit Zählerstand) und `aufgegeben`
+  (fehler, in `STETS_PUSHEN`) statt eines `lauf`-Eintrags; ohne Lauf-Daten vom
+  Watcher heißt der Abschluss „abgeschlossen · lag 765 min" (`liegezeit`,
+  `handbetrieb`) statt „Lauf done · 765 min"; Abzeichen „↩ 2/3" am Task
+  (`PFLEGE_MAX_VERSUCHE` in AgentsPanel.jsx = `max_versuche`). Fremde
+  Ereignis-Logs liest ein gebundener Kanal nur mit `darf_ereignisse_lesen`
+  in agents.yaml. Tests: `tests/test_issues_46_47.py`.
+  **Log + Polling (Issues #40/#41):** `[mcp]`/`[automatik]`/`[pflege]`-Zeilen
+  tragen Zeitstempel; `ergebnis=fehler:<kurz>` auch bei `{"error": …}` als
+  Rückgabewert (`fehler_im_ergebnis`); der leere Watcher-Poll loggt nicht
+  (`ist_watcher_poll`), der Watcher streckt seinen Takt im Leerlauf 5→30 s;
+  Integrations-Timeout nennt den Ausweg und meldet eine Serie (3) einmal an
+  den Menschen. `/api/agents/{n}/tasks` kürzt lange Texte (`gekuerzt`,
+  Einzelabruf `/api/agents/{n}/outbox/{task_id}`) und antwortet mit ETag/304;
+  nginx loggt erfolgreiche GET-Polls nicht (`map … $ins_log`), uvicorn läuft
+  mit `--no-access-log`.
+- **Agent-↔-Agent (Mailbox v2):** Envelopes haben `kind` (task/message/question/
+  answer/response) + `sender`/`to`. MCP-Tools: `send_task`/`send_message`/`ask`/
+  `answer`/`inbox`, dazu der Task-Lebenszyklus für MCP-getriebene Agenten:
+  `claim_task` (→ .processing, im Panel "running") und `complete_task` (Response
+  in die Outbox + Task abräumen — ohne ihn bliebe jeder Task ewig pending,
+  Issue #7) sowie `mark_read` (Envelope → inbox/.archive, sonst liefert `inbox()`
+  denselben Stapel immer wieder). Das Ergebnis eines Tasks erreicht den
+  Auftraggeber aktiv: `write_response` (MCP **und** Watcher) rettet `sender` vor
+  dem Abräumen als `to` in die Outbox-Response und legt es als `kind=response`
+  (`reply_to`=task_id) in dessen Inbox — normaler `inbox()`/`mark_read`-Zyklus
+  statt Outbox-Polling; `read_responses(worker, for_sender?)` bleibt als Archiv
+  (Issue #11). Der Watcher führt **nur** `kind=task` aus. `needs_confirm`-Rückfragen erscheinen im
+  Dashboard (`/api/questions`, Banner) und werden dort beantwortet; hängengebliebene
+  Tasks schließt `POST /api/tasks/{agent}/{task_id}/close` (✕ im Agenten-Panel).
+  **Alles Nicht-Task aus der Inbox** (message/answer/response) liefert
+  `/api/agents/{name}/tasks` als `messages` mit; das Panel zeigt es als
+  Abschnitt „Nachrichten" samt Zähler am Agenten-Kopf, ✓ archiviert einzeln
+  (`POST /api/agents/{name}/inbox/{id}/read`). Bis Issue #33 war das für
+  Menschen unsichtbar — nur die MCP-Tools kamen an diese Envelopes.
+- **Rückfragen im Banner: wer ist gemeint, und wie kommt man wieder raus.**
+  `/api/questions` sammelt über ALLE Mailboxen — darunter Fragen, die zwei
+  Agenten einander stellen. Am Dashboard sitzt aber ein Mensch, und der ist
+  der `orchestrator` (`mailbox.ORCHESTRATOR`): nur Fragen an ihn sind seine
+  Entscheidung. Jede Frage trägt darum `fuer_mensch`, `?to=<agent>` filtert
+  hart, und das Banner zeigt fremde Fragen nur eingeklappt als Zähler
+  (Issue #22); antwortet der Mensch doch für einen Agenten, steht
+  `answered_by: "dashboard"` im Antwort-Envelope. Und seit #17 hängt an einer
+  offenen Frage ein geparkter Task — ohne Ausgang aus der Frage gäbe es also
+  auch keinen aus dem Task (`requeue_stale` fasst `needs_confirm` bewusst
+  nicht an). `POST /api/questions/{agent}/{qid}/close` (✕ im Banner) ist er:
+  Frage ins Archiv (`closed_at`/`closed_reason`), und der nur auf sie
+  wartende Task **scheitert mit Klartext** statt still weiterzulaufen — über
+  #15 landet er samt instruction in `inbox/.failed/` (Issue #23). Hängen noch
+  weitere Fragen an ihm, bleibt er geparkt.
+- **Dateiaustausch zwischen Maschinen (`app/austausch.py`, 21.09.2026):** Das
+  Dashboard ist die Drehscheibe — es liest per SFTP auf Maschine A und schreibt
+  auf Maschine B; kein Byte läuft durch ein Modell oder den Browser. Feste
+  Regeln: Empfang nur mit eingeschaltetem Ordner (settings.json `austausch`,
+  Muster Automatik → geht für agents.yaml- UND UI-Maschinen); Ziel immer
+  `<ordner>/von-<absender>/<reiner Dateiname>`; **nie überschreiben** (-2, -3 …);
+  geschrieben wird in `.<name>.teil`, exklusiv angelegt (`open(…, "xb")` = der
+  Anspruch auf den Namen, auch gegen gleichzeitige Sendungen) und am Ende mit
+  dem NICHT überschreibenden `rename` umbenannt; Abbruch räumt die Teil-Datei
+  weg; nur einzelne Dateien, Deckel `AUSTAUSCH_MAX_MB` (200) und 20 je Aufruf;
+  nur SSH-Maschinen (Token-Maschinen erreicht das Dashboard nicht); Ausschalten
+  löscht nichts. Der Empfänger bekommt eine normale `message` (Feld `austausch`
+  mit den Zielpfaden) — ob sie weckt, regelt `automatik_weckt`. **Zwei
+  Aufrufer, zwei Verbindungswege:** die API nimmt den Verbindungs-Cache
+  (`remote_files.sftp_client`), das MCP-Tool `send_file` läuft in einem Thread
+  des MCP-PROZESSES und baut frische Verbindungen auf (`uebergib_sync` →
+  `asyncio.run`) — der Cache hängt am Event-Loop der API und ist dort tabu.
+  Darum braucht auch `[program:mcp]` in supervisord `HOME="/home/app"`
+  (nachgestellt: ohne scheitert asyncssh an /root/.ssh). Auf gebundenen Kanälen
+  liest `send_file` IMMER von der eigenen Maschine; eigener Threadpool
+  (`MCP_AUSTAUSCH_PARALLEL`), nginx-Location `= /api/austausch/senden` mit
+  1800 s Lesefrist. Wird eine UI-Verbindung gelöscht, fällt ihr Schalter mit —
+  sonst empfinge eine später gleich benannte andere Maschine sofort.
+  Tests: `tests/test_austausch.py` (SFTP-Doppel `tests/sftp_doppel.py`),
+  `tests/test_mcp_send_file.py`, Browser `frontend/tests/test_dateien_browser.cjs`
+  (Prüfstand `?panel=dateien`). Wie es sich für Agenten und Menschen anfühlt,
+  steht im Skill `skills/dateiaustausch/SKILL.md`.
+- **Generisch, nicht workflow-spezifisch:** Integrationen kommen aus `integrations.yaml`
+  (`call_integration`-Tool); jedes Zielsystem ist nur eine Konfig-Zeile. Beim Erweitern
+  nichts Workflow-Spezifisches im Code hartverdrahten.
+
+### Status-Tabelle (Stand 26.06.2026, überholt — nur noch Geschichte)
+
+| Teil | Verifikation |
+|------|--------------|
+| Login/Auth (Cookie, API+WS) | ✅ E2E getestet 12.07.2026 |
+| Chat-Persistenz (SQLite) + Markdown | ✅ E2E getestet 12.07.2026 (Neustart + Kontext) |
+| Host-Key-Pinning (TOFU, known_hosts) | ✅ E2E getestet 12.07.2026 (inkl. Manipulations-Test) |
+| Terminal: persistente Sessions + Reconnect | ✅ E2E gegen Test-sshd 12.07.2026 |
+| Datei-Browser: Editor/Up-/Download/mkdir/rename/delete (WS+SFTP) | ✅ E2E getestet 12.07.2026 |
+| Mailbox-Roundtrip | ✅ real getestet |
+| files.py / config.py (Dateibaum, Settings, Path-Traversal) | ✅ real getestet |
+| Frontend-Build | ✅ `npm run build` grün |
+| MCP-Server, Orchestrator, FastAPI (LLM-Pfad) | ✅ läuft produktiv gegen Ollama (seit 26.06.2026) |
+| SSH-Bridge (`/ws/ssh`) | ✅ E2E getestet 12.07.2026 (persistente Sessions, sid-Reattach) |
+| MCP-Tunnel (`app/mcp_tunnel.py`) | ✅ E2E verifiziert 07.07.2026 (Host als Test-Agent `lokal`, Port 9100: Handshake + `claude mcp list` ✔ Connected) |
+
+| Backend-Tests (`python -m tests.run_alle`) | ✅ 21 Module grün 02.09.2026 (Standardlib, Host wie Container; httpx-Roundtrip skippt auf dem Host) |
+| Review 16.08.2026 (H/M/N-Befunde) | ✅ Code gefixt + Tests + deployt 16.08.2026 (mit Issues #12–#19) |
+
+Wenn du etwas änderst: bei reinen Standardlib-Modulen (mailbox, files, config, watcher)
+gibt es echte Tests — `cd backend && python -m tests.run_alle` läuft ohne pip und ohne
+Container. Beim LLM-Pfad ehrlich kennzeichnen, was verifiziert ist und was nicht:
+der Anthropic-Pfad ist weiterhin nur unit-getestet (Prompt-Caching, Thinking-Blöcke,
+`stop_reason` — nie gegen die echte API gelaufen, hier läuft Ollama).
+
+### Gotchas (volle Fassung)
+
+- **Banner + Tab-Leiste am Handy** (19.12.2026): Rückfragen/Freigaben/Erinnerungen über
+  `bannerKlappe.js` einklappbar (je Banner + Gerät `ui.bannerZu.<name>`, am Handy ohne Eintrag
+  zu), aufgeklappt `BANNER_LISTE` = höchstens 35vh. Eingeklappt mit `hidden`, nie aushängen —
+  das Rückfragen-Banner hält Antwort-Entwürfe in ungesteuerten Inputs. Seit 26.12.2026: Rückfragen-Banner nur
+  bei Fragen AN den Menschen (Fragen zwischen Agenten erscheinen nur darunter); Erinnerungen
+  eingeklappt ohne eigene Zeile — Abzeichen `ErinnerungenAbzeichen` „⏰ n“ in der TopBar (gemeinsamer
+  Stand in MeineErinnerungen.jsx). Untere Tab-Leiste: ein Knopf = eine Zeile, lange Namen mit „…“.
+  Wachhalten-Knopf 👁/💤 (vorher 🔆, zu nah an ☀️). SSH-Tab-Leiste unter md
+  eine wischbare Zeile, ⇄ × ⏻ nur am aktiven Tab; ⏻/⧉ als SVG (fehlen in Android-Schriften —
+  die Leiste ist HTML ohne Terminal-Schrift). Das Konto-Abzeichen (F14) steht im Tab
+  (`ProjektKonto` meldet per `onKonto`), über dem Terminal nur Fehler/Abweichung.
+
+- **Auth:** alle /api-Routen außer health/auth verlangen das Session-Cookie
+  (`app/auth.py`, Passwort = ADMIN_INITIAL_PASSWORD). Für curl-Tests erst
+  `POST /api/auth/login`, Cookie mitschicken. Ohne gesetztes Passwort ist die
+  API offen (Dev-Modus).
+- Frontend/Backend-Tests im Browser: Host hat keine GUI-Libs — Headless-Chrome
+  aus Docker nutzen (`zenika/alpine-chrome:with-puppeteer`, --network=host,
+  NODE_PATH=/usr/src/app/node_modules).
+- **TLS:** echte lokale CA statt self-signed — `scripts/make_cert.sh <domain> <ip…>`
+  erzeugt/erneuert ssl/{ca.crt,fullchain.pem,privkey.pem} (CA 10 Jahre, Server-Zert
+  825 Tage → ~alle 2 Jahre neu ausstellen + `docker compose restart`; Handys behalten
+  die CA). ca.crt wird unter https://…/ca.crt zum Import angeboten.
+  Die Domain (Default `agent-dashboard.local`) muss im lokalen DNS auf den
+  Docker-Host zeigen, z.B. per Pi-hole (`pihole-FTL --config dns.hosts`).
+
+- **Datei-Editor & Kodierung:** `files.decode_text` liest utf-8 (auch BOM), utf-16 (BOM)
+  und cp1252 tolerant — nur echte Binärdaten (NUL-Bytes) werden abgelehnt. Das
+  `encoding` aus dem Lese-Ergebnis geht beim Speichern mit zurück, die Datei bleibt
+  also in ihrer Kodierung (Windows-Agenten-PCs!). Gilt für Workspace UND SFTP.
+- **Projekt-Terminals + tmux** (11.10.2026, `app/projekte.py`, per /ausfragen
+  abgenommen): Tab `werkstatt · zeitalter` = sid `p:zeitalter`; die Brücke führt
+  auf dem Zielrechner EINE Shell-Zeile aus: `has-session -t =name` (exakt) →
+  sonst `new-session -d -c <pfad>` + Startbefehl per `send-keys -l` (literal, die
+  Eingabe wartet im PTY bis die Shell liest) → `status off`, `mouse on`,
+  `history-limit 50000` (global, VOR dem Anlegen — wirkt nur für neue Fenster)
+  → `exec attach -d` (wirft andere Clients ab, gewählt). **tmux 3.4 nimmt das
+  `=`-Präfix nur bei has-/kill-session an**, bei send-keys/set-option/
+  capture-pane/attach heißt es „can't find pane" — dort der nackte Name (die
+  exakte Sitzung existiert dann schon, sie gewinnt vor Präfix-Treffern). Ohne
+  tmux (Windows-PC: `uname -s` scheitert) Rückfall `cd && befehl` ohne
+  Dauerhaftigkeit. **Kein Replay** für Projekt-Sessions beim Reattach (tmux
+  zeichnet selbst); tmux-kill NUR bei ⏻/kill, nie wenn der SSH-Prozess von
+  selbst endet (Strg-b d = bewusstes Detach). **Neuzeichnen nach Reattach** bei unveränderter Größe
+  NUR für Projekt-Sessions (dort ist nichts nachgespielt, das Fenster bliebe
+  leer): mit tmux per `refresh-client` (`projekte.tmux_neuzeichnen_kommando`,
+  19.12.2026) — der frühere Resize-Wackler (Spalten −1, dann echt) kam als
+  ZWEI SIGWINCH bei Claude Code in der Pane an (nachgemessen, tmux 3.4), und
+  jedes Wiederverbinden am Handy legte jeden Absatz noch einmal in den
+  Verlauf. `_wackler` nur noch ohne tmux bzw. wenn refresh-client scheitert. **refresh-client schickt die Terminal-Modi NICHT** (Maus ?1000/?1002/?1006, ?1049, ?2004 — nur Anhängen und echte Größenänderung tun das): die Brücke merkt sich den Modus-Stand aus dem Strom (`_modi_merken`) und spielt ihn beim Reattach vor (`modi_folge`), sonst blättern Rad und Finger im neuen xterm ins Leere. Replay-Sessions bekommen bei gleicher Größe GAR KEIN Resize (14.10.2026):
+  Claude Code zeichnet auf jedes SIGWINCH den Bildschirm neu, ohne den alten zu
+  löschen — Replay + Wackler ließen die letzte Antwort zwei- bis dreimal
+  untereinander stehen. Die Brücke merkt sich `sess.cols/rows` und reicht nur
+  echte Änderungen weiter. Jede echte Größenänderung ist ein Neuzeichnen von
+  Claude Code (im Pseudo-Terminal nachgemessen, 08.11.2026: Cursor-hoch und
+  drüberschreiben, KEIN \e[2J/\e[3J — was schon im Verlauf liegt, bleibt als
+  Kopie stehen). Darum ändert die Tastatur am Handy die Größe nicht mehr
+  (`frontend/src/termTastatur.js`): bei offener Tastatur behält das Terminal die
+  zuletzt ohne Tastatur gemessene Höhe, wird absolut positioniert und so weit
+  hochgeschoben, dass die Cursorzeile sichtbar bleibt; `anwenden()` läuft in
+  `onResize` VOR dem fit, das Ereignis `tastatur` aus viewport.js stößt es an,
+  der ResizeObserver beobachtet zusätzlich die Hülle. Breitenänderungen (Drehen,
+  Schriftgröße) zeichnen weiter neu — selten. Verlauf im Kopier-Modus = `capture-pane -p -J -S -` über
+  `hole_verlauf`. Vorbelegung liegt NUR im Volume (`workspace/config/
+  projekte.yaml`, uid 10001 — per `docker exec -u app` schreiben), nicht im Repo.
+- **Terminal + ausgeblendetes Panel:** Workspace.jsx versteckt inaktive Panels mit
+  `hidden` (display:none), und App.jsx feuert nach jedem Tab-Wechsel ein `resize`.
+  Ein xterm darin darf dann NICHT fitten und keine Größe melden — `istSichtbar()`
+  aus termVerbindung.js prüfen (Browser-Test in test_terminal_browser.cjs).
+  Der Server verwirft resize < 20×3 zusätzlich (`ssh_bridge.MIN_COLS/MIN_ROWS`).
+  Gefittet wird außerdem über einen ResizeObserver am Terminal-Container
+  (10.10.2026): Textzeile (Aa), Rückfragen-Banner und gezogene Fenster ändern den
+  Platz ohne window-resize — bis zum nächsten Tab-Wechsel passten Zeilen/Spalten
+  dann nicht zum sichtbaren Bereich.
+- **Terminal-Schrift + Zeichenbreiten** (08.11.2026, `frontend/src/termSchrift.js`):
+  Ohne eigene Schrift fiel xterm am Android-Handy auf eine Ersatzschrift ohne
+  viele Claude-Code-Zeichen (⏵⏵, ☐/☒ der Rückfragen-Reiter, ✻ ◐ ⏺ → leere
+  Kästchen). Mitgeliefert in `frontend/public/fonts/` (Lizenzen daneben):
+  DejaVu Sans Mono (Familie „Terminal Mono") + Noto Sans Symbols 2, Teilmenge
+  symbols („Terminal Symbole", per unicode-range nur bei Bedarf geladen);
+  ⎿ und ⧉ übernimmt die Systemschrift. `@font-face` in index.css. Die Webschrift
+  kommt nach dem ersten Messen — `schriftenLaden()` abwarten, dann fontFamily
+  NEU setzen (xterm misst die Zellbreite dabei neu) und fitten. Dazu
+  `@xterm/addon-unicode11` (`allowProposedApi: true`, activeVersion "11"):
+  mit den Unicode-6-Tabellen zählte xterm manche Symbole anders breit als
+  Claude Code, Reste alter Zeilen blieben stehen. **Mindestspalten am Handy**
+  (`pointer: coarse`): unter `MIN_SPALTEN` (50) kürzt Claude Code die Reiter
+  einer Mehrfach-Rückfrage zu „Tes…" — eine gemerkte zu große Schrift wird
+  beim Start verkleinert, A+ bleibt an der Grenze stehen.
+- **Kopieren am Handy per langem Druck** (08.11.2026, `termLangdruck.js` +
+  `termAbsatz.js`): native Auswahl geht im Terminal nicht (touch-action: none
+  fürs Wischen, Maus-Übernahme durch Claude Code, xterm baut Zeilen bei jeder
+  Ausgabe neu). 500 ms ruhiger Finger (≤ 10 px) → Menü am Finger: „Zeile
+  kopieren", „Absatz kopieren" (Block bis zur Leerzeile, ohne ●/⏺/⎿/❯-Marke,
+  ohne │-Rahmen), „Markieren …" = Kopier-Modus mit vormarkiertem Absatz.
+  `bufferToText` zählt Zeilen über `logischeZeilen` — dieselbe Zählung wie das
+  Menü, sonst markiert „Markieren …" daneben. Der Kopier-Modus schließt sich
+  nach jedem Kopieren (Menü, „Markierung kopieren", „Alles kopieren") und
+  zeigt kurz „✓ kopiert". Android bietet für programmgesetzte Markierungen
+  kein eigenes Kopieren-Menü → Knopf „Markierung kopieren".
+- **Kopieren ohne Striche** (20.12.2026, `termKopie.rahmenWeg`): Claude Code (gemessen 2.1.353) zeichnet
+  ein Markdown-Zitat mit `▎ ` vor JEDER Zeile (erste `● ▎ `, leere `  ▎`), Kästen mit `│ … │` + Kanten.
+  `kopierSauber` (Kopier-Modus, natives Kopieren, Strg+C, Langdruck über `saeubern`) nimmt das weg,
+  Marke+Strich werden durch gleich breite Leerzeichen ersetzt (gemeinsame Einrückung fällt danach in
+  einem Zug); Tabellen (├┼┤, innere │) bleiben unverändert. Codeblöcke zeichnet 2.1.353 OHNE Rahmen.
+- **Links im Terminal** (20.12.2026, `frontend/src/termLink.js`): kein web-links-Addon, eigene
+  Erkennung (nur http(s):// und www.) — setzt auch Adressen zusammen, die Claude Code SELBST
+  umbricht (harter Wechsel + Einrückung; Regel wie in termKopie.js: Vorzeile reicht an den Rand
+  und endet mitten in einer Adresse), breite Zeichen über die Zellen-Spalten. Handy: kurzer Tipp
+  (`kurzTipp` in termLangdruck.js) auf einen Link → Menü „Link öffnen ↗“ (echtes `<a target=_blank>`)
+  / „Link kopieren“, NICHT sofort öffnen (ins Terminal tippt man auch so); langer Druck zeigt Link
+  + Zeile/Absatz. PC: `registerLinkProvider` (Hervorheben + Klick, geht auch im Maus-Modus).
+- **Terminal-Fenster verdoppeln** (07.10.2026, `frontend/src/terminalFenster.js`): ◫ in
+  der SSH-Leiste legt ein weiteres Terminal-Panel daneben (Panel-Ids `terminal`,
+  `terminal:2`, … — höchstens 4, Liste in localStorage `terminal-fenster-v1`). Die
+  Tabs gehören ALLEN Fenstern gemeinsam (`<TerminalVorrat>` über der Arbeitsfläche,
+  jeder Tab trägt `fenster`), NICHT je Panel: eine SSH-Session hängt serverseitig an
+  genau einem Client (Close-Code 4000) — getrennte Listen nähmen sie sich gegenseitig
+  weg. Darum öffnet ein Klick auf eine Verbindung, die schon im Nachbarfenster offen
+  ist, ein NEUES Terminal (`tabsFuerKlick`); ⇄ legt einen Tab hinüber (Remount, die
+  Session kommt mit Replay zurück), ✕ schließt das Zweitfenster und holt seine Tabs
+  ins erste. Platz: neues Fenster teilt die Terminal-Zeile gleichmäßig
+  (`nebeneinander`), ein geschlossenes gibt seine Breite dem Nachbarn zurück
+  (`platzZurueck`), „Fenster anordnen" legt alle in die Zeile des ersten.
+- **Fensteranordnung** (`frontend/src/workspaceLayout.js`): `standardLayout(ids)` rechnet
+  die Standardanordnung über ALLE vorhandenen Panels — nie wieder feste Plätze für
+  eine bekannte Handvoll Ids, sonst hat das nächste dynamische Fenster keinen Platz
+  und „Fenster anordnen" liefert eine Überlappung (Issue #24). Dass das Ergebnis
+  überschneidungsfrei ist, prüft `frontend/tests/test_layout.mjs` für 0–8 externe
+  Fenster. Eigene Anordnungen speichert der Dialog „Ansichten"
+  (`WorkspaceViews.jsx`, localStorage `workspace-views-v1`).
+  **Ein iframe stellt im Elterndokument keine Pointer-Events zu** — `raise()` am
+  `onPointerDownCapture` der `<section>` greift bei externen Fenstern deshalb nur
+  auf der Titelleiste; das Nach-vorn-Holen beim Klick INS Fenster hängt an
+  `window.blur` + `document.activeElement` (Workspace.jsx).
+- **Container-Fenster** (Issue #49, `app/container.py`, `components/ContainerPanel.jsx`,
+  per /ausfragen abgenommen 10.11.2026): erste Ausbaustufe NUR lesend — kein
+  Start/Stopp/Hochladen. Panel „Container" gibt es nur, wenn ein Rechner einen
+  Haken hat; Aktualisieren nur per Knopf (keine Dauer-Abfrage). Shell öffnet per
+  Ereignis `terminal:oeffnen` {name, sid} einen Tab im Terminal-Fenster
+  (TerminalVorrat), App.jsx wechselt in der Tab-Ansicht dorthin. **Falle:**
+  `docker exec` liefert Exit 127 auch, wenn IM Container ein Befehl fehlt
+  (distroless ohne ls) — „Werkzeug fehlt" nur bei `<werkzeug>: command not
+  found` der Shell. BusyBox-ls kennt kein `--time-style` → Rückfall ohne
+  Zeitstempel. Echt getestet 10.11.2026 gegen 39 Docker-Container dieses
+  Servers (Test-uvicorn aus dem Prod-Image mit gemountetem backend/, eigener
+  Workspace, Port 5949 — `USER` muss gesetzt sein, sonst scheitert asyncssh);
+  Proxmox nur gegen nachgebaute pct/qm-Ausgaben.
+- **Fenster ein-/ausblenden** (Issue #50, `frontend/src/fensterSichtbar.js` +
+  `components/FensterAuswahl.jsx`): Haken im Menü „Fenster" der TopBar und im
+  Abschnitt „Fenster" der Einstellungen (wirkt sofort, NICHT über Speichern).
+  Pro Gerät im localStorage `workspace-versteckt-v1`. Ausgeblendet = `hidden`
+  + kein Platz im Layout + kein Tab, aber **weiter gemountet** (SSH-Sessions,
+  Chat-Zustand bleiben). Jeder Wechsel ordnet die sichtbaren Fenster neu an
+  (`workspace:reset`); `standardLayout` gibt dafür die Breite leerer Spalten
+  an die belegten ab (bei allen drei belegt unverändert). Ansichten speichern
+  `versteckt` mit (ältere ohne Feld lassen die Sichtbarkeit in Ruhe). Das
+  letzte sichtbare Fenster lässt sich nicht abwählen; ein Push-Sprung auf ein
+  ausgeblendetes Fenster blendet es wieder ein.
+- **Externe Fenster** (`settings.external_windows`, Settings-Dialog): `IP:Port[/pfad]`
+  wird im Frontend zu `/ext/<ip>/<port>/…` — nginx proxyt das per `auth_request`
+  (Session-Cookie) NUR auf private IPv4-Ziele, WebSocket-fähig (noVNC/websockify,
+  Mixed-Content-Problem gelöst). Volle `https://`-URLs landen direkt im iframe.
+  Location-Regex mit `{}`-Quantifiern muss in nginx gequotet sein.
+- `app/` ist ein Namespace-Package; Backend mit cwd `backend/` oder `PYTHONPATH=backend` starten.
+- FastAPI-Port 5000 und MCP-Port 9000 sind **intern** — nicht in docker-compose gemappt.
+- `config/` ist read-only gemountet; editierbare Settings liegen in `/workspace/config/settings.json`
+  (entrypoint kopiert Vorlagen beim ersten Start dorthin).
+- Frontend nutzt relative `fetch('/api/...')` — funktioniert in Dev (Vite-Proxy) und Prod (nginx).
+- supervisord `user=app` wechselt nur die UID, **nicht** HOME — Prozesse, die asyncssh
+  nutzen (api, mcp-tunnel), brauchen `environment=HOME="/home/app"`, sonst
+  PermissionError auf /root/.ssh.
+- SSH-Keys in `secrets/` müssen uid 10001 (`app`) gehören/lesbar sein.
+
+
+## Weniger Umschalten, aufgeräumte Oberfläche (27.12.2026, Stufe A, abgenommen) — Tests `tests/test_projektstatus.py`, Browser `test_leisten_browser.cjs`, `test_terminalfenster_browser.cjs`, `test_keybar_browser.cjs`
+
+Anlass: acht Projekte parallel, „das ständige Umschalten schlaucht am meisten“. Ziel: sehen, wer auf einen
+wartet, ohne durch die Tabs zu tippen, und eine Oberfläche, die nicht vollgestopft ist (Handy UND PC).
+- **Status je Projekt** (`app/projektstatus.py`): Schleife im API-Prozess, alle 10 s je Maschine (gleiche
+  host/port/user = eine Gruppe, Gast-Verbindungen nicht) EIN SSH-Befehl über `remote_files`: für jede Sitzung
+  `has-session -t =name`, `pane_current_command`, `capture-pane -p -e | tail -n 60`. Einordnung
+  (`lies_bildschirm`): Trennlinien = Zeile aus ≥ 10 „─“ (mit Beschriftung erlaubt); Eingabekasten zwischen
+  den letzten zwei Linien mit ❯/> und ≤ 12 Zeilen → „frei“, mit „esc to interrupt“ im Fuß → „arbeitet“;
+  Claude läuft, aber kein Kasten → „wartet“ (Rückfrage/Freigabe-Dialog, Text = letzte 8 Zeilen); Befehl
+  nicht claude/node → „aus“. Gemessen an Claude Code 2.1.358 (Bildschirme in `tests/daten_status/`,
+  bereinigt) plus `tests/daten_67/`. Ein Freigabe-Dialog war im Auto-Modus nicht aufnehmbar → synthetischer Test.
+- **Push** (`Waechter`): „⏳ X wartet auf dich“ beim 2. Sehen von „wartet“ (einmal), „✓ X ist fertig (n min)“
+  bei frei nach ≥ 120 s arbeitet/wartet. Nichts beim ersten Sehen (Neustart des Containers meldet nicht alles
+  neu), nichts, solange das Terminal sichtbar ist (`POST /api/projektstatus/sichtbar` alle 20 s vom offenen
+  Projekt-Tab, gilt 45 s, für alle Namen der Maschinen-Gruppe). Abschaltbar: Setting `projektstatus.push`.
+  Klick öffnet das Projekt (`?tab=terminal&verbindung=…&projekt=…`), `tag projekt-<name>` ersetzt die alte.
+- **Projekt-Wähler** (`ProjektWaehler.jsx`): Handy = statt der Tab-Reihe EIN Knopf „● Name ▾“ (+ „⏳ n“ für
+  wartende anderswo, Konto-Punkt); die Liste zeigt oben „Wartet auf dich“ mit der Frage selbst, dann offene
+  Terminals (× / ⏻), dann je Verbindung Shell/+ Terminal/Projekte mit Status-Punkt, Suche. PC: Tab-Reihe
+  bleibt, Projekt-Tabs tragen den Status-Punkt; ⏳ in der Kopfleiste öffnet den Wähler (`projekte:waehler`).
+- **⚡ Schnellbefehle**: Knopf vorn in der Tastenleiste, am PC Strg+Leertaste (xterm-Handler, sonst ginge
+  NUL raus). Vorgabe weiter, ja, /clear, /compact, /restart + Esc Esc, ⇧Tab, Strg+C; eigene Liste in den
+  Einstellungen (Setting `schnellbefehle` [{text, senden}], also auf allen Geräten gleich). „senden“ schickt
+  ⏎ 150 ms später (sonst wählt Enter in Claude Codes /-Liste einen Vorschlag). Auswahl folgt der Maus nur bei
+  Bewegung — die Liste geht unter dem Zeiger auf, `mouseenter` verstellte sonst die Enter-Wahl.
+- **Teilen** (Android, installierte PWA): `sw.js` lädt NICHT mehr sofort hoch, sondern parkt Dateien + Text
+  im Cache „geteilt“ und öffnet `/?teilen=<id>`; `TeilenDialog.jsx` fragt das Ziel (zuletzt gewähltes Projekt
+  vorbelegt, `ui.teilenZiel`; oder „In den Chat“ wie bisher). Projekt: Dateien → Eingang der Maschine,
+  Pfade (gequotet) + Text werden ins Terminal EINGEFÜGT, nicht gesendet (`teilen.einfuegen` → Terminal holt
+  beim Einhängen ab bzw. per Ereignis). Manifest nimmt jetzt `*/*` an. Gäste: Teilen nicht angebunden.
+- **Aufgeräumt:** Kopfleiste = Titel, ⏳ n, ⏰ n, ⚙, ☰ (Lagebild, Fenster-Haken, Tab-/Fenster-Modus +
+  Anordnen/Ansichten nur am PC, Wachhalten, Hell/Dunkel, Abmelden, Session-Kennung). Tastenleiste vorn
+  ⚡ Esc Tab ↑ ↓ ⏎ Strg ⌨ 📎 ⋯ (passt genau auf 390 px), der Rest in der „⋯“-Zeile (je Gerät gemerkt,
+  `ui.tastenMehr`); ein laufender Modus (⎘/Aa/✂) rückt nach vorn, damit derselbe Knopf ihn ausschaltet.
+  Untere Leiste: Chat/Terminal/Agenten/Dateien, alles andere (Container, externe Fenster) unter „⋯“.
+Nicht gebaut (Stufe B, eigenes /ausfragen): globale Skills/Werkzeuge, Export, gebündelte Meldungen.
+Nicht verifiziert: Status gegen ein echtes Claude im Container-Betrieb (braucht Deploy), Teilen am echten
+Android (nur Prüfstand mit nachgebautem Cache), die „⋯“-Untere-Leiste (App.jsx läuft nicht im Prüfstand).

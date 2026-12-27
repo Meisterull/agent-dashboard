@@ -10,6 +10,8 @@ import { langDruck, kurzTipp, pufferZeileBei, spalteBei } from "../termLangdruck
 import { linkAn, linksInZeile, oeffenbar, zeileLesen } from "../termLink";
 import { logischeZeilen, textBei } from "../termAbsatz";
 import KeyBar from "./KeyBar";
+import Schnellbefehle from "./Schnellbefehle";
+import { abholen } from "../teilen";
 import { tastaturOffen, tastaturSchliessen } from "../viewport";
 import { fittenOhneSprung, wischScrollen } from "../termScroll";
 import { imeEingabe } from "../termEingabe";
@@ -175,6 +177,37 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
       warteRef.current.push(data);
     }
   };
+
+  // ⚡ Schnellbefehle (27.12.2026): Text ins Terminal, auf Wunsch mit Enter
+  // hinterher (kurz versetzt: Claude Code soll den Text erst übernehmen,
+  // sonst wählt Enter einen Vorschlag der /-Liste). Tasten-Folgen mit Pause.
+  const [schnellAuf, setSchnellAuf] = useState(false);
+  const schnellAufRef = useRef(setSchnellAuf);
+  schnellAufRef.current = setSchnellAuf;
+  const textSenden = (text, mitEnter) => {
+    sendRaw(text);
+    imeRef.current?.leeren();
+    if (mitEnter) setTimeout(() => sendRaw("\r"), 150);
+    zurueckFokus();
+  };
+  const tastenSenden = (folge) => {
+    folge.forEach(([key, m], i) => setTimeout(() => sendRaw(encodeKey(key, m || {})), i * 100));
+    imeRef.current?.leeren();
+    zurueckFokus();
+  };
+  // Text von außen in DIESES Terminal (Teilen aus anderen Apps, 27.12.2026):
+  // teilen.einfuegen(name, sid, text) — nur einfügen, nie Enter.
+  // Ist die Verbindung noch nicht da, nimmt die Warteschlange ihn auf.
+  useEffect(() => {
+    const hole = () => {
+      const text = abholen(name, sid);
+      if (text) sendRaw(text + " ");
+    };
+    hole(); // vor dem Einhängen vorgemerkt (Terminal ging erst dafür auf)
+    const on = (e) => e.detail?.name === name && e.detail?.sid === sid && hole();
+    window.addEventListener("terminal:einfuegen", on);
+    return () => window.removeEventListener("terminal:einfuegen", on);
+  }, [name, sid]);
 
   const handleKey = (key, fixed = {}) => {
     sendRaw(encodeKey(key, { ...modsRef.current, ...fixed }));
@@ -411,6 +444,12 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
     // Rechtsklick → Browser-Menü statt tmux-Menü (termMaus.js)
     const rechtsklickAb = rechtsklickFuerBrowser(termEl);
     term.attachCustomKeyEventHandler((e) => {
+      // Strg+Leertaste → ⚡ Schnellbefehle (sonst ginge ein NUL-Zeichen raus)
+      if (e.type === "keydown" && e.ctrlKey && !e.altKey && (e.code === "Space" || e.key === " ")) {
+        e.preventDefault();
+        schnellAufRef.current(true);
+        return false;
+      }
       if (
         e.type === "keydown" &&
         e.ctrlKey &&
@@ -1163,7 +1202,11 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
           </button>
         </div>
       )}
+      {schnellAuf && (
+        <Schnellbefehle onText={textSenden} onTasten={tastenSenden} onZu={() => setSchnellAuf(false)} />
+      )}
       <KeyBar
+        onSchnell={() => setSchnellAuf(true)}
         mods={mods}
         onToggleMod={toggleMod}
         onKey={handleKey}

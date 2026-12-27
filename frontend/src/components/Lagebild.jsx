@@ -370,13 +370,16 @@ function entwurfAus(d) {
 }
 
 // Knopf in der TopBar; öffnet auch über ?zeige=lagebild bzw. dashboard:zeige.
-export function LagebildKnopf() {
+export function LagebildKnopf({ nurDialog = false }) {
   const [auf, setAuf] = useState(false);
   useEffect(() => {
     const zeige = (e) => { if (e.detail === "lagebild") setAuf(true); };
     window.addEventListener("dashboard:zeige", zeige);
     return () => window.removeEventListener("dashboard:zeige", zeige);
   }, []);
+  // nurDialog (27.12.2026): Kopfleiste öffnet über das ☰-Menü
+  // (Ereignis dashboard:zeige "lagebild"), der Knopf selbst entfällt dort
+  if (nurDialog) return auf ? <LagebildDialog onClose={() => setAuf(false)} /> : null;
   return (
     <>
       <button data-lagebild-knopf onClick={() => setAuf(true)} title={t("Lagebild — Stand aller Projekte")}

@@ -260,50 +260,30 @@ self.addEventListener("pushsubscriptionchange", (event) => {
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(clients.claim()));
 
+// Teilen aus anderen Apps (27.12.2026): NICHT mehr sofort hochladen —
+// erst entscheidet der Mensch im Dashboard, wohin (Projekt-Terminal oder
+// Chat). Bis dahin liegen Dateien + Text im Cache „geteilt“ unter einer id.
+const TEILEN_CACHE = "geteilt";
+
 async function geteiltesAblegen(request) {
   const daten = await request.formData();
   const dateien = daten.getAll("files").filter((f) => f && f.size);
   const text = [daten.get("title"), daten.get("text"), daten.get("url")]
     .filter(Boolean)
     .join(" ");
-
-  let pfade = [];
-  let uploadFehler = false;
-  if (dateien.length) {
-    const tag = new Date().toISOString().slice(0, 10);
-    const form = new FormData();
-    for (const f of dateien) form.append("files", f, f.name || "geteilt");
-    try {
-      const antwort = await fetch(
-        `/api/files/upload?path=${encodeURIComponent("uploads/chat/" + tag)}`,
-        { method: "POST", body: form, credentials: "same-origin" },
-      );
-      if (antwort.ok) {
-        const d = await antwort.json();
-        pfade = (d.saved || []).map((s) =>
-          typeof s === "string" ? s : s.path,
-        );
-      } else {
-        uploadFehler = true;
-      }
-    } catch {
-      uploadFehler = true;
-    }
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const cache = await caches.open(TEILEN_CACHE);
+  const namen = [];
+  for (const [i, f] of dateien.entries()) {
+    namen.push(f.name || `geteilt-${i + 1}`);
+    await cache.put(`/geteilt/${id}/${i}`, new Response(f, {
+      headers: { "Content-Type": f.type || "application/octet-stream" },
+    }));
   }
-
-  // Als fertigen Entwurf in den Chat geben: Der Nutzer ergänzt seine Frage
-  // und schickt ab. Die Anhänge sind zu diesem Zeitpunkt bereits abgelegt.
-  // Ein gescheiterter Upload (Sitzung abgelaufen, Server weg) wird NICHT
-  // verschluckt (Review P2): der Parameter lässt den Chat eine übersetzte
-  // Meldung zeigen, statt dass man an angehängte Dateien glaubt.
-  const entwurf = [text, pfade.length ? `Anhänge: ${pfade.join(", ")}` : ""]
-    .filter(Boolean)
-    .join("\n\n");
-  return Response.redirect(
-    `/?tab=chat&entwurf=${encodeURIComponent(entwurf)}` +
-      (uploadFehler ? "&teilen_fehler=1" : ""),
-    303,
-  );
+  await cache.put(`/geteilt/${id}/meta`, new Response(JSON.stringify({ text, namen }), {
+    headers: { "Content-Type": "application/json" },
+  }));
+  return Response.redirect(`/?teilen=${id}`, 303);
 }
 
 self.addEventListener("fetch", (event) => {

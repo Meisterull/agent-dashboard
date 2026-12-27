@@ -535,6 +535,9 @@ export const getSshBuffer = (name, sid) =>
 export const getSshSessions = () => jget("/api/ssh/sessions");
 // Projekt-Terminals (11.10.2026): {projekte: {verbindung: [{name, pfad, befehl}]}}
 export const getProjekte = () => jget("/api/projekte");
+export const getProjektStatus = () => jget("/api/projektstatus");
+export const meldeSichtbar = (verbindung, projekt) =>
+  jsend("/api/projektstatus/sichtbar", "POST", { verbindung, projekt });
 export const putProjekte = (verbindung, projekte) =>
   jsend(`/api/projekte/${encodeURIComponent(verbindung)}`, "PUT", { projekte });
 // Claude-Konten (F14): Liste pflegen, Konto eines Projekt-Terminals (soll/ist),
