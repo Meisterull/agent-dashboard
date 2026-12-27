@@ -120,6 +120,11 @@ backend/
                            SSH-Befehl (tmux capture-pane) → arbeitet/wartet/frei/aus; Push bei
                            „wartet“ und „fertig“ (> 2 min), nicht für sichtbare Terminals;
                            GET /api/projektstatus, POST …/sichtbar (s. CHRONIK)
+    skills.py              Globale Skills (27.12.2026, Stufe B): Bibliothek in DATA_CONFIG_DIR/skills,
+                           ZIP-Import/-Export, Abgleich alle 10 min nach ~/.claude/skills jeder Maschine
+                           (Manifest .dashboard.json, fremde nie überschreiben), CLAUDE.md-Block
+    runden.py              Push-Meldungen in Runden (Stufe B): sofort vs. sammeln, Takt, Nachtruhe,
+                           runde.json; /api/runde für die Sammelstelle
     mcp_tunnel.py          Reverse-SSH-Tunnel: MCP-Server auf die Agenten-PCs
                            (supervisord `mcp-tunnel`, Gate MCP_TUNNEL_ENABLED)
     benutzer.py            Gast-Benutzer (25.12.2026): Name+Passwort (scrypt), Freigaben je Projekt,
@@ -137,6 +142,9 @@ frontend/                  React 18 + Vite 6 + Tailwind v4 (komplettes Dashboard
                            components/ProjektWaehler.jsx = Liste „Wartet auf dich“ + Projekte (27.12.2026)
   src/schnellbefehle.js    ⚡ Vorgabe + Tasten-Folgen; components/Schnellbefehle.jsx (Liste),
                            SchnellbefehleEinstellung.jsx (Setting `schnellbefehle`, `projektstatus.push`)
+  src/offeneFragen.js      Rückfragen an den Menschen als gemeinsamer Stand (⏳-Zahl, Sammelstelle);
+                           components/Sammelstelle.jsx, SkillsEinstellung.jsx, RundenEinstellung.jsx (Stufe B)
+  src/termWechsel.js       quer wischen über dem Terminal = nächstes/voriges offenes Terminal
   src/teilen.js            Teilen aus anderen Apps: Cache „geteilt“ lesen/leeren, Text fürs Terminal
                            vormerken; components/TeilenDialog.jsx (Ziel wählen); public/sw.js parkt
   src/sprache.js           Oberfläche zweisprachig (de/en), ohne i18n-Paket:
@@ -234,6 +242,7 @@ cd frontend && node tests/test_link.mjs            # Links im Terminal finden, a
 #   tests/test_agents_browser.cjs     Agenten-Panel: Nachrichten (#33)
 #   tests/test_terminal_browser.cjs   Terminal wischen/Größenwechsel (#35), Wortvorschläge
 #   tests/test_keybar_browser.cjs     Tastenleiste: Hauptzeile passt aufs Handy, „⋯“-Zeile wischbar
+#   tests/test_stufeb_browser.cjs     Skill-Bibliothek (?panel=skills), Sammelstelle + Runden (?panel=sammelstelle)
 #   tests/test_leisten_browser.cjs    Kopfleiste ☰/⏳, Teilen-Dialog (?panel=leisten), ⚡ + Strg+Leertaste (?panel=link)
 #   tests/test_dateien_browser.cjs    Datei-Panel: Austausch-Ordner (📥/📤)
 #   tests/test_schrift_browser.cjs    Terminal-Schrift geladen, Unicode 11, ≥ 50 Spalten (?panel=schrift)
@@ -269,6 +278,8 @@ python scripts/agent_watcher.py --agent frontend --root /tmp/mb/mailboxes --dry-
 cd backend && python -m tests.run_alle             # alle Module (je eigener Prozess)
 cd backend && python -m tests.test_mcp_tools       # einzelnes Modul
 cd backend && python -m tests.test_projekte        # Projekt-Terminals: YAML, tmux-Zeile, Brücke
+cd backend && python -m tests.test_skills          # Skills: Prüfungen, ZIP/Zip-Slip, CLAUDE.md-Block, Abgleich gegen SFTP-Doppel
+cd backend && python -m tests.test_runden          # Runden: sofort/sammeln, Sammelfenster, Nachtruhe, aus, Neustart, dringend
 cd backend && python -m tests.test_projektstatus   # Status je Projekt: echte Bildschirme (daten_status/), Wächter-Regeln, echtes tmux
 cd backend && python -m tests.test_container       # Container-Fenster: Parser, Prüfungen, sudo-Rückfall, Shell-sid
 cd backend && python -m tests.test_issues_52_65    # Issues #52–#65 (Freigaben, Geheimnisse, Vorgänge, Kosten …)

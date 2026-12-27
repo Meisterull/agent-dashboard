@@ -19,6 +19,7 @@ import { t } from "../sprache";
 // besser ein fremd aussehender Dialog als gar keiner.
 
 let zeigeDialog = null; // vom DialogHost registriert
+let dialogNr = 0; // je Dialog ein eigener Schlüssel (s. key unten)
 
 // `haken: { label, initial }` hängt EINE Zusatzwahl an die Bestätigung (z. B.
 // „auch Nachrichten wecken", Issue #65). Dann löst das Promise bei OK mit
@@ -78,7 +79,7 @@ export function DialogHost() {
 
   useEffect(() => {
     zeigeDialog = (opts) =>
-      new Promise((resolve) => setSchlange((q) => [...q, { ...opts, resolve }]));
+      new Promise((resolve) => setSchlange((q) => [...q, { ...opts, resolve, nr: ++dialogNr }]));
     return () => {
       zeigeDialog = null;
     };
@@ -114,7 +115,10 @@ export function DialogHost() {
   };
 
   return (
-    <Modal title={dlg.title} onClose={abbrechen}>
+    // key je Dialog (27.12.2026): zwei Nachfragen direkt hintereinander
+    // teilten sonst dasselbe ungesteuerte Eingabefeld — die zweite begann
+    // mit dem Text der ersten.
+    <Modal key={dlg.nr} title={dlg.title} onClose={abbrechen}>
       <form onSubmit={submit} className="space-y-3 text-sm">
         {dlg.text && (
           <p className="whitespace-pre-line text-slate-600 dark:text-slate-300">

@@ -6,21 +6,25 @@ import { LagebildKnopf } from "./Lagebild";
 import { ErinnerungenAbzeichen } from "./MeineErinnerungen";
 import { setzeAn, unterstuetzt } from "../wachhalten";
 import { useProjektStatus, wartende } from "../projektStatus";
+import { useOffeneFragen } from "../offeneFragen";
 
 // Kopfleiste (aufgeräumt 27.12.2026): sichtbar nur Titel, Abzeichen (⏰
 // Erinnerungen, ⏳ wartende Projekte), ⚙ und ☰. Alles Seltene — Fenster,
 // Lagebild, Wachhalten, Hell/Dunkel, Tab-/Fenster-Modus, Abmelden — steht im
 // ☰-Menü. Gleich auf Handy und PC.
 
+// ⏳ n = wartende Terminals + offene Rückfragen an dich; öffnet die
+// Sammelstelle (Stufe B, 27.12.2026)
 function WartenAbzeichen() {
   const s = useProjektStatus();
-  const n = wartende(s).length;
+  const { fragen } = useOffeneFragen();
+  const n = wartende(s).length + fragen.length;
   if (!n) return null;
   return (
     <button
       data-warten-abzeichen
-      onClick={() => window.dispatchEvent(new Event("projekte:waehler"))}
-      title={t("Projekte, die auf dich warten — Liste öffnen")}
+      onClick={() => window.dispatchEvent(new Event("sammelstelle:auf"))}
+      title={t("Wartet auf dich — Sammelstelle öffnen")}
       className="rounded border border-rose-400 bg-rose-100 px-2 py-1 font-semibold text-rose-700 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-300"
     >
       ⏳ {n}

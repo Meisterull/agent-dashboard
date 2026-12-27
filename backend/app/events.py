@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from app import ereignisse, push
+from app import ereignisse, push, runden
 from app.mailbox import ORCHESTRATOR
 
 MAILBOXES = Path(os.environ.get("WORKSPACE_DIR", "/workspace")) / "mailboxes"
@@ -109,6 +109,7 @@ def lies_snapshot(root: Path) -> dict[str, dict[str, Any]]:
                 # Vorgegebene Antworten (Issue #30) — werden zu Knöpfen in der
                 # Push-Benachrichtigung. Fehlen sie, bleibt nur "Öffnen".
                 "options": env.get("options") or [],
+                "dringend": bool(env.get("dringend")),
             }
         elif kind == "response":
             antworten[env_id] = {
@@ -157,6 +158,8 @@ def neue_meldungen(
                     "optionen": q.get("options") or [],
                     "url": f"/?tab=chat&frage={qid}",
                     "offen": offen,
+                    # Stufe B (27.12.2026): nur dringende Fragen kommen sofort
+                    "dringend": bool(q.get("dringend")),
                 }
             )
     for mid, m in neu.get("nachrichten", {}).items():
@@ -394,17 +397,8 @@ async def _watch_schleife() -> None:
             meldungen = neue_meldungen(alt, neu)
             meldungen += await asyncio.to_thread(_ereignis_push.verarbeite, MAILBOXES, set(betroffene))
             for m in meldungen:
-                await push.sende_an_alle(
-                    m["titel"],
-                    m["text"],
-                    tag=m["tag"],
-                    url=m.get("url", "/"),
-                    extra={
-                        k: m[k]
-                        for k in ("art", "agent", "qid", "fid", "optionen", "offen")
-                        if k in m
-                    },
-                )
+                # sofort oder in die nächste Runde (app/runden.py)
+                await runden.melde(m)
             alt = neu
             _letzter_stand = neu
         except Exception as exc:  # noqa: BLE001 — Push darf den Wächter nie killen

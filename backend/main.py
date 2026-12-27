@@ -134,7 +134,7 @@ from app.files import (
 from app.remote_files import RemoteFilesError
 from app import austausch, erinnerungen, freigaben, geheimnisse, liegezeit, zustellung, zwischenspeicher
 from app import pakete, tagesbericht, vorgaenge
-from app import konten, projektstatus
+from app import konten, projektstatus, runden, skills
 from app import config as _config
 from app import container
 from app import agent_einstellungen
@@ -429,6 +429,180 @@ class SichtbarIn(BaseModel):
 async def projektstatus_sichtbar(body: SichtbarIn) -> dict:
     """Browser zeigt dieses Terminal gerade → keine Push-Meldung dafür."""
     projektstatus.waechter.melde_sichtbar(body.verbindung[:64], body.projekt[:64])
+    return {"ok": True}
+
+
+# --- Globale Skills (27.12.2026, Stufe B, app/skills.py) --------------------
+
+def _skill_fehler(exc: Exception) -> HTTPException:
+    return HTTPException(400, str(exc))
+
+
+@app.on_event("startup")
+async def _skills_start() -> None:
+    global _skills_task, _runden_task
+    _skills_task = asyncio.create_task(skills.schleife())
+    _runden_task = asyncio.create_task(runden.schleife())
+
+
+_skills_task = None
+_runden_task = None
+
+
+@app.get("/api/skills")
+async def skills_liste() -> dict:
+    return {"skills": skills.liste(), "stand": skills.stand,
+            "maschinen": skills.maschinen(), "block": bool(skills.block_text())}
+
+
+class SkillNeuIn(BaseModel):
+    name: str
+    beschreibung: str
+
+
+@app.post("/api/skills")
+async def skill_neu(body: SkillNeuIn) -> dict:
+    try:
+        e = skills.neu(body.name, body.beschreibung)
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+    skills.anstossen()
+    return e
+
+
+@app.get("/api/skills/fremde/{maschine}")
+async def skills_fremde(maschine: str) -> dict:
+    try:
+        return {"skills": await skills.fremde(maschine)}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Maschine nicht erreichbar: {exc}") from exc
+
+
+class SkillUebernahmeIn(BaseModel):
+    maschine: str
+    namen: list[str]
+
+
+@app.post("/api/skills/uebernehmen")
+async def skills_uebernehmen(body: SkillUebernahmeIn) -> dict:
+    try:
+        return {"skills": await skills.uebernehmen(body.maschine, body.namen[:50])}
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+
+
+@app.post("/api/skills/import")
+async def skills_import(request: Request, ersetzen: bool = False) -> dict:
+    roh = await request.body()
+    try:
+        e = skills.import_zip(roh, ersetzen=ersetzen)
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+    skills.anstossen()
+    return {"skills": e}
+
+
+@app.get("/api/skills/export")
+async def skills_export_alle() -> Response:
+    return Response(skills.export_zip(), media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="skills.zip"'})
+
+
+@app.post("/api/skills/abgleich")
+async def skills_abgleich() -> dict:
+    return {"stand": await skills.abgleich_alle()}
+
+
+@app.get("/api/skills/{name}/export")
+async def skill_export(name: str) -> Response:
+    try:
+        roh = skills.export_zip([skills.pruefe_name(name)])
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+    return Response(roh, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.zip"'})
+
+
+@app.get("/api/skills/{name}/datei")
+async def skill_datei_lesen(name: str, pfad: str) -> dict:
+    try:
+        return {"pfad": pfad, "text": skills.lies_datei(name, pfad)}
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+
+
+class SkillDateiIn(BaseModel):
+    pfad: str
+    text: str
+
+
+@app.put("/api/skills/{name}/datei")
+async def skill_datei_schreiben(name: str, body: SkillDateiIn) -> dict:
+    try:
+        e = skills.schreibe_datei(name, body.pfad, body.text)
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+    skills.anstossen()
+    return e
+
+
+@app.delete("/api/skills/{name}/datei")
+async def skill_datei_loeschen(name: str, pfad: str) -> dict:
+    try:
+        e = skills.loesche_datei(name, pfad)
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+    skills.anstossen()
+    return e
+
+
+@app.delete("/api/skills/{name}")
+async def skill_loeschen(name: str) -> dict:
+    try:
+        skills.loesche(name)
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+    skills.anstossen()
+    return {"ok": True}
+
+
+class SkillProjektIn(BaseModel):
+    verbindung: str
+    projekt: str
+
+
+@app.post("/api/skills/{name}/in-projekt")
+async def skill_in_projekt(name: str, body: SkillProjektIn) -> dict:
+    try:
+        return await skills.in_projekt(body.verbindung, body.projekt, name)
+    except skills.SkillFehler as exc:
+        raise _skill_fehler(exc) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Maschine nicht erreichbar: {exc}") from exc
+
+
+# --- Meldungen in Runden + Sammelstelle (app/runden.py) ---------------------
+
+@app.get("/api/runde")
+async def runde_lesen() -> dict:
+    d = runden.lade()
+    einst = runden.einstellung(load_settings())
+    naechste = None
+    if d["gesammelt"] and einst["runde_min"]:
+        naechste = float(d.get("letzte") or 0) + einst["runde_min"] * 60
+    return {"gesammelt": d["gesammelt"], "verlauf": d["verlauf"], "letzte": d.get("letzte") or 0,
+            "naechste": naechste, "einstellung": einst}
+
+
+class AbhakenIn(BaseModel):
+    ids: list[str] | None = None
+
+
+@app.post("/api/runde/abhaken")
+async def runde_abhaken(body: AbhakenIn) -> dict:
+    d = runden.lade()
+    runden.abhaken(d, body.ids)
+    runden.speichere(d)
     return {"ok": True}
 
 
@@ -1587,6 +1761,7 @@ async def open_questions(to: str | None = None) -> dict:
                     item = normalize_envelope(env)
                     item["agent"] = agent_dir.name  # in wessen Inbox die Frage liegt
                     item["fuer_mensch"] = agent_dir.name == ORCHESTRATOR
+                    item["dringend"] = bool(env.get("dringend"))
                     out.append(item)
     return {"questions": out, "orchestrator": ORCHESTRATOR}
 

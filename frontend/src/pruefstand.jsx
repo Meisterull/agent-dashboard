@@ -8,6 +8,8 @@
 //   ?panel=banner                Rückfragen/Freigaben/Erinnerungen eingeklappt -> tests/test_banner_browser.cjs
 //   ?panel=keybar                Tastenleiste      -> tests/test_keybar_browser.cjs
 //   ?panel=leisten               Kopfleiste ☰/⏳ + Teilen-Dialog (27.12.2026) -> tests/test_leisten_browser.cjs
+//   ?panel=skills                Skill-Bibliothek in den Einstellungen (Stufe B) -> tests/test_stufeb_browser.cjs
+//   ?panel=sammelstelle          Sammelstelle + Runden-Einstellung (Stufe B)     -> tests/test_stufeb_browser.cjs
 //   ?panel=terminal              xterm + Leiste    -> tests/test_terminal_browser.cjs
 //   ?panel=dateien               Datei-Panel       -> tests/test_dateien_browser.cjs
 //   ?panel=terminalfenster       Terminal verdoppeln -> tests/test_terminalfenster_browser.cjs
@@ -59,6 +61,9 @@ import { mausSchalter, mausStandard, rechtsklickFuerBrowser } from "./termMaus";
 import MausHinweis, { TerminalMausEinstellung } from "./components/MausHinweis";
 import TopBar from "./components/TopBar";
 import TeilenDialog from "./components/TeilenDialog";
+import SkillsEinstellung from "./components/SkillsEinstellung";
+import Sammelstelle from "./components/Sammelstelle";
+import RundenEinstellung from "./components/RundenEinstellung";
 import { abholen as teilenAbholen } from "./teilen";
 import "./index.css";
 
@@ -1648,7 +1653,7 @@ if (welches === "terminal") {
   window.__ereignisse = [];
   window.__uploads = [];
   window.__abholen = teilenAbholen;
-  for (const ev of ["projekte:waehler", "terminal:oeffnen", "terminal:einfuegen", "dashboard:zeige", "workspace:reset"])
+  for (const ev of ["projekte:waehler", "sammelstelle:auf", "terminal:oeffnen", "terminal:einfuegen", "dashboard:zeige", "workspace:reset"])
     window.addEventListener(ev, (e) => window.__ereignisse.push({ typ: ev, detail: e.detail ?? null }));
   window.fetch = (url) => {
     const json = (data) => Promise.resolve({ ok: true, status: 200, json: async () => data });
@@ -1695,6 +1700,98 @@ if (welches === "terminal") {
           onFensterUmschalten={(id) => setVersteckt((v) => { const n = new Set(v); n.has(id) ? n.delete(id) : n.add(id); return n; })}
         />
         <div data-theme={theme} className="flex-1" />
+      </div>
+    );
+  }
+  createRoot(document.getElementById("root")).render(<Stand />);
+} else if (welches === "skills") {
+  // Skill-Bibliothek (Stufe B) gegen ein fetch-Doppel mit Gedächtnis:
+  // window.__aufrufe schneidet jede Anfrage mit (Methode, URL, Rumpf).
+  window.__aufrufe = [];
+  const bib = {
+    "rueckfragen-buendeln": { "SKILL.md": "---\nname: rueckfragen-buendeln\ndescription: Regeln für Rückfragen\n---\n", "CLAUDE-md-block.md": "## Regeln\n" },
+  };
+  const eintrag = (n, quelle = "bibliothek") => ({ name: n, description: quelle === "dashboard" ? "Dateien austauschen" : "Regeln für Rückfragen", quelle,
+    dateien: Object.keys(bib[n] || { "SKILL.md": 1 }).sort(), block: !!(bib[n] || {})["CLAUDE-md-block.md"], groesse: 10, hash: "h" });
+  window.fetch = async (url, opt = {}) => {
+    const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
+    const u = new URL(String(url), location.origin);
+    const methode = opt.method || "GET";
+    const rumpf = typeof opt.body === "string" ? JSON.parse(opt.body) : opt.body ? "(datei)" : null;
+    window.__aufrufe.push({ methode, url: u.pathname + u.search, rumpf });
+    const teile = u.pathname.split("/").map(decodeURIComponent);
+    if (u.pathname === "/api/skills" && methode === "GET")
+      return json({ skills: [eintrag("dateiaustausch", "dashboard"), ...Object.keys(bib).sort().map((n) => eintrag(n))],
+        maschinen: [{ name: "server", namen: ["server", "werkstatt"] }, { name: "laptop", namen: ["laptop"] }],
+        stand: { server: { ok: true, konflikte: [], fehler: [] }, laptop: { ok: false, konflikte: ["rueckfragen-buendeln"], fehler: [] } } });
+    if (u.pathname === "/api/skills" && methode === "POST") {
+      bib[rumpf.name] = { "SKILL.md": `---\nname: ${rumpf.name}\ndescription: ${rumpf.beschreibung}\n---\n` };
+      return json(eintrag(rumpf.name));
+    }
+    if (teile[3] && teile[4] === "datei" && methode === "GET") {
+      const quelle = bib[teile[3]] || { "SKILL.md": "---\nname: dateiaustausch\n---\n" };
+      return json({ pfad: u.searchParams.get("pfad"), text: quelle[u.searchParams.get("pfad")] ?? "" });
+    }
+    if (teile[3] && teile[4] === "datei" && methode === "PUT") {
+      bib[teile[3]][rumpf.pfad] = rumpf.text;
+      return json(eintrag(teile[3]));
+    }
+    if (u.pathname === "/api/skills/import") return json({ error: 1, detail: "Skill „x“ gibt es schon — „ersetzen“ wählen, um ihn zu überschreiben." }, u.searchParams.get("ersetzen") ? 200 : 400);
+    if (u.pathname.startsWith("/api/skills/fremde/")) return json({ skills: [{ name: "bug-hunt", description: "Fehlerjagd" }] });
+    if (u.pathname === "/api/skills/uebernehmen") { bib["bug-hunt"] = { "SKILL.md": "x" }; return json({ skills: [] }); }
+    if (u.pathname === "/api/projekte") return json({ projekte: { werkstatt: [{ name: "bot", pfad: "/h/bot" }] } });
+    if (teile[4] === "in-projekt") return json({ ziel: "/h/bot/.claude/skills/" + teile[3], dateien: [] });
+    if (u.pathname === "/api/skills/abgleich") return json({ stand: {} });
+    if (methode === "DELETE") { delete bib[teile[3]]; return json({ ok: true }); }
+    return json({});
+  };
+  createRoot(document.getElementById("root")).render(
+    <div className="max-w-xl p-4 text-sm"><SkillsEinstellung /><DialogHost /></div>,
+  );
+} else if (welches === "sammelstelle") {
+  // Sammelstelle (Stufe B): ein Terminal wartet, zwei Agenten fragen (einer
+  // dringend), zwei Einträge seit der letzten Runde. Antworten/Abhaken landen
+  // in window.__aufrufe; Öffnen eines Terminals in window.__ereignisse.
+  window.__aufrufe = [];
+  window.__ereignisse = [];
+  window.addEventListener("terminal:oeffnen", (e) => window.__ereignisse.push(e.detail));
+  let fragen = [
+    { id: "q1", agent: "orchestrator", sender: "frontend", text: "Blau oder grün?", options: ["blau", "grün"], fuer_mensch: true },
+    { id: "q2", agent: "orchestrator", sender: "frontend", text: "Darf ich die Tabelle umbenennen?", options: [], fuer_mensch: true },
+    { id: "q3", agent: "orchestrator", sender: "backend", text: "Live-System antwortet nicht — neu starten?", options: [], fuer_mensch: true, dringend: true },
+    { id: "q4", agent: "erp", sender: "deverp", text: "unter Agenten", options: [], fuer_mensch: false },
+  ];
+  let runde = { gesammelt: [{ id: "r2", titel: "Task fertig: backend", text: "Migration durch", art: "antwort", zeit: 1766840000 }],
+    verlauf: [{ id: "r1", titel: "✓ fallakte ist fertig (5 min)", text: "", art: "fertig", zeit: 1766830000 }], naechste: 1766841800 };
+  window.fetch = async (url, opt = {}) => {
+    const json = (data) => ({ ok: true, status: 200, json: async () => data });
+    const u = String(url);
+    const rumpf = typeof opt.body === "string" ? JSON.parse(opt.body) : null;
+    if (opt.method) window.__aufrufe.push({ methode: opt.method, url: u, rumpf });
+    if (u.startsWith("/api/projektstatus")) return json({ status: { werkstatt: { bot: { zustand: "wartet", text: "Tee oder Kaffee?", seit: 1 } } } });
+    if (u.startsWith("/api/questions/") && u.endsWith("/answer")) {
+      const qid = u.split("/")[4];
+      fragen = fragen.filter((q) => q.id !== qid);
+      return json({ ok: true });
+    }
+    if (u.startsWith("/api/questions")) return json({ questions: fragen });
+    if (u === "/api/runde/abhaken") {
+      const ids = rumpf.ids;
+      runde = { ...runde, gesammelt: ids ? runde.gesammelt.filter((x) => !ids.includes(x.id)) : [],
+        verlauf: ids ? runde.verlauf.filter((x) => !ids.includes(x.id)) : [] };
+      return json({ ok: true });
+    }
+    if (u.startsWith("/api/runde")) return json(runde);
+    return json({});
+  };
+  function Stand() {
+    const [settings, setSettings] = useStateP({ meldungen: {} });
+    window.__settings = settings;
+    return (
+      <div className="p-4 text-sm">
+        <button data-oeffnen onClick={() => window.dispatchEvent(new Event("sammelstelle:auf"))}>Sammelstelle</button>
+        <RundenEinstellung settings={settings} update={(k, v) => setSettings((s) => ({ ...s, [k]: v }))} />
+        <Sammelstelle />
       </div>
     );
   }

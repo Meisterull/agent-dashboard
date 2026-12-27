@@ -14,6 +14,7 @@ import Schnellbefehle from "./Schnellbefehle";
 import { abholen } from "../teilen";
 import { tastaturOffen, tastaturSchliessen } from "../viewport";
 import { fittenOhneSprung, wischScrollen } from "../termScroll";
+import { querWischen } from "../termWechsel";
 import { imeEingabe } from "../termEingabe";
 import { kopierSauber, zeilenEnden } from "../termKopie";
 import { Herzschlag, Warteschlange, istSichtbar, plausibleGroesse } from "../termVerbindung";
@@ -109,7 +110,7 @@ function leseSchrift() {
   return gemerkt >= SCHRIFT_MIN && gemerkt <= SCHRIFT_MAX ? gemerkt : 13;
 }
 
-export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEnded }) {
+export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEnded, onWisch }) {
   const ref = useRef(null);
   const fitRef = useRef(null);
   const wsRef = useRef(null);
@@ -162,6 +163,8 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
   // Verbindungs-Effect (und damit den WebSocket) neu aufbaut.
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
+  const onWischRef = useRef(onWisch);
+  onWischRef.current = onWisch;
 
   const clearMods = () => setMods({ ctrl: false, alt: false, shift: false });
   const toggleMod = (name) => setMods((m) => ({ ...m, [name]: !m[name] }));
@@ -359,6 +362,8 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
     // Hat eine TUI das Sagen (Claude Code: Alternativpuffer/Maus-Reporting),
     // reicht dieselbe Geste den Fingerweg als Mausrad an die Anwendung weiter.
     const scrollGeste = wischScrollen(term);
+    // quer wischen = anderes Terminal (termWechsel.js)
+    const querAb = querWischen(term.element, (r) => onWischRef.current?.(r));
 
     // Wortvorschläge der Bildschirmtastatur: xterm schickt nach einem
     // angenommenen Vorschlag die ganze Zeile noch einmal (termEingabe.js).
@@ -783,6 +788,7 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
       groesse.disconnect();
       clearTimeout(fitTimer);
       scrollGeste();
+      querAb();
       ime.abraeumen();
       imeRef.current = null;
       termEl.removeEventListener("mousedown", onTermMouseDown);

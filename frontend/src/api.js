@@ -536,6 +536,33 @@ export const getSshSessions = () => jget("/api/ssh/sessions");
 // Projekt-Terminals (11.10.2026): {projekte: {verbindung: [{name, pfad, befehl}]}}
 export const getProjekte = () => jget("/api/projekte");
 export const getProjektStatus = () => jget("/api/projektstatus");
+// Globale Skills (27.12.2026, Stufe B, app/skills.py)
+export const getSkills = () => jget("/api/skills");
+export const skillNeu = (name, beschreibung) => jsend("/api/skills", "POST", { name, beschreibung });
+export const skillDatei = (name, pfad) =>
+  jget(`/api/skills/${encodeURIComponent(name)}/datei?pfad=${encodeURIComponent(pfad)}`);
+export const skillDateiSpeichern = (name, pfad, text) =>
+  jsend(`/api/skills/${encodeURIComponent(name)}/datei`, "PUT", { pfad, text });
+export const skillDateiLoeschen = (name, pfad) =>
+  jsend(`/api/skills/${encodeURIComponent(name)}/datei?pfad=${encodeURIComponent(pfad)}`, "DELETE");
+export const skillLoeschen = (name) => jsend(`/api/skills/${encodeURIComponent(name)}`, "DELETE");
+export const skillsAbgleich = () => jsend("/api/skills/abgleich", "POST", {});
+export const skillsFremde = (maschine) => jget(`/api/skills/fremde/${encodeURIComponent(maschine)}`);
+export const skillsUebernehmen = (maschine, namen) => jsend("/api/skills/uebernehmen", "POST", { maschine, namen });
+export const skillInProjekt = (name, verbindung, projekt) =>
+  jsend(`/api/skills/${encodeURIComponent(name)}/in-projekt`, "POST", { verbindung, projekt });
+export async function skillsImport(datei, ersetzen = false) {
+  const r = await fetch(`/api/skills/import${ersetzen ? "?ersetzen=true" : ""}`, {
+    method: "POST", body: datei, credentials: "same-origin",
+    headers: { "Content-Type": "application/zip" },
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+  return d;
+}
+// Meldungen in Runden + Sammelstelle (app/runden.py)
+export const getRunde = () => jget("/api/runde");
+export const rundeAbhaken = (ids = null) => jsend("/api/runde/abhaken", "POST", { ids });
 export const meldeSichtbar = (verbindung, projekt) =>
   jsend("/api/projektstatus/sichtbar", "POST", { verbindung, projekt });
 export const putProjekte = (verbindung, projekte) =>

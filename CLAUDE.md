@@ -71,6 +71,8 @@ Welcher Test was prüft, steht in `docs/VERZEICHNIS.md` (Abschnitt „Tests je D
 - **Neue Route, die Gäste brauchen:** in `benutzer.erlaubt` UND in `ERWARTET` von
   `test_gaeste.test_alle_routen_gegen_die_allowlist` eintragen — sonst ist sie für Gäste zu (deny by default).
   Remote-Dateirouten prüfen Gast-Pfade zusätzlich mit `_gast_pfad`.
+- **Push-Meldungen nur über `runden.melde(m)`** (app/runden.py), nicht direkt `push.sende_an_alle` — sonst
+  umgeht die Meldung das Bündeln. Was sofort kommen muss, gehört in `runden.ist_sofort`.
 - **Skills mitziehen:** ändert sich das Verhalten von `app/austausch.py` oder MCP-Tool-Signaturen, auch
   `skills/<name>/SKILL.md` anpassen.
 - **Provider-neutral bleiben** (`app/llm.py`): nichts Anthropic-Spezifisches in orchestrator_core/main.
@@ -129,6 +131,10 @@ Die volle Begründung zu jedem Punkt steht in `docs/CHRONIK.md`, Abschnitt „Ar
   dann nicht überschreibend umbenennen. Die API nimmt den Verbindungs-Cache `remote_files.sftp_client`; das
   MCP-Tool `send_file` läuft im MCP-PROZESS und baut frische Verbindungen (der Cache hängt am Event-Loop der
   API und ist dort tabu).
+
+- **Globale Skills** (`app/skills.py`): auf den Maschinen nur anfassen, was in `~/.claude/skills/.dashboard.json`
+  steht — ein fremder Skill gleichen Namens bleibt (Konflikt). Die globale CLAUDE.md nur zwischen
+  `<!-- dashboard:anfang -->`/`<!-- dashboard:ende -->` ändern; weitere Konten verlinken skills/, NICHT CLAUDE.md.
 
 ## Sicherheit
 

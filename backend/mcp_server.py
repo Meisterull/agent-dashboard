@@ -967,6 +967,7 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             sender: str | None = None,
             reply_to: str | None = None,
             options: list[str] | None = None,
+            dringend: bool = False,
         ) -> dict:
             """Eine Rückfrage stellen, die eine Antwort braucht (Status needs_confirm).
 
@@ -980,6 +981,11 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             öffnen (Issue #30). Für Fragen mit schwerwiegenden Folgen bewusst
             WEGLASSEN: Ohne Optionen führt der Weg über die App, wo die volle
             Frage sichtbar ist, statt über einen Knopf am Sperrbildschirm.
+
+            Push-Meldungen an den Menschen kommen gebündelt in Runden (Standard
+            alle 30 min). `dringend=True` schickt diese Frage SOFORT — nur, wenn
+            ohne Antwort Schaden oder Stillstand droht (Live-System kaputt, Frist
+            heute). Sonst weglassen: die Antwort kommt mit der nächsten Runde.
             """
             try:
                 absender = ident(sender, "sender") if identity else (sender or "orchestrator")
@@ -1000,6 +1006,7 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
                     # Höchstens zwei: mehr Knöpfe zeigt keine Benachrichtigung
                     # an, und im Banner wird es unübersichtlich.
                     "options": [str(o) for o in options[:2]] if options else None,
+                    **({"dringend": True} if dringend else {}),
                 }
             )
             # Frage an die laufenden Tasks des Fragestellers heften (Issue #17):

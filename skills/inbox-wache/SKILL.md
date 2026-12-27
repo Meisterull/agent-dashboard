@@ -83,7 +83,9 @@ geblieben.
   größeren Aufträgen, ob du sie jetzt vorziehen sollst. Kleine Nachrichten
   erledigst du nebenbei.
 - Brauchst du für einen Auftrag eine Entscheidung, frag den Auftraggeber mit
-  `ask(to, question)` — der Task wartet dann auf die Antwort.
+  `ask(to, question)` — der Task wartet dann auf die Antwort. Fragen an den
+  Menschen erreichen ihn gebündelt (Runde alle ~30 min); `dringend=True` nur,
+  wenn ohne Antwort Schaden oder Stillstand droht (Live-System kaputt, Frist heute).
 - Schließe jeden beanspruchten Task ab, auch wenn er scheitert
   (`status="error"` mit dem Grund). Ein offener Anspruch blockiert ihn für
   alle anderen.

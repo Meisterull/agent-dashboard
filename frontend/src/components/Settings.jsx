@@ -18,6 +18,8 @@ import LeitstandEinstellung from "./LeitstandEinstellung";
 import KontenEinstellung from "./KontenEinstellung";
 import BenutzerEinstellung from "./BenutzerEinstellung";
 import SchnellbefehleEinstellung from "./SchnellbefehleEinstellung";
+import SkillsEinstellung from "./SkillsEinstellung";
+import RundenEinstellung from "./RundenEinstellung";
 
 // Das Orchestrator-Modell (`orch_model`) wird bewusst HIER umgeschaltet und
 // nicht im Chat-Kopf: der ist mobil schon voll (Titel + Verlauf-Auswahl +
@@ -255,6 +257,8 @@ export default function Settings({ onClose, fenster = [], versteckt, onFensterUm
             </p>
           </label>
 
+          <RundenEinstellung settings={settings} update={update} />
+
           <MeldungenEinstellungen settings={settings} update={update} />
 
           <div>
@@ -333,6 +337,8 @@ export default function Settings({ onClose, fenster = [], versteckt, onFensterUm
           </div>
 
           <SchnellbefehleEinstellung settings={settings} update={update} />
+
+          <SkillsEinstellung />
 
           <TerminalMausEinstellung />
 

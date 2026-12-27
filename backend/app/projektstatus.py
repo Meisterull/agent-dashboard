@@ -219,7 +219,7 @@ async def lies_maschine(verbindungen: list[str]) -> dict[str, dict[str, str]] | 
 
 async def _melden(m: dict[str, Any]) -> None:
     from urllib.parse import quote
-    from app import config, push
+    from app import config, runden
     if (config.load_settings().get("projektstatus") or {}).get("push", True) is False:
         return
     text = (m.get("text") or "").strip().splitlines()
@@ -230,7 +230,10 @@ async def _melden(m: dict[str, Any]) -> None:
         titel = f"✓ {m['projekt']} ist fertig ({m.get('dauer', 0) // 60} min)"
     url = (f"/?tab=terminal&verbindung={quote(m['verbindung'])}"
            f"&projekt={quote(m['projekt'])}")
-    await push.sende_an_alle(titel, kurz or titel, tag=f"projekt-{m['projekt']}", url=url)
+    # „wartet“ kommt sofort, „fertig“ in die nächste Runde (app/runden.py)
+    await runden.melde({"titel": titel, "text": kurz or titel, "tag": f"projekt-{m['projekt']}",
+                        "url": url, "art": m["art"], "projekt": m["projekt"],
+                        "verbindung": m["verbindung"]})
 
 
 async def schleife() -> None:

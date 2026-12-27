@@ -114,6 +114,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Schnellbefehle (⚡ in der Tastenleiste, 27.12.2026): [{text, senden}].
     # Leer = Vorgabe aus dem Frontend (schnellbefehle.js).
     "schnellbefehle": [],
+    # Meldungen in Runden (27.12.2026, app/runden.py): {runde_min, ruhe_von, ruhe_bis}
+    "meldungen": {},
 }
 
 # Editierbare Felder (Whitelist) — verhindert, dass das UI beliebige Keys setzt.

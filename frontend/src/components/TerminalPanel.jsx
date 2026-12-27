@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { menueLage } from "../menueLage";
 import { getConnections, getProjekte, getSitzungen, getSshSessions, deleteSshSession, meldeSichtbar } from "../api";
 import ProjektWaehler, { StatusPunkt, tabZustand } from "./ProjektWaehler";
+import { nachbar } from "../termWechsel";
 import { useProjektStatus, wartende } from "../projektStatus";
 import { kennung, sitzungFuerProjekt } from "../sitzungKennung";
 import { bestaetigen, melden } from "./Dialog";
@@ -707,6 +708,10 @@ export default function TerminalPanel({ n = 1 }) {
               sid={t.sid}
               visible={active === keyOf(t)}
               onEnded={() => ended(t)}
+              onWisch={(r) => {
+                const n = nachbar(open.map(keyOf), active, r);
+                if (n && n !== active) setActive(n);
+              }}
             />
             {/* F14: Claude-Konto der Projekt-Sitzung, Neustart bei Abweichung */}
             {String(t.sid).startsWith("p:") && (

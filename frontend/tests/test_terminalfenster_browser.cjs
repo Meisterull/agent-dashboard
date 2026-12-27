@@ -273,7 +273,29 @@ const klick = (page, id, text) =>
   await warte(300);
   const gemeldet = await page.evaluate(() => (window.__sichtbar || []).length);
   pruefe("offenes Projekt-Terminal meldet „sichtbar“", gemeldet > 0, gemeldet);
+  // Quer wischen über dem Terminal = nächstes offenes Terminal (27.12.2026)
+  const wisch = async (dx) => {
+    const r = await page.$eval("[data-handy-leiste]", (l) => { const b = l.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.bottom + 150 }; });
+    await page.touchscreen.touchStart(r.x, r.y);
+    for (let i = 1; i <= 6; i++) await page.touchscreen.touchMove(r.x + (dx * i) / 6, r.y + i);
+    await page.touchscreen.touchEnd();
+    await warte(250);
+    return page.$eval("[data-waehler-knopf]", (b) => b.textContent);
+  };
+  const vorWisch = await page.$eval("[data-waehler-knopf]", (b) => b.textContent);
+  const nachLinks = await wisch(-160);
+  pruefe("Wisch nach links wechselt das Terminal", nachLinks !== vorWisch, { vorWisch, nachLinks });
+  const zurueck = await wisch(160);
+  pruefe("Wisch nach rechts kehrt zurück", zurueck === vorWisch, { vorWisch, zurueck });
+  const steil = await page.$eval("[data-handy-leiste]", (l) => { const b = l.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.bottom + 150 }; });
+  await page.touchscreen.touchStart(steil.x, steil.y);
+  for (let i = 1; i <= 6; i++) await page.touchscreen.touchMove(steil.x - i * 12, steil.y + i * 25);
+  await page.touchscreen.touchEnd();
+  await warte(250);
+  pruefe("Senkrechtes Wischen wechselt nicht", (await page.$eval("[data-waehler-knopf]", (b) => b.textContent)) === vorWisch);
+
   // Konto (F14): Abzeichen in der Handy-Leiste, nur als Punkt
+  await warte(1000); // ein Tipp mitten im Schwung stoppt ihn nur (kein Klick)
   await page.tap("[data-waehler-knopf]");
   await warte(200);
   await page.tap('[data-projekt-wahl="werkstatt/zeitalter"]');

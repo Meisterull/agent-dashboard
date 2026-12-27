@@ -41,7 +41,7 @@ const warte = (ms) => new Promise((r) => setTimeout(r, ms));
   pruefe("nur ⏳ 2, ⚙ und ☰ sichtbar", JSON.stringify(kopf.knoepfe) === JSON.stringify(["⏳ 2", "⚙️", "☰"]), kopf.knoepfe);
   pruefe("eine Zeile, kein Überlauf", kopf.hoehe <= 52 && kopf.breit, kopf);
   await page.tap("[data-warten-abzeichen]");
-  pruefe("⏳ öffnet den Projekt-Wähler", (await ereignisse()).includes("projekte:waehler"));
+  pruefe("⏳ öffnet die Sammelstelle", (await ereignisse()).includes("sammelstelle:auf"));
   await page.tap("[data-hauptmenue]");
   await warte(100);
   const menue = await page.$$eval("[data-hauptmenue-liste] [data-menue]", (bs) => bs.filter((b) => b.offsetParent).map((b) => b.dataset.menue));

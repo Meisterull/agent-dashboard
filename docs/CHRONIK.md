@@ -1014,3 +1014,37 @@ wartet, ohne durch die Tabs zu tippen, und eine Oberfläche, die nicht vollgesto
 Nicht gebaut (Stufe B, eigenes /ausfragen): globale Skills/Werkzeuge, Export, gebündelte Meldungen.
 Nicht verifiziert: Status gegen ein echtes Claude im Container-Betrieb (braucht Deploy), Teilen am echten
 Android (nur Prüfstand mit nachgebautem Cache), die „⋯“-Untere-Leiste (App.jsx läuft nicht im Prüfstand).
+
+## Stufe B: globale Skills und Meldungen in Runden (27.12.2026, per /ausfragen abgenommen) — Tests `tests/test_skills.py`, `tests/test_runden.py`, Browser `test_stufeb_browser.cjs`
+
+- **Skill-Bibliothek** (`app/skills.py`, Einstellungen → Skills): `DATA_CONFIG_DIR/skills/<name>/` (SKILL.md mit
+  Kopf name/description, beliebige Dateien, Skripte unter `scripts/` werden auf POSIX ausführbar, optional
+  `CLAUDE-md-block.md`). Repo-Skills (`skills/`) stehen schreibgeschützt dabei. Grenzen 5 MB / 200 Dateien,
+  keine versteckten Dateien, Pfade ohne `..`/Laufwerk/Backslash (Zip-Slip).
+- **Verteilen:** beim Speichern sofort (`anstossen`), sonst alle 10 min; je Maschine (host/port/user) per SFTP
+  nach `~/.claude/skills/`. Manifest `~/.claude/skills/.dashboard.json` {name: {hash, dateien}} — nur diese
+  Dateien werden ersetzt/gelöscht; eine fremde Datei im Skill-Ordner überlebt das Löschen. Fremder Skill
+  gleichen Namens = „⚠ Konflikt“, außer die SKILL.md ist identisch (dann übernommen). Gäste nie.
+- **CLAUDE.md-Block:** alle Blöcke zusammen zwischen `<!-- dashboard:anfang -->`/`<!-- dashboard:ende -->` in
+  `~/.claude/CLAUDE.md` UND in die CLAUDE.md jedes vorhandenen Konto-Ordners (KONTO_LINKS verlinkt skills/,
+  aber nicht CLAUDE.md). Rest der Datei bleibt Zeichen für Zeichen; kein Block mehr → Marker wieder raus.
+- **Import/Export:** ZIP (ein oder mehrere `<name>/`-Ordner oder SKILL.md oben; erst alles prüfen, dann
+  schreiben; „gibt es schon“ → Nachfrage „ersetzen“), Export je Skill und alle (Form für claude.ai/Desktop),
+  „Von Maschine übernehmen“ (Liste der Skills dort außerhalb von Bibliothek + Manifest, je Skill bestätigen),
+  „In Projekt kopieren“ nach `<projekt>/.claude/skills/<name>/` (nie überschreiben).
+- **Runden** (`app/runden.py`): alle Push-Meldungen laufen über `runden.melde`. Sofort: Freigabe, `dringend`
+  (neuer Parameter von `ask`, durch Envelope → Snapshot → Meldung), Erinnerung, „wartet“ (Projekt-Status),
+  Ereignis mit ⛔ (Automatik steht). Gesammelt: Rückfragen, Nachrichten, Task-Ergebnisse, „fertig“, ⚠-Ereignisse,
+  liegt/niemand/zustellung. Runde alle `meldungen.runde_min` (15/30/45/60, 0 = aus = alles sofort,
+  Liegengebliebenes wird dann nachgeschickt); nach Stille wartet die erste Runde nur 5 min (Sammelfenster);
+  Nachtruhe `ruhe_von`/`ruhe_bis` (22–7, über Mitternacht), danach eine Morgenmeldung. Speicher
+  `DATA_CONFIG_DIR/runde.json` (gesammelt → verlauf, bis abgehakt). Tagesbericht und Erinnerungen
+  unverändert (eigener Weg in main.py).
+- **Sammelstelle** (`Sammelstelle.jsx`, Push-Ziel `/?zeige=sammelstelle`, ⏳ in der Kopfleiste = wartende
+  Terminals + Rückfragen an dich): wartende Terminals (Tipp öffnet), Rückfragen nach Absender gruppiert,
+  dringende zuerst, mit Knöpfen/Textfeld beantworten (gleiche API wie das Banner), „Neu“ abhaken.
+- **Nebenbei:** Wischen quer über dem Terminal wechselt zum nächsten/vorigen offenen Terminal (`termWechsel.js`,
+  ≥ 60 px, ≤ 700 ms, höchstens halb so steil); `DialogHost` gibt jedem Dialog einen eigenen key (zwei Nachfragen
+  hintereinander teilten sonst das Eingabefeld — gefunden vom Browser-Test).
+Nicht gebaut: Skills je Projekt wählbar, für Gäste, eigene MCP-Tools, Skripte nach ~/bin.
+Nicht verifiziert vor dem Deploy: Abgleich gegen echte Maschinen (Windows-SFTP), Runden mit echten Push-Meldungen.
