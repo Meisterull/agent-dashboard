@@ -134,7 +134,7 @@ from app.files import (
 from app.remote_files import RemoteFilesError
 from app import austausch, erinnerungen, freigaben, geheimnisse, liegezeit, zustellung, zwischenspeicher
 from app import pakete, tagesbericht, vorgaenge
-from app import konten, projektstatus, runden, skills
+from app import konten, projektstatus, runden, skills, wissen
 from app import config as _config
 from app import container
 from app import agent_einstellungen
@@ -579,6 +579,159 @@ async def skill_in_projekt(name: str, body: SkillProjektIn) -> dict:
         raise _skill_fehler(exc) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"Maschine nicht erreichbar: {exc}") from exc
+
+
+# --- Wissensspeicher (27.12.2026, app/wissen.py) ----------------------------
+
+WISSEN_TAKT = float(os.environ.get("WISSEN_TAKT", "60"))
+_wissen_task: asyncio.Task | None = None
+
+
+async def _wissen_schleife() -> None:
+    await asyncio.sleep(15)
+    while True:
+        try:
+            await wissen.pflege()
+        except Exception as exc:  # noqa: BLE001 — die Schleife darf nie sterben
+            print(f"{_log_zeit()} [wissen] {exc}", flush=True)
+        await asyncio.sleep(WISSEN_TAKT)
+
+
+@app.on_event("startup")
+async def _wissen_start() -> None:
+    global _wissen_task
+    _wissen_task = asyncio.create_task(_wissen_schleife())
+
+
+def _wissen_sicht(request: Request) -> dict | None:
+    b = _gast(request)
+    return None if b is None else wissen.sicht_fuer_gast(b)
+
+
+def _wissen_fehler(exc: Exception) -> HTTPException:
+    return HTTPException(404 if "gibt es nicht" in str(exc) else 400, str(exc))
+
+
+@app.get("/api/wissen")
+async def wissen_liste(request: Request, q: str = "", filter: str = "", projekt: str = "",
+                       anzahl: int = 200) -> dict:
+    sicht = _wissen_sicht(request)
+    eintraege = await asyncio.to_thread(wissen.suche, q[:300], sicht, max(1, min(anzahl, 500)),
+                                        filter[:20], projekt[:100])
+    projekte_ = await asyncio.to_thread(wissen.projekt_liste)
+    if sicht is not None:
+        projekte_ = [p for p in projekte_ if p["schluessel"] in sicht["projekte"]]
+        return {"eintraege": eintraege, "projekte": projekte_, "gast": True}
+    from app import lagebild
+    return {"eintraege": eintraege, "projekte": projekte_, "einstellung": wissen.einstellung(),
+            "spiegel": wissen.spiegel_stand(), "maschine": lagebild.lade().get("verbindung") or "",
+            "gesamt": len(await asyncio.to_thread(wissen.alle))}
+
+
+class WissenIn(BaseModel):
+    titel: str | None = None
+    text: str | None = None
+    art: str | None = None
+    projekt: str | None = None
+    bereich: str | None = None
+    schlagworte: list[str] | str | None = None
+
+
+@app.post("/api/wissen")
+async def wissen_neu(body: WissenIn) -> dict:
+    try:
+        r = await asyncio.to_thread(
+            wissen.neu, body.titel, body.text, projekt=body.projekt or "", art=body.art or "fakt",
+            bereich=body.bereich or None, schlagworte=body.schlagworte, quelle="mensch")
+    except wissen.WissenFehler as exc:
+        raise _wissen_fehler(exc) from exc
+    return r["eintrag"]
+
+
+@app.get("/api/wissen/einstellung")
+async def wissen_einstellung_lesen() -> dict:
+    return wissen.einstellung()
+
+
+@app.put("/api/wissen/einstellung")
+async def wissen_einstellung_setzen(body: dict = Body(...)) -> dict:
+    try:
+        return await asyncio.to_thread(wissen.speichere_einstellung, body)
+    except wissen.WissenFehler as exc:
+        raise _wissen_fehler(exc) from exc
+
+
+def _wissen_maschine() -> str:
+    from app import lagebild
+    v = lagebild.lade().get("verbindung")
+    if not v:
+        raise HTTPException(400, "Keine Leitstand-Maschine gewählt (Lagebild-Einstellung).")
+    return v
+
+
+@app.post("/api/wissen/vorschlaege/start")
+async def wissen_vorschlaege_start() -> dict:
+    try:
+        return await wissen.vorschlaege_starten(_wissen_maschine())
+    except wissen.WissenFehler as exc:
+        raise _wissen_fehler(exc) from exc
+
+
+@app.get("/api/wissen/vorschlaege")
+async def wissen_vorschlaege() -> dict:
+    try:
+        return await wissen.vorschlaege_stand(_wissen_maschine())
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Maschine nicht erreichbar: {exc}") from exc
+
+
+class VorschlaegeIn(BaseModel):
+    uebernehmen: list[str] = []
+    verwerfen: list[str] = []
+
+
+@app.post("/api/wissen/vorschlaege/erledigen")
+async def wissen_vorschlaege_erledigen(body: VorschlaegeIn) -> dict:
+    return await wissen.vorschlaege_erledigen(_wissen_maschine(), body.uebernehmen[:500],
+                                              body.verwerfen[:500])
+
+
+@app.get("/api/wissen/{eid}")
+async def wissen_eintrag(eid: str, request: Request) -> dict:
+    try:
+        e = await asyncio.to_thread(wissen.hole, eid)
+    except wissen.WissenFehler as exc:
+        raise _wissen_fehler(exc) from exc
+    if not wissen.sichtbar(e, _wissen_sicht(request)):
+        raise HTTPException(404, f"Eintrag „{eid}“ gibt es nicht")
+    return dict(e, veraltet=wissen.veraltet(e))
+
+
+@app.put("/api/wissen/{eid}")
+async def wissen_aendern(eid: str, body: WissenIn) -> dict:
+    try:
+        return await asyncio.to_thread(
+            wissen.aendere, eid, titel=body.titel, text=body.text, art=body.art,
+            projekt=body.projekt, bereich=body.bereich, schlagworte=body.schlagworte)
+    except wissen.WissenFehler as exc:
+        raise _wissen_fehler(exc) from exc
+
+
+@app.post("/api/wissen/{eid}/bestaetigen")
+async def wissen_bestaetigen(eid: str) -> dict:
+    try:
+        return await asyncio.to_thread(wissen.bestaetige, eid)
+    except wissen.WissenFehler as exc:
+        raise _wissen_fehler(exc) from exc
+
+
+@app.delete("/api/wissen/{eid}")
+async def wissen_loeschen(eid: str) -> dict:
+    try:
+        await asyncio.to_thread(wissen.loesche, eid)
+    except wissen.WissenFehler as exc:
+        raise _wissen_fehler(exc) from exc
+    return {"ok": True}
 
 
 # --- Meldungen in Runden + Sammelstelle (app/runden.py) ---------------------

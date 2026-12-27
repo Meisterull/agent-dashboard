@@ -447,6 +447,9 @@ def doc_markdown(auftrag: dict[str, Any], stand: dict[str, Any], konto: str) -> 
         p = WURZEL / f"{pr['name']}.md"
         if p.exists():
             teile.append(eine_ebene_tiefer(p.read_text(encoding="utf-8")))
+    # Wissensspeicher (27.12.2026): der Abschnitt dieses Kontos, fertig vom Dashboard
+    if (auftrag.get("wissen") or {}).get(konto):
+        teile.append(auftrag["wissen"][konto])
     return "\n\n".join(t.strip() for t in teile if t.strip()) + "\n"
 
 
@@ -692,7 +695,8 @@ class Lauf:
     def docs(self) -> None:
         for konto, info in (self.a.get("konten") or {}).items():
             freigeschaltet = any(p.get("unterwegs") == konto for p in self.a.get("projekte") or []) \
-                or any(v.get("unterwegs") == konto for v in self.a.get("vorhaben") or [])
+                or any(v.get("unterwegs") == konto for v in self.a.get("vorhaben") or []) \
+                or bool((self.a.get("wissen") or {}).get(konto))
             d = self.stand["docs"].setdefault(konto, {})
             if not freigeschaltet and not d.get("id"):
                 continue

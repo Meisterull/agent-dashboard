@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import TopBar from "./components/TopBar";
 import TeilenDialog from "./components/TeilenDialog";
 import Sammelstelle from "./components/Sammelstelle";
+import Wissen from "./components/Wissen";
 import QuestionsBanner from "./components/QuestionsBanner";
 import FreigabenBanner from "./components/FreigabenBanner";
 import ErinnerungenBanner from "./components/MeineErinnerungen";
@@ -349,6 +350,7 @@ export default function App() {
     <div className="flex h-[var(--app-h,100dvh)] flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <TeilenDialog />
       <Sammelstelle />
+      <Wissen />
       <TopBar
         sessionId={sessionId}
         onOpenSettings={() => setShowSettings(true)}

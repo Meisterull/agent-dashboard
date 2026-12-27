@@ -83,6 +83,9 @@ function HauptMenue({ theme, onToggleTheme, viewMode, onToggleViewMode, onLogout
           <Eintrag data-menue="lagebild" onClick={zu(() => window.dispatchEvent(new CustomEvent("dashboard:zeige", { detail: "lagebild" })))}>
             📋 {t("Lagebild — Stand aller Projekte")}
           </Eintrag>
+          <Eintrag data-menue="wissen" onClick={zu(() => window.dispatchEvent(new CustomEvent("dashboard:zeige", { detail: "wissen" })))}>
+            🧠 {t("Wissen — Fakten und Entscheidungen")}
+          </Eintrag>
           {fenster.length > 1 && (
             <>
               <Eintrag data-menue="fenster" onClick={() => setFensterAuf((a) => !a)} aria-expanded={fensterAuf}>

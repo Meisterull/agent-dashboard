@@ -190,6 +190,10 @@ _REMOTE_RE = re.compile(
 # Gastes selbst, also ohne Pfadprüfung zulässig.
 _SSH_RE = re.compile(r"^/api/ssh/([^/]+)/(buffer|session)$")
 _EIGENE_RE = re.compile(r"^/api/ich/projekte(/[^/]+)?$")
+# Wissensspeicher: Liste + einzelner Eintrag (die Route filtert auf die
+# Projekte des Gastes, nie globale)
+_WISSEN_RE = re.compile(r"^/api/wissen(?:/[0-9]{8}-[a-z0-9-]{1,40}-[0-9a-f]{4})?$")
+
 GAST_FREI = {("GET", "/api/auth/check"), ("POST", "/api/auth/logout"), ("POST", "/api/auth/login"),
              ("GET", "/api/ich"), ("GET", "/api/ssh/sessions"), ("GET", "/api/projekte"),
              ("GET", "/api/health")}
@@ -199,6 +203,8 @@ def erlaubt(b: dict[str, Any], methode: str, pfad: str) -> bool:
     """Erste Stufe (Middleware): darf ein Gast diese Route überhaupt rufen?
     Verbindung muss seine sein; Projekt-sid und Pfad prüfen die Routen."""
     if (methode, pfad) in GAST_FREI:
+        return True
+    if methode == "GET" and _WISSEN_RE.match(pfad):   # Wissen: nur lesen, gefiltert
         return True
     m = _EIGENE_RE.match(pfad)
     if m:   # eigene Projekte: anlegen (POST) / aus der Liste nehmen (DELETE)

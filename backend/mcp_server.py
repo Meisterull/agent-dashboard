@@ -50,6 +50,7 @@ from mcp.server.fastmcp import FastMCP
 
 from app import austausch, erinnerungen, freigaben, geheimnisse, integrations, kosten, vorgaenge, pakete, mcp_scope, rollen, weckruf, zwischenspeicher
 from app import profil
+from app import wissen
 from app import telemetrie
 from app.config import load_agents_full, load_settings
 from app.files import decode_text
@@ -464,6 +465,115 @@ def register_tools(mcp: FastMCP, identity: str | None, allowed: set[str] | None)
             return {"gemeldet": gemeldet,
                     "profil": {"model": soll["model"], "effort": soll["effort"]},
                     "frisch": profil.frisch_einstellung(wer)}
+
+    # --- Wissensspeicher (27.12.2026) ----------------------------------------
+    def _wissen_projekt(wer: str, projekt: str | None) -> tuple[str, dict]:
+        """Projekt eines Aufrufs auflösen: Name eines Projekt-Terminals der
+        eigenen Maschine (oder "<maschine>/<name>"). Ohne Projekt: Bereich aus
+        dem Konto des Agenten (Konto „Firma“ → firma, sonst privat)."""
+        from app import konten, projekte
+        einst = wissen.einstellung()
+        if projekt:
+            name = projekt.split("/", 1)[1] if projekt.startswith(f"{wer}/") else projekt
+            namen = [p["name"] for p in projekte.lade(wer)]
+            if name not in namen:
+                raise wissen.WissenFehler(
+                    f"Projekt „{projekt}“ kennt {wer} nicht — Projekte dort: {', '.join(namen) or 'keine'}")
+            schluessel = f"{wer}/{name}"
+            return schluessel, wissen.sicht_fuer_projekt(schluessel, einst)
+        bereich = "privat"
+        a = next((x for x in load_agents_full() if x.get("name") == wer), None)
+        k = konten.hole((a or {}).get("konto") or konten.STANDARD_ID) if a else None
+        if k and k["name"].strip().lower() in wissen.BEREICHE:
+            bereich = k["name"].strip().lower()
+        return "", {"bereich": bereich}
+
+    if on("wissen_suchen"):
+        @werkzeug
+        def wissen_suchen(frage: str, project: str | None = None, anzahl: int = 6,
+                          agent: str | None = None) -> dict:
+            """Im gemeinsamen Wissensspeicher nachschlagen — dauerhafte Fakten und
+            Entscheidungen aus allen Projekten (Maschinen, Dienste, Kunden,
+            Vorlieben, Fallen). VOR Arbeit an etwas Unbekanntem aufrufen.
+            `project` = Name des Projekts, in dem du arbeitest (bestimmt, ob du
+            Firmen- oder Privatwissen siehst). `frage` in eigenen Worten; leer =
+            die neuesten Einträge. Ein Treffer mit `veraltet: true` ist lange nicht
+            bestätigt: stimmt er noch, `wissen_bestaetigen(id)`, sonst
+            `wissen_korrigieren`."""
+            try:
+                wer = ident(agent, "agent")
+                _, sicht = _wissen_projekt(wer, project)
+            except (ScopeError, wissen.WissenFehler) as exc:
+                return {"error": str(exc)}
+            _log(kanal, "wissen_suchen", agent=wer, frage=(frage or "")[:80])
+            treffer = wissen.suche(frage or "", sicht, max(1, min(int(anzahl or 6), 20)))
+            return {"treffer": treffer, "anzahl": len(treffer)}
+
+    if on("wissen_merken"):
+        @werkzeug
+        def wissen_merken(titel: str, text: str, project: str | None = None,
+                          art: str = "fakt", fuer_alle: bool = False,
+                          schlagworte: list[str] | None = None, trotzdem: bool = False,
+                          widerspricht: str | None = None, agent: str | None = None) -> dict:
+            """Eine dauerhafte Erkenntnis in den gemeinsamen Wissensspeicher legen.
+            Hinein gehört, was über diese Aufgabe hinaus gilt: ein Fakt (`art`
+            "fakt": „der Windows-PC kann kein chmod über SFTP“) oder eine
+            Entscheidung mit Begründung (`art` "entscheidung"). NICHT hinein:
+            Tagesstand, Anleitungen, Kleinkram — und NIE Passwörter, Tokens,
+            Schlüssel (werden abgelehnt; schreib, WO sie liegen).
+            `titel` kurz und suchbar, `text` 1–5 Sätze. `project` = dein Projekt;
+            `fuer_alle=true`, wenn es nicht nur dieses Projekt betrifft.
+            Gibt es schon Ähnliches, wird NICHT angelegt: Rückgabe `aehnlich` —
+            dann den vorhandenen mit `wissen_korrigieren` ergänzen oder mit
+            `trotzdem=true` doch neu anlegen. Widerspricht deine Erkenntnis einem
+            vorhandenen Eintrag: `widerspricht=<id>` (der Mensch bekommt einen
+            Hinweis)."""
+            try:
+                wer = ident(agent, "agent")
+                schluessel, sicht = _wissen_projekt(wer, project)
+                quelle = f"{wer}/{schluessel.split('/')[-1]}" if schluessel else wer
+                r = wissen.neu(titel, text, projekt="" if fuer_alle else schluessel, art=art,
+                               bereich=sicht["bereich"], schlagworte=schlagworte, quelle=quelle,
+                               widerspricht=widerspricht, trotzdem=bool(trotzdem), sicht=sicht)
+            except (ScopeError, wissen.WissenFehler) as exc:
+                return {"error": str(exc)}
+            _log(kanal, "wissen_merken", agent=wer, titel=str(titel)[:80], angelegt=r["angelegt"])
+            if not r["angelegt"]:
+                return {"angelegt": False, "aehnlich": r["aehnlich"],
+                        "hinweis": "Ähnliche Einträge gibt es schon — vorhandenen mit "
+                                   "wissen_korrigieren ergänzen oder mit trotzdem=true neu anlegen."}
+            return {"angelegt": True, "id": r["eintrag"]["id"]}
+
+    if on("wissen_bestaetigen"):
+        @werkzeug
+        def wissen_bestaetigen(id: str, project: str | None = None, agent: str | None = None) -> dict:
+            """Einen Wissens-Eintrag als „stimmt noch“ bestätigen (setzt das Datum
+            „bestätigt“ — gegen die Veraltet-Markierung)."""
+            try:
+                wer = ident(agent, "agent")
+                _, sicht = _wissen_projekt(wer, project)
+                e = wissen.bestaetige(id, sicht)
+            except (ScopeError, wissen.WissenFehler) as exc:
+                return {"error": str(exc)}
+            _log(kanal, "wissen_bestaetigen", agent=wer, id=id)
+            return {"ok": True, "bestaetigt": e["bestaetigt"]}
+
+    if on("wissen_korrigieren"):
+        @werkzeug
+        def wissen_korrigieren(id: str, text: str | None = None, titel: str | None = None,
+                               project: str | None = None, agent: str | None = None) -> dict:
+            """Einen Wissens-Eintrag berichtigen oder ergänzen: `text` ersetzt den
+            ganzen Text (vorhandenen also mitschicken, wenn du nur ergänzt),
+            `titel` optional. Gilt danach als bestätigt."""
+            try:
+                wer = ident(agent, "agent")
+                schluessel, sicht = _wissen_projekt(wer, project)
+                quelle = f"{wer}/{schluessel.split('/')[-1]}" if schluessel else wer
+                e = wissen.aendere(id, titel=titel, text=text, quelle=quelle, sicht=sicht)
+            except (ScopeError, wissen.WissenFehler) as exc:
+                return {"error": str(exc)}
+            _log(kanal, "wissen_korrigieren", agent=wer, id=id)
+            return {"ok": True, "id": e["id"]}
 
     if on("agent_events"):
         @werkzeug

@@ -48,6 +48,12 @@ export default function TeilenDialog() {
     setFehler(null);
     lsSet(ZULETZT, wahl);
     try {
+      if (wahl === "wissen") {
+        // Wissensspeicher (27.12.2026): Text als neuer Eintrag zum Bearbeiten
+        window.dispatchEvent(new CustomEvent("wissen:neu", { detail: { text: daten.text } }));
+        zu();
+        return;
+      }
       if (wahl === "chat") {
         let pfade = [];
         if (daten.dateien.length) {
@@ -107,9 +113,12 @@ export default function TeilenDialog() {
             </option>
           ))}
           <option value="chat">{t("In den Chat")}</option>
+          {!daten.dateien.length && <option value="wissen">{t("Ins Wissen (neuer Eintrag)")}</option>}
         </select>
         <p className="mb-3 text-xs text-slate-400">
-          {wahl === "chat"
+          {wahl === "wissen"
+            ? t("Öffnet einen neuen Wissens-Eintrag mit dem Text — du ergänzt Titel und speicherst.")
+            : wahl === "chat"
             ? t("Landet als Entwurf im Chat-Eingabefeld.")
             : t("Dateien gehen in den Eingang der Maschine; der Pfad wird ins Terminal eingefügt, nicht gesendet.")}
         </p>

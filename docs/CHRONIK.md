@@ -1048,3 +1048,42 @@ Android (nur Prüfstand mit nachgebautem Cache), die „⋯“-Untere-Leiste (Ap
   hintereinander teilten sonst das Eingabefeld — gefunden vom Browser-Test).
 Nicht gebaut: Skills je Projekt wählbar, für Gäste, eigene MCP-Tools, Skripte nach ~/bin.
 Nicht verifiziert vor dem Deploy: Abgleich gegen echte Maschinen (Windows-SFTP), Runden mit echten Push-Meldungen.
+
+## Wissensspeicher (27.12.2026, per /ausfragen abgenommen) — Tests `tests/test_wissen.py`, Browser `test_wissen_browser.cjs`
+
+- **Was hinein gehört:** dauerhafte Fakten und Entscheidungen mit Begründung, die über ein Projekt hinaus
+  gelten. Kein Tagesstand (Lagebild), keine Anleitungen (Skills), keine Geheimnisse.
+- **Ablage** (`app/wissen.py`): je Eintrag `/workspace/wissen/<datum>-<slug>-<hex>.md`, Kopf als JSON-Zeile
+  zwischen `---` (titel, art fakt|entscheidung, projekt "<verbindung>/<name>" oder "" = global, bereich
+  privat|firma, schlagworte, quelle, erstellt/bestaetigt/geaendert, widerspricht). Schreiben unter flock
+  `.lock`, atomar. **Abweichung vom Plan, bewusst:** das Original liegt im Workspace (API und MCP-Prozess
+  brauchen beide schnellen Zugriff), `~/wissen/` auf der Leitstand-Maschine ist ein Spiegel mit Git
+  (`wissen.pflege` je Minute, nur bei Änderung, README warnt vor Handänderungen).
+- **Sichtbarkeit:** Bereich je Projekt in `DATA_CONFIG_DIR/wissen.json` (Vorgabe privat; Einträge eines Projekts
+  folgen seinem Bereich, auch beim Umstellen). Ein Projekt liest nur seinen Bereich (eigene, fremde Projekte,
+  global); ohne Projekt gilt das Konto des Agenten (Name „Firma“ → firma). Gäste: GET-Routen in
+  `benutzer.erlaubt`, gefiltert auf ihre Projekte, nie global, nur lesen.
+- **Geheimnis-Filter:** Schlüssel-Muster (sk-ant, ghp_, AKIA, JWT, Telegram, PEM …), `passwort: …`,
+  Zugangsdaten in URLs → abgelehnt mit Hinweis „schreib, WO es liegt“. Platzhalter (`<…>`, `${…}`) gehen durch.
+- **Suche:** Wortwert (Titel/Schlagworte > Text > Präfix) gemischt mit Kosinus über
+  `jina-embeddings-v2-base-de` im lokalen Ollama (:11434, 0,3 s); Vektoren in `.index.json`, je Aufruf höchstens
+  64 nachgerechnet. Ohne Ollama bleibt die Wortsuche. Doppelt-Warnung ab Kosinus 0,86 (ohne Ollama: fast
+  gleicher Titel).
+- **MCP:** `wissen_suchen`, `wissen_merken` (trotzdem/widerspricht), `wissen_bestaetigen`, `wissen_korrigieren`
+  — `project` = Name eines Projekt-Terminals der EIGENEN Maschine. Nicht in TOKEN_GRUNDTOOLS (Token-Geräte
+  bekommen sie nur ausdrücklich). Regel für alle Sitzungen: Repo-Skill `skills/wissen` mit CLAUDE.md-Block.
+- **Pflege/Meldung:** neue Einträge von Agenten (quelle ≠ mensch) → `runden.melde` (art wissen, gebündelt),
+  „🧠⚠ Widerspruch“ bei `widerspricht`; Startwert: Vorhandenes gilt als gemeldet. Veraltet = 182 Tage ohne
+  Bestätigung (Filter, ⚠ in Liste und Suchtreffer).
+- **Unterwegs:** der Lagebild-Lauf hängt je Konto den Abschnitt „## Wissen“ ans Doc (Bereich → Konto per
+  Einstellung, sonst Konto gleichen Namens; nie über Kreuz). „Merk dir: …“ aus dem Eingang wird ein Eintrag
+  (Bereich nach Herkunftskonto) statt einer Idee. Abweichung vom Plan: Abschnitt im vorhandenen Doc statt
+  eigenem Doc „Wissen“ (ein Doc je Konto, Abholen läuft schon).
+- **Startvorschläge** (`scripts/wissen_vorschlaege.py`, abgelöst auf der Leitstand-Maschine): je
+  Gedächtnis-Ordner ein `claude --print` ohne Werkzeuge über das Konto SEINES Bereichs (Projekt nach Pfad,
+  sonst Firmenkonto-Ordner → firma); MEMORY.md nicht. Vorschläge in `~/.agent-dashboard/wissen/`, der Mensch
+  wählt im Dialog (⚙), Erledigtes in `wissen_vorschlaege_erledigt.json`.
+- **Oberfläche** (`Wissen.jsx`): großer Dialog statt Arbeitsbereich-Fenster (kein weiteres Fenster in jedem
+  Layout), ☰ „Wissen“, `?zeige=wissen&eintrag=`, Teilen-Ziel „Ins Wissen“, Klick in der Sammelstelle, 🧠 in
+  der Gast-Ansicht.
+Nicht gebaut: automatisches Aufräumen, Kurzliste beim Sitzungsstart, Anhänge, Schreiben in Projekt-Repos.

@@ -3,6 +3,7 @@ import { gastProjektNeu, gastProjektWeg, getIch } from "../api";
 import { t } from "../sprache";
 import Terminal from "./Terminal";
 import FilesPanel from "./FilesPanel";
+import Wissen from "./Wissen";
 import { bestaetigen, DialogHost, melden, nachfragen } from "./Dialog";
 
 const EditorModal = lazy(() => import("./EditorModal"));
@@ -139,6 +140,14 @@ export default function GastAnsicht({ onLogout, theme, onToggleTheme }) {
           📁 <span className="hidden sm:inline">{t("Dateien")}</span>
         </button>
         <button
+          data-gast-wissen
+          onClick={() => window.dispatchEvent(new CustomEvent("dashboard:zeige", { detail: "wissen" }))}
+          title={t("Wissen zu deinen Projekten")}
+          className="shrink-0 rounded px-1.5 py-1 text-xs text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+        >
+          🧠
+        </button>
+        <button
           onClick={onToggleTheme}
           title={t("Hell/Dunkel umschalten")}
           className="shrink-0 rounded px-1.5 py-1 text-xs text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
@@ -192,6 +201,7 @@ export default function GastAnsicht({ onLogout, theme, onToggleTheme }) {
           />
         </Suspense>
       )}
+      <Wissen />
       <DialogHost />
     </div>
   );

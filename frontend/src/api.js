@@ -788,3 +788,17 @@ export const lagebildAbhaengigkeit = (aktion, daten) =>
   jsend("/api/lagebild/abhaengigkeit", "POST", { ...daten, aktion });
 export const lagebildUnterwegs = (id, erledigt = true) =>
   jsend(`/api/lagebild/unterwegs/${encodeURIComponent(id)}`, "POST", { erledigt });
+
+// Wissensspeicher (27.12.2026)
+export const getWissen = ({ q = "", filter = "", projekt = "" } = {}) =>
+  jget(`/api/wissen?${new URLSearchParams({ q, filter, projekt })}`);
+export const getWissenEintrag = (id) => jget(`/api/wissen/${encodeURIComponent(id)}`);
+export const wissenNeu = (e) => jsend("/api/wissen", "POST", e);
+export const wissenAendern = (id, e) => jsend(`/api/wissen/${encodeURIComponent(id)}`, "PUT", e);
+export const wissenBestaetigen = (id) => jsend(`/api/wissen/${encodeURIComponent(id)}/bestaetigen`, "POST");
+export const wissenLoeschen = (id) => jsend(`/api/wissen/${encodeURIComponent(id)}`, "DELETE");
+export const wissenEinstellung = (e) => jsend("/api/wissen/einstellung", "PUT", e);
+export const wissenVorschlaege = () => jget("/api/wissen/vorschlaege");
+export const wissenVorschlaegeStart = () => jsend("/api/wissen/vorschlaege/start", "POST");
+export const wissenVorschlaegeErledigen = (uebernehmen, verwerfen) =>
+  jsend("/api/wissen/vorschlaege/erledigen", "POST", { uebernehmen, verwerfen });

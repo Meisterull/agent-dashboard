@@ -136,6 +136,11 @@ Die volle Begründung zu jedem Punkt steht in `docs/CHRONIK.md`, Abschnitt „Ar
   steht — ein fremder Skill gleichen Namens bleibt (Konflikt). Die globale CLAUDE.md nur zwischen
   `<!-- dashboard:anfang -->`/`<!-- dashboard:ende -->` ändern; weitere Konten verlinken skills/, NICHT CLAUDE.md.
 
+- **Wissensspeicher** (`app/wissen.py`): das Original liegt in `/workspace/wissen` (API und MCP-Prozess, flock);
+  `~/wissen` auf der Leitstand-Maschine ist nur ein Spiegel mit Git — dort nie von Hand ändern. Neue Einträge
+  meldet der API-Prozess (`wissen.pflege` → `runden.melde`), der MCP-Prozess schreibt nur Dateien. Bereich
+  (privat|firma) kommt vom Projekt; Firma und Privat nie über Kreuz, Gäste nie globale Einträge.
+
 ## Sicherheit
 
 - **Path-Traversal:** jeder Workspace-Zugriff über `app/files._safe` bzw. `_safe` im MCP-Server (resolve +

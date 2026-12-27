@@ -123,6 +123,10 @@ backend/
     skills.py              Globale Skills (27.12.2026, Stufe B): Bibliothek in DATA_CONFIG_DIR/skills,
                            ZIP-Import/-Export, Abgleich alle 10 min nach ~/.claude/skills jeder Maschine
                            (Manifest .dashboard.json, fremde nie überschreiben), CLAUDE.md-Block
+    wissen.py              Wissensspeicher (27.12.2026): Einträge WORKSPACE/wissen/<id>.md, Bereich
+                           privat|firma je Projekt, Gäste nur ihre Projekte, Geheimnis-Filter, Suche
+                           Wörter + Embedding (lokales Ollama), Doppelt/Veraltet, Spiegel ~/wissen (Git),
+                           Startvorschläge aus den Claude-Gedächtnissen
     runden.py              Push-Meldungen in Runden (Stufe B): sofort vs. sammeln, Takt, Nachtruhe,
                            runde.json; /api/runde für die Sammelstelle
     mcp_tunnel.py          Reverse-SSH-Tunnel: MCP-Server auf die Agenten-PCs
@@ -142,6 +146,8 @@ frontend/                  React 18 + Vite 6 + Tailwind v4 (komplettes Dashboard
                            components/ProjektWaehler.jsx = Liste „Wartet auf dich“ + Projekte (27.12.2026)
   src/schnellbefehle.js    ⚡ Vorgabe + Tasten-Folgen; components/Schnellbefehle.jsx (Liste),
                            SchnellbefehleEinstellung.jsx (Setting `schnellbefehle`, `projektstatus.push`)
+  src/components/Wissen.jsx  Dialog „Wissen“ (☰, ?zeige=wissen, Teilen-Ziel, Sammelstelle): Liste, Suche,
+                           Editor, ⚙ Bereich je Projekt / unterwegs / Vorschläge; Gäste nur lesen
   src/offeneFragen.js      Rückfragen an den Menschen als gemeinsamer Stand (⏳-Zahl, Sammelstelle);
                            components/Sammelstelle.jsx, SkillsEinstellung.jsx, RundenEinstellung.jsx (Stufe B)
   src/termWechsel.js       quer wischen über dem Terminal = nächstes/voriges offenes Terminal
@@ -197,6 +203,7 @@ scripts/setup_agent_pc.sh  auf dem Agenten-PC: Dashboard-MCP in Claude-Code
                            die Skills aus skills/ nach ~/.claude/skills/ legen
 scripts/gast_einrichten.sh Gast auf der Maschine einrichten (sudo, idempotent): Linux-Benutzer,
                            ACL auf den Projektordner, Bind-Mount nach /home/<gast>/<ordner>
+scripts/wissen_vorschlaege.py  Startvorschläge fürs Wissen aus den Claude-Gedächtnissen (abgelöst, je Bereich sein Konto)
 scripts/lagebild.py        Lagebild-Lauf auf der Maschine (nur Standardlib): Seiten je Projekt/Vorhaben
                            in ~/lagebild/, Docs-Abgleich mit claude.ai (Abholen vor Schreiben)
 scripts/inbox_wache.py     Inbox-Wache für interaktive Sitzungen (#79), nur Standardlib:
@@ -206,7 +213,7 @@ skills/<name>/SKILL.md     Claude-Code-Skills FÜR DIE AGENTEN (im Image unter
                            /app/skills, der Assistent verteilt sie):
                            dateiaustausch = send_file + Austausch-Ordner aus
                            Agenten- und Menschensicht; inbox-wache = Post
-                           abarbeiten. Ändert sich das Verhalten (app/austausch.py,
+                           abarbeiten; wissen = Wissensspeicher (mit CLAUDE.md-Block). Ändert sich das Verhalten (app/austausch.py,
                            MCP-Tool-Signaturen), den Skill mitziehen.
 agents/<name>.md           Subagenten-Bibliothek (#78), im Image unter /app/agents
 Dockerfile · docker-compose.yml · entrypoint.sh · supervisord.conf · nginx/
@@ -242,6 +249,7 @@ cd frontend && node tests/test_link.mjs            # Links im Terminal finden, a
 #   tests/test_agents_browser.cjs     Agenten-Panel: Nachrichten (#33)
 #   tests/test_terminal_browser.cjs   Terminal wischen/Größenwechsel (#35), Wortvorschläge
 #   tests/test_keybar_browser.cjs     Tastenleiste: Hauptzeile passt aufs Handy, „⋯“-Zeile wischbar
+#   tests/test_wissen_browser.cjs     Wissensspeicher-Dialog (?panel=wissen, &gast=1)
 #   tests/test_stufeb_browser.cjs     Skill-Bibliothek (?panel=skills), Sammelstelle + Runden (?panel=sammelstelle)
 #   tests/test_leisten_browser.cjs    Kopfleiste ☰/⏳, Teilen-Dialog (?panel=leisten), ⚡ + Strg+Leertaste (?panel=link)
 #   tests/test_dateien_browser.cjs    Datei-Panel: Austausch-Ordner (📥/📤)
@@ -278,6 +286,7 @@ python scripts/agent_watcher.py --agent frontend --root /tmp/mb/mailboxes --dry-
 cd backend && python -m tests.run_alle             # alle Module (je eigener Prozess)
 cd backend && python -m tests.test_mcp_tools       # einzelnes Modul
 cd backend && python -m tests.test_projekte        # Projekt-Terminals: YAML, tmux-Zeile, Brücke
+cd backend && python -m tests.test_wissen          # Wissen: Filter, Sichtbarkeit, Suche, Doppelt, Pflege, Spiegel, MCP, Vorschlags-Lauf
 cd backend && python -m tests.test_skills          # Skills: Prüfungen, ZIP/Zip-Slip, CLAUDE.md-Block, Abgleich gegen SFTP-Doppel
 cd backend && python -m tests.test_runden          # Runden: sofort/sammeln, Sammelfenster, Nachtruhe, aus, Neustart, dringend
 cd backend && python -m tests.test_projektstatus   # Status je Projekt: echte Bildschirme (daten_status/), Wächter-Regeln, echtes tmux

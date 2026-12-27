@@ -10,6 +10,7 @@
 //   ?panel=leisten               Kopfleiste ☰/⏳ + Teilen-Dialog (27.12.2026) -> tests/test_leisten_browser.cjs
 //   ?panel=skills                Skill-Bibliothek in den Einstellungen (Stufe B) -> tests/test_stufeb_browser.cjs
 //   ?panel=sammelstelle          Sammelstelle + Runden-Einstellung (Stufe B)     -> tests/test_stufeb_browser.cjs
+//   ?panel=wissen[&gast=1]       Wissensspeicher-Dialog (27.12.2026)            -> tests/test_wissen_browser.cjs
 //   ?panel=terminal              xterm + Leiste    -> tests/test_terminal_browser.cjs
 //   ?panel=dateien               Datei-Panel       -> tests/test_dateien_browser.cjs
 //   ?panel=terminalfenster       Terminal verdoppeln -> tests/test_terminalfenster_browser.cjs
@@ -63,6 +64,7 @@ import TopBar from "./components/TopBar";
 import TeilenDialog from "./components/TeilenDialog";
 import SkillsEinstellung from "./components/SkillsEinstellung";
 import Sammelstelle from "./components/Sammelstelle";
+import Wissen from "./components/Wissen";
 import RundenEinstellung from "./components/RundenEinstellung";
 import { abholen as teilenAbholen } from "./teilen";
 import "./index.css";
@@ -1796,6 +1798,70 @@ if (welches === "terminal") {
     );
   }
   createRoot(document.getElementById("root")).render(<Stand />);
+} else if (welches === "wissen") {
+  // Wissensspeicher gegen ein fetch-Doppel; window.__aufrufe schneidet mit.
+  window.__aufrufe = [];
+  const gast = new URLSearchParams(location.search).get("gast") === "1";
+  let eintraege = [
+    { id: "20261227-sftp-ab12", titel: "Windows-SFTP kann kein chmod", text: "Rechte mit icacls setzen.", art: "fakt",
+      projekt: "server/fallakte", bereich: "privat", quelle: "server/fallakte", erstellt: "2026-12-27T10:00:00", bestaetigt: "2026-12-27T10:00:00" },
+    { id: "20250101-alt-cd34", titel: "Backup um 3 Uhr", text: "Der Server sichert nachts.", art: "entscheidung",
+      projekt: "", bereich: "firma", quelle: "mensch", erstellt: "2025-01-01T10:00:00", bestaetigt: "2025-01-01T10:00:00", veraltet: true },
+  ];
+  let vorschlaege = [
+    { id: "v1", titel: "Erika mag es kurz", text: "Kurze Antworten.", art: "fakt", projekt: "", bereich: "privat", herkunft: "fotobuch" },
+    { id: "v2", titel: "Kunde will PDF", text: "Rechnungen als PDF.", art: "fakt", projekt: "server/erp", bereich: "firma", herkunft: "erp" },
+  ];
+  const projekte = [{ schluessel: "server/fallakte", name: "fallakte", verbindung: "server", bereich: "privat" },
+    { schluessel: "server/erp", name: "erp", verbindung: "server", bereich: "firma" }];
+  window.fetch = async (url, opt = {}) => {
+    const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
+    const u = new URL(String(url), location.origin);
+    const methode = opt.method || "GET";
+    const rumpf = typeof opt.body === "string" ? JSON.parse(opt.body) : null;
+    window.__aufrufe.push({ methode, url: u.pathname + u.search, rumpf });
+    if (u.pathname === "/api/wissen" && methode === "GET") {
+      const q = u.searchParams.get("q") || "";
+      let es = eintraege.filter((e) => !q || (e.titel + e.text).toLowerCase().includes(q.toLowerCase()));
+      if (u.searchParams.get("filter") === "veraltet") es = es.filter((e) => e.veraltet);
+      if (u.searchParams.get("projekt") === "global") es = es.filter((e) => !e.projekt);
+      if (gast) return json({ eintraege: es.filter((e) => e.projekt === "server/fallakte"), projekte: projekte.slice(0, 1), gast: true });
+      return json({ eintraege: es, projekte, gesamt: eintraege.length, einstellung: { bereiche: { "server/erp": "firma" }, konten: {}, unterwegs: true },
+        spiegel: { zeit: "2026-12-27T12:00:00", fehler: null }, maschine: "server" });
+    }
+    if (u.pathname === "/api/wissen" && methode === "POST") {
+      if ((rumpf.text || "").includes("token:")) return json({ detail: "Sieht nach einem Geheimnis aus (Passwort/Token)" }, 400);
+      const e = { ...rumpf, id: "20261227-neu-ef56", quelle: "mensch", erstellt: "2026-12-27T13:00:00", bestaetigt: "2026-12-27T13:00:00",
+        bereich: rumpf.bereich || "privat", schlagworte: [] };
+      eintraege = [e, ...eintraege];
+      return json(e);
+    }
+    if (u.pathname === "/api/konten") return json({ konten: [{ id: "konto1", name: "Firma" }, { id: "konto2", name: "Privat" }] });
+    if (u.pathname === "/api/wissen/einstellung") return json(rumpf);
+    if (u.pathname === "/api/wissen/vorschlaege") return json({ status: { ende: "2026-12-27T11:00:00", fehler: [], kosten: 0.42 }, vorschlaege });
+    if (u.pathname === "/api/wissen/vorschlaege/start") return json({ gestartet: true });
+    if (u.pathname === "/api/wissen/vorschlaege/erledigen") {
+      vorschlaege = vorschlaege.filter((v) => !rumpf.uebernehmen.includes(v.id) && !rumpf.verwerfen.includes(v.id));
+      return json({ angelegt: rumpf.uebernehmen, fehler: [] });
+    }
+    const m = u.pathname.match(/^\/api\/wissen\/([^/]+)(\/bestaetigen)?$/);
+    if (m) {
+      const e = eintraege.find((x) => x.id === m[1]);
+      if (methode === "DELETE") { eintraege = eintraege.filter((x) => x.id !== m[1]); return json({ ok: true }); }
+      if (methode === "PUT") { Object.assign(e, rumpf); return json(e); }
+      if (m[2]) { e.bestaetigt = "2026-12-27T14:00:00"; delete e.veraltet; return json(e); }
+      return json(e);
+    }
+    return json({});
+  };
+  createRoot(document.getElementById("root")).render(
+    <div className="p-4 text-sm">
+      <button data-oeffnen onClick={() => window.dispatchEvent(new CustomEvent("dashboard:zeige", { detail: "wissen" }))}>Wissen</button>
+      <button data-teilen-wissen onClick={() => window.dispatchEvent(new CustomEvent("wissen:neu", { detail: { text: "Geteilter Text" } }))}>teilen</button>
+      <Wissen />
+      <DialogHost />
+    </div>,
+  );
 } else {
   createRoot(document.getElementById("root")).render(
     <div className="flex h-dvh flex-col">

@@ -48,6 +48,7 @@ KNOWN_TOOLS = frozenset({
     "list_rollen",
     "agent_events",
     "session_status",
+    "wissen_suchen", "wissen_merken", "wissen_bestaetigen", "wissen_korrigieren",
 })
 
 

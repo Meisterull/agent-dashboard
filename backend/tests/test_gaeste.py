@@ -310,6 +310,8 @@ class TestApp(unittest.TestCase):
         ("POST", "/api/remote/{name}/upload"), ("POST", "/api/remote/{name}/vorhanden"),
         ("POST", "/api/remote/{name}/eingang"), ("POST", "/api/remote/{name}/eingang-ordner"),
         ("GET", "/api/ssh/{name}/buffer"), ("DELETE", "/api/ssh/{name}/session"),
+        # Wissensspeicher (27.12.2026): nur lesen, die Route filtert auf seine Projekte
+        ("GET", "/api/wissen"), ("GET", "/api/wissen/{eid}"),
     }
 
     @classmethod
@@ -321,6 +323,7 @@ class TestApp(unittest.TestCase):
         pfad = pfad.replace("{verbindung}", GAST)
         if pfad.startswith("/api/projekte/"):
             pfad = pfad.replace("{name}", "fotobuch")
+        pfad = pfad.replace("{eid}", "20261227-probe-ab12")
         return re.sub(r"\{[^}]+\}", lambda m: GAST if m.group(0) == "{name}" else "x", pfad)
 
     def test_alle_routen_gegen_die_allowlist(self):
@@ -350,6 +353,8 @@ class TestApp(unittest.TestCase):
                 self.assertIn("_gast_pfad(request", quelle, pfad)
             if pfad.startswith("/api/ssh/{name}/"):
                 self.assertIn("_gast_sid(request", quelle, pfad)
+            if pfad.startswith("/api/wissen") and any((m, pfad) in self.ERWARTET for m in r.methods):
+                self.assertIn("_wissen_sicht(request)", quelle, pfad)
             if pfad in ("/api/ssh/sessions", "/api/projekte"):
                 self.assertIn("_gast(request)", quelle, pfad)
 

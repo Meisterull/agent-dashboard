@@ -284,7 +284,47 @@ def auftrag(cfg: dict[str, Any], nur: list[str] | None = None,
         "erledigt_unterwegs": cfg["erledigt_unterwegs"],
         "nur": nur or None,
         "erzwingen": bool(erzwingen),
+        "wissen": _wissen_abschnitte(),
     }
+
+
+def _wissen_abschnitte() -> dict[str, str]:
+    """Abschnitt „Wissen“ je Konto fürs Doc (Wissensspeicher, 27.12.2026):
+    Bereich firma → Konto Firma, privat → Konto Privat — nie über Kreuz."""
+    from app import wissen
+    einst = wissen.einstellung()
+    if not einst["unterwegs"]:
+        return {}
+    aus = {}
+    for bereich in wissen.BEREICHE:
+        konto = wissen.konto_von(bereich, einst)
+        if konto and konto not in aus:
+            text = wissen.unterwegs_abschnitt(bereich)
+            if text:
+                aus[konto] = text
+    return aus
+
+
+def _wissen_von_unterwegs(neu: list[dict[str, Any]], verbindung: str) -> list[dict[str, Any]]:
+    """„Merk dir: …“ aus dem Eingang wird ein Wissens-Eintrag (Bereich nach dem
+    Konto, aus dem er kam). Rückgabe: was übrig bleibt (normale Ideen)."""
+    from app import wissen
+    einst = wissen.einstellung()
+    bereich_von_konto = {wissen.konto_von(b, einst): b for b in wissen.BEREICHE}
+    rest = []
+    for e in neu:
+        inhalt = wissen.aus_unterwegs(str(e.get("text") or ""))
+        if not inhalt:
+            rest.append(e)
+            continue
+        titel = inhalt.split(".")[0].split("\n")[0][:80].strip() or "Von unterwegs"
+        projekt = f"{verbindung}/{e['projekt']}" if e.get("projekt") else ""
+        try:
+            wissen.neu(titel, inhalt, projekt=projekt, quelle="unterwegs",
+                       bereich=bereich_von_konto.get(e.get("konto")) or "privat")
+        except wissen.WissenFehler:
+            rest.append(e)      # z. B. Geheimnis-Filter: bleibt als Idee sichtbar
+    return rest
 
 
 def _skript() -> Path:
@@ -497,10 +537,14 @@ async def runde(mailboxes, jetzt: time.struct_time | None = None) -> str:
         _zustand_setzen(laeuft=False)
         gemeldet = set(z.get("gemeldet") or [])
         neu = [e for e in st["unterwegs"] if e["id"] not in gemeldet]
+        gemerkt = [e["id"] for e in neu]
+        neu = _wissen_von_unterwegs(neu, cfg["verbindung"])
+        if gemerkt and not neu:
+            _zustand_setzen(gemeldet=(list(gemeldet) + gemerkt)[-2000:])
         if neu:
             Mailbox(mailboxes, ORCHESTRATOR).post({
                 "kind": "message", "sender": "lagebild", "text": nachricht_text(neu)})
-            _zustand_setzen(gemeldet=(list(gemeldet) + [e["id"] for e in neu])[-2000:])
+            _zustand_setzen(gemeldet=(list(gemeldet) + gemerkt)[-2000:])
         if st["lauf"]["fehler"]:
             kurz = "; ".join(f"{f.get('wo')}: {f.get('text')}" for f in st["lauf"]["fehler"][:3])
             ereignisse.schreibe(mailboxes, cfg["verbindung"], "lagebild",

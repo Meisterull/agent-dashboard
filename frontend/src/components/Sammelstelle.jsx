@@ -158,7 +158,13 @@ export default function Sammelstelle() {
               {neu.map((e) => (
                 <div key={e.id} data-sammel-neu={e.id} className="mb-1 flex items-start gap-2 rounded px-1 py-1 text-sm hover:bg-slate-50 dark:hover:bg-slate-700">
                   <span className="w-10 shrink-0 pt-0.5 text-[11px] text-slate-400">{uhr(e.zeit)}</span>
-                  <span className="min-w-0 flex-1">
+                  <span className={`min-w-0 flex-1 ${e.art === "wissen" ? "cursor-pointer" : ""}`} data-sammel-oeffnen={e.art === "wissen" ? "wissen" : undefined}
+                    onClick={() => {
+                      if (e.art !== "wissen") return;
+                      const id = new URLSearchParams((e.url || "").split("?")[1] || "").get("eintrag");
+                      window.dispatchEvent(new CustomEvent("wissen:eintrag", { detail: id }));
+                      zu();
+                    }}>
                     <span className="block truncate font-medium text-slate-700 dark:text-slate-200">{e.titel}</span>
                     {e.text && e.text !== e.titel && <span className="line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{e.text}</span>}
                   </span>
