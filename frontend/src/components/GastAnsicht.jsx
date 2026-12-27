@@ -175,7 +175,7 @@ export default function GastAnsicht({ onLogout, theme, onToggleTheme }) {
         {(ich?.projekte || []).map((p) => (
           <div key={p.name} className={projekt === p.name ? "absolute inset-0" : "hidden"}>
             <div className={ansicht === "terminal" ? "h-full" : "hidden"}>
-              <Terminal
+              <Terminal ohneStatus
                 name={ich.verbindung}
                 sid={`p:${p.name}`}
                 visible={projekt === p.name && ansicht === "terminal"}

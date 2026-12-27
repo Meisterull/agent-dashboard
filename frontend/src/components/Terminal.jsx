@@ -24,6 +24,7 @@ import { alsEintraege, ausDrop, obersteOrdner } from "../ordnerUpload";
 import { mausSchalter, mausStandard, rechtsklickFuerBrowser } from "../termMaus";
 import MausHinweis from "./MausHinweis";
 import { t } from "../sprache";
+import { statusVon, useProjektStatus } from "../projektStatus";
 
 // Ein SSH-Terminal. Spricht /ws/ssh/<name>?sid=… — die sid identifiziert
 // eine serverseitig persistente Session: bricht der WebSocket ab (Handy
@@ -110,7 +111,7 @@ function leseSchrift() {
   return gemerkt >= SCHRIFT_MIN && gemerkt <= SCHRIFT_MAX ? gemerkt : 13;
 }
 
-export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEnded, onWisch }) {
+export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEnded, onWisch, ohneStatus = false }) {
   const ref = useRef(null);
   const fitRef = useRef(null);
   const wsRef = useRef(null);
@@ -191,6 +192,15 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
     sendRaw(text);
     imeRef.current?.leeren();
     if (mitEnter) setTimeout(() => sendRaw("\r"), 150);
+    zurueckFokus();
+  };
+  // Freigabe-Frage des Auto-Modus (27.12.2026), s. FreigabeLeiste unten
+  const freigeben = (taste) => {
+    if (taste === "nein") sendRaw("\x1b");
+    else {
+      sendRaw("\x18");
+      setTimeout(() => sendRaw(taste), 120);
+    }
     zurueckFokus();
   };
   const tastenSenden = (folge) => {
@@ -1208,6 +1218,7 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
           </button>
         </div>
       )}
+      {!ohneStatus && sid.startsWith("p:") && <FreigabeLeiste name={name} projekt={sid.slice(2)} onTaste={freigeben} />}
       {schnellAuf && (
         <Schnellbefehle onText={textSenden} onTasten={tastenSenden} onZu={() => setSchnellAuf(false)} />
       )}
@@ -1235,6 +1246,30 @@ export default function Terminal({ name, sid = DEFAULT_SID, visible = true, onEn
         mausModus={mausModus}
         onMaus={mausUmschalten}
       />
+    </div>
+  );
+}
+
+// Freigabe-Frage des Auto-Modus (27.12.2026): Claude Code will dafür Strg+X
+// und dann Y/O — am Handy kaum zu finden. Der Projekt-Status erkennt die
+// Frage (freigabe: "ctrlx"), dann stehen hier drei Knöpfe. Eigene Komponente,
+// damit die Gast-Ansicht (ohneStatus) den Status gar nicht erst abfragt —
+// /api/projektstatus ist für Gäste zu.
+function FreigabeLeiste({ name, projekt, onTaste }) {
+  const pstatus = useProjektStatus();
+  const pst = statusVon(pstatus, name, projekt);
+  const [weg, setWeg] = useState(0);
+  if (!(pst?.zustand === "wartet" && pst.freigabe === "ctrlx" && Date.now() - weg > 8000)) return null;
+  const drueck = (taste) => {
+    setWeg(Date.now());
+    onTaste(taste);
+  };
+  return (
+    <div data-freigabe-leiste className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-amber-300 bg-amber-50 px-2 py-1.5 text-xs dark:border-amber-800 dark:bg-amber-950/60">
+      <span className="min-w-0 flex-1 font-medium text-amber-800 dark:text-amber-200">{t("Claude fragt: trotzdem ausführen?")}</span>
+      <button data-freigabe="y" onClick={() => drueck("y")} className="rounded bg-emerald-600 px-2 py-1 font-semibold text-white">{t("Ja, für diese Sitzung")}</button>
+      <button data-freigabe="o" onClick={() => drueck("o")} className="rounded border border-emerald-600 px-2 py-1 text-emerald-700 dark:text-emerald-300">{t("Nur einmal")}</button>
+      <button data-freigabe="nein" onClick={() => drueck("nein")} className="rounded border border-slate-300 px-2 py-1 dark:border-slate-600">{t("Nein")}</button>
     </div>
   );
 }

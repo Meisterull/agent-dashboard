@@ -271,4 +271,11 @@ export default {
   "Alle": "All",
   "Global": "Global",
   "Veraltet": "Outdated",
+  // 27.12.2026 Freigabe-Frage des Auto-Modus
+  "Claude fragt: trotzdem ausführen?": "Claude asks: run anyway?",
+  "Ja, für diese Sitzung": "Yes, for this session",
+  "Nur einmal": "Just once",
+  "Nein": "No",
+  "Strg+X Y (Freigabe: diese Sitzung)": "Ctrl+X Y (approve: this session)",
+  "Strg+X O (Freigabe: einmal)": "Ctrl+X O (approve: once)",
 };

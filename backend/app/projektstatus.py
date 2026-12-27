@@ -69,6 +69,19 @@ def lies_bildschirm(bild: str, befehl: str = "claude") -> dict[str, str]:
     zeilen = bild.splitlines()
     roh = [_ohne_farbe(z) for z in zeilen]
     linien = [i for i, z in enumerate(roh) if _ist_linie(z)]
+    # Freigabe-Frage des Auto-Modus („Run anyway? … ctrl+x y this session ·
+    # ctrl+x o once“, 27.12.2026): steht ÜBER der Eingabebox, die bleibt
+    # bedienbar — ohne diese Regel hieße das „frei“, und niemand merkt, dass
+    # der Lauf steht. Nur wenn die ctrl+x-Zeile direkt über der Box steht
+    # (sonst ist es eine alte Frage im Verlauf).
+    if len(linien) >= 2:
+        oben = linien[-2]
+        for i in range(oben - 1, max(-1, oben - 4), -1):
+            if "ctrl+x y" in roh[i].lower():
+                anfang = next((j for j in range(i, max(-1, i - 20), -1)
+                               if "run anyway" in roh[j].lower()), max(0, i - 6))
+                return {"zustand": "wartet", "text": _letzte_zeilen(roh[anfang:i + 1], 12),
+                        "freigabe": "ctrlx"}
     if len(linien) >= 2:
         oben, unten = linien[-2], linien[-1]
         box = roh[oben + 1:unten]
@@ -154,7 +167,7 @@ class Waechter:
                 k = (v, projekt)
                 alt = self.stand.get(k)
                 z = neu["zustand"]
-                eintrag = {"zustand": z, "text": neu.get("text", ""),
+                eintrag = {"zustand": z, "text": neu.get("text", ""), "freigabe": neu.get("freigabe"),
                            "seit": alt["seit"] if alt and alt["zustand"] == z else jetzt,
                            # erste Sicht (Start) gilt als schon gemeldet: Bestand
                            "arbeit_seit": None, "gesehen": 1, "gemeldet": alt is None}
@@ -184,7 +197,8 @@ class Waechter:
         out: dict[str, dict[str, dict[str, Any]]] = {}
         for (v, p), e in self.stand.items():
             out.setdefault(v, {})[p] = {"zustand": e["zustand"], "text": e["text"],
-                                        "seit": e["seit"]}
+                                        "seit": e["seit"],
+                                        **({"freigabe": e["freigabe"]} if e.get("freigabe") else {})}
         return out
 
 

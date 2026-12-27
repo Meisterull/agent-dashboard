@@ -15,6 +15,8 @@ export const TASTEN = [
   ["Esc Esc (zurückspulen)", [["esc"], ["esc"]]],
   ["⇧Tab (Modus wechseln)", [["tab", { shift: true }]]],
   ["Strg+C (abbrechen)", [["c", { ctrl: true }]]],
+  ["Strg+X Y (Freigabe: diese Sitzung)", [["x", { ctrl: true }], ["y"]]],
+  ["Strg+X O (Freigabe: einmal)", [["x", { ctrl: true }], ["o"]]],
 ];
 
 /** Liste aus den Settings prüfen; Unbrauchbares fällt still weg. */

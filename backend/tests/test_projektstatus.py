@@ -46,6 +46,17 @@ class TestBildschirm(unittest.TestCase):
         self.assertEqual(bild(DATEN_67 / "arbeitet.txt")["zustand"], "arbeitet")
         self.assertEqual(bild(DATEN_67 / "fertig.txt")["zustand"], "frei")
         self.assertEqual(bild(DATEN_67 / "getippt.txt")["zustand"], "frei")
+        # Auto-Modus-Freigabe über der Eingabebox (nachgebaut aus einem
+        # Handy-Screenshot vom 27.12.2026, Claude Code mit Opus 5.5)
+        f = bild(DATEN / "freigabe_ctrlx.txt")
+        self.assertEqual(f["zustand"], "wartet")
+        self.assertEqual(f.get("freigabe"), "ctrlx")
+        self.assertIn("Run anyway?", f["text"])
+        self.assertIn("ctrl+x y", f["text"])
+        # dieselbe Frage weiter oben im Verlauf (schon beantwortet) zählt nicht
+        alt = (DATEN / "freigabe_ctrlx.txt").read_text().replace(
+            "╰ ctrl+x y this session · ctrl+x o once\n", "╰ ctrl+x y this session · ctrl+x o once\n\n⏺ Weiter geht's.\n\n✻ Worked\n")
+        self.assertEqual(ps.lies_bildschirm(alt)["zustand"], "frei")
 
     def test_beschriftete_linie_und_schale(self):
         linie = "─" * 40

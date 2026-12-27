@@ -616,8 +616,13 @@ if (welches === "terminal") {
   // Links im Terminal (20.12.2026): das ECHTE Terminal.jsx, die Gegenstelle
   // ist ein nachgebauter WebSocket, der beim Öffnen eine Claude-Code-artige
   // Ausgabe schickt — mit &maus vorher die Maus-Modi wie tmux (`mouse on`).
+  // &freigabe: der Projekt-Status meldet die Auto-Modus-Frage (27.12.2026)
+  const mitFreigabe = new URLSearchParams(location.search).has("freigabe");
   window.fetch = (url) =>
-    Promise.resolve({ ok: true, status: 200, json: async () => ({}), text: async () => "" });
+    Promise.resolve({ ok: true, status: 200, text: async () => "",
+      json: async () => (mitFreigabe && String(url).startsWith("/api/projektstatus")
+        ? { status: { server: { test: { zustand: "wartet", text: "Run anyway? … ctrl+x y this session", seit: 1, freigabe: "ctrlx" } } } }
+        : {}) });
   class GegenWS {
     constructor() {
       this.readyState = 0;

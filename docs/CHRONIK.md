@@ -1087,3 +1087,13 @@ Nicht verifiziert vor dem Deploy: Abgleich gegen echte Maschinen (Windows-SFTP),
   Layout), ☰ „Wissen“, `?zeige=wissen&eintrag=`, Teilen-Ziel „Ins Wissen“, Klick in der Sammelstelle, 🧠 in
   der Gast-Ansicht.
 Nicht gebaut: automatisches Aufräumen, Kurzliste beim Sitzungsstart, Anhänge, Schreiben in Projekt-Repos.
+
+## Freigabe-Frage des Auto-Modus am Handy (27.12.2026) — Tests `test_projektstatus` (freigabe_ctrlx.txt), `test_leisten_browser.cjs`
+
+- Claude Code (Opus 5.5, auto mode) zeigt „Run anyway? … ctrl+x y this session · ctrl+x o once“ ÜBER der
+  weiter bedienbaren Eingabebox — der Projekt-Status sagte deshalb „frei“ (kein ⏳, keine Meldung), am Handy
+  war Strg+X Y kaum zu finden. Jetzt: `lies_bildschirm` erkennt die ctrl+x-Zeile direkt über der Box →
+  `wartet` mit `freigabe: "ctrlx"`; Terminal zeigt dann eine Leiste „Ja, für diese Sitzung / Nur einmal /
+  Nein“ (`\x18`+y/o bzw. Esc), dazu ⚡-Tasten „Strg+X Y/O“. Die Aufnahme ist aus einem Screenshot
+  nachgebaut (keine echte capture-pane-Aufnahme) — beim nächsten Auftreten echt aufnehmen.
+- Gast-Terminals (`ohneStatus`) fragen den Projekt-Status nicht ab (Route für Gäste zu).
